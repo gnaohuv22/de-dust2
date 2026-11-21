@@ -3,10 +3,13 @@
 import { findPath, distField, JUMPS, SITES, SPOTS, TACTICS, SPAWNS, BUYZONES, randomWalkableIn, nearestWalkable,
   lineWalkable, heightAt, standHeight, raycast, rayBlocked, WALK, SIZE, mapTacticPoint, SITE_LABEL, inRect,
   scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE } from './map.js';
-import { WEAPONS, NADE, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { WEAPONS, EQUIPMENT, NADE, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 
 const DEG = Math.PI / 180;
+const CT_FORCE_BUDGET = WEAPONS.mp9.price + EQUIPMENT.kevlar.price;
+const CT_BUDGET_PRIMARIES = ['m4a1s', 'famas', 'mp9', 'ump45', 'nova'];
+const HELMET_UPGRADE_COST = EQUIPMENT.helmet.price - EQUIPMENT.kevlar.price;
 // head: chance to go for the head in an engagement; body: body aim height (m above the feet, standing)
 // periph: extra reaction (s per rad) for targets away from the crosshair; lag: aim trails a moving target (s)
 // tac: share of bots that use coordinated plays (utility, jobs, ally support), also the team-level tactical depth;
@@ -2836,6 +2839,9 @@ class TeamBrain {
     const sim = this.sim;
     if (this.buyInfo && this.buyInfo.round === sim.roundNum) return this.buyInfo;
     const T = this.team === 'T';
+    // Hard CTs force when they can afford the MP9 and Kevlar together.
+    const ctHardBuy = !T && sim.cfg.difficulty === 'hard';
+    const forceBudget = ctHardBuy ? CT_FORCE_BUDGET : BOT_TUNING.ecoForce;
     const mem = [...sim.players.values()].filter(q => q.team === this.team);
     const avg = mem.reduce((s, q) => s + q.money, 0) / Math.max(1, mem.length);
     const full = T ? 3600 : 3900;
@@ -2847,7 +2853,7 @@ class TeamBrain {
       const held = mem.reduce((a, q) => a + (q.alive && q.inv[1] && WEAPONS[q.inv[1].id] ? (WEAPONS[q.inv[1].id].price || 0) : 0), 0);
       const eff = avg + 0.85 * held / Math.max(1, mem.length), prev = this.buyInfo ? this.buyInfo.mode : '';
       if (eff >= (T ? BOT_TUNING.ecoFullT : BOT_TUNING.ecoFullCT)) { mode = 'full'; if (avg < full) bump('econ.lessFull'); }
-      else if (eff >= BOT_TUNING.ecoForce) { mode = 'force'; bump('econ.lessForce'); }
+      else if (eff >= forceBudget) { mode = 'force'; bump('econ.lessForce'); }
       else if (prev === 'eco' && avg >= 1900) { mode = 'half'; bump('econ.lessHalf'); }
       else mode = 'eco';
     } else if (avg >= full) mode = 'full';
@@ -2855,7 +2861,7 @@ class TeamBrain {
       const other = T ? 'CT' : 'T';
       const last = sim.lastRoundOfHalf() || sim.matchPoint(this.team) || sim.matchPoint(other);   // last round of a half / match point: nothing to save for
       const next = avg + 1400 + 500 * Math.min(4, sim.lossStreak[this.team] || 0);
-      if (last && avg >= 1500) mode = 'force';
+      if ((last && avg >= 1500) || (ctHardBuy && avg >= forceBudget)) mode = 'force';
       else if (avg >= 2400 && next < full + 300) mode = 'force';   // saving wouldn't buy a full round anyway
       else mode = 'eco';
       if (mode === 'eco' && BOT_TUNING.econ && this.tac() >= 1 && next >= full && next < full + 800 && mem.filter(q => q.brain && q.money >= 1900).length >= 2) { mode = 'half'; bump('econ.half'); }   // (run 4: saving would barely reach a full buy next round (income < full + 800) and two or more can afford an SMG + armour: a mixed round, the rest save)
@@ -5354,6 +5360,7 @@ export class Bot {
   buy() {
     const p = this.p, sim = this.sim, T = p.team === 'T';
     const plan = this.team.buyPlan();
+    const ctHardBuy = !T && sim.cfg.difficulty === 'hard';
     const avail = (id) => { const W = WEAPONS[id]; return !!(W && W.price && (!W.team || W.team === p.team)); };
     const price = (id) => avail(id) ? WEAPONS[id].price : Infinity;
     const basicPistol = () => !p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp');   // (an upgraded pistol is never swapped for another)
@@ -5418,10 +5425,11 @@ export class Bot {
         if (!p.inv[1]) {
           const r = Math.random();
           const rifles = T ? (r < 0.15 ? ['sg553', 'ak47'] : ['ak47', 'sg553'])
-            : (r < 0.15 ? ['aug', 'm4a4', 'm4a1s'] : r < 0.57 ? ['m4a1s', 'm4a4'] : ['m4a4', 'm4a1s']);
-          first(rifles, 650);
+            : ctHardBuy ? ['m4a1s'] : (r < 0.15 ? ['aug', 'm4a4', 'm4a1s'] : r < 0.57 ? ['m4a1s', 'm4a4'] : ['m4a4', 'm4a1s']);
+          first(rifles, EQUIPMENT.kevlar.price);
         }
       }
+      if (ctHardBuy && !p.inv[1]) first(CT_BUDGET_PRIMARIES, p.armor >= 70 ? 0 : EQUIPMENT.kevlar.price);
       if (!p.inv[1]) {
         // force-level guns, keeping money for armor
         const r = Math.random();
@@ -5439,7 +5447,8 @@ export class Bot {
     }
     if (giftTo) gift();
     const armed = !!p.inv[1] || fromFloor;
-    if (p.money >= 1000 && (p.armor < 100 || !p.helmet) && armed) get('helmet');
+    const helmetCost = ctHardBuy && p.armor >= 100 ? HELMET_UPGRADE_COST : EQUIPMENT.helmet.price;
+    if (p.money >= helmetCost && (p.armor < 100 || !p.helmet) && armed) get('helmet');
     else if (p.money >= 650 && p.armor < 100) get('kevlar');
     if (!T && p.money >= 400 && (armed || Math.random() < 0.3)) get('defuser');
     const ot = otOn(sim);   // overtime: a bot that could not afford a primary still spends what it has (best pistol, then utility), nothing is kept back
