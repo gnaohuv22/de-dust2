@@ -522,13 +522,13 @@ referenceTactics.rush = {
   ],
 };
 // Pistol rounds (bot rework run 3, pistolMid; Normal / Hard): BOTH teams send all five to Mid for a 5v5 to take picks. Stage 1 = the hold
-// spots (T: the Top Mid exit, CT: Mid Doors / CT Mid / the Catwalk top), stage 2 = the push spots down / up Mid once the group is in place
+// spots (T: the Top Mid exit, CT: the ground level around Mid Doors), stage 2 = the push spots down / up Mid once the group is in place
 // (or after goAfter s), so a stalemate cannot last. via = the T approach (the Top Mid entry every Short / Mid route starts with); zones =
 // where a contact counts as the Mid fight. Walkable cells (checked by maprework/bots/pmcheck.mjs).
 referenceTactics.pistolMid = {
   zones: ['mid', 'topmid', 'doors', 'cat', 'suicide', 'lower'],
   T: { via: [[45.5, 52.5]], hold: [[49.5, 52.5], [50.5, 53.5], [48.5, 51.5], [51.5, 52.5], [52.5, 53.5]], push: [[44.5, 44.5], [43.5, 42.5], [45.5, 40.5], [49.5, 44.5], [44.5, 38.5]], watch: [[44, 36], [43.5, 29]], goAfter: 16 },
-  CT: { hold: [[43.5, 27.5], [42.5, 31.5], [44.5, 30.5], [47.5, 33.5], [45.5, 34.5]], push: [[44.5, 38.5], [43.5, 40.5], [45.5, 36.5], [49.5, 38.5], [42.5, 36.5]], watch: [[44.5, 45], [46, 52], [44.5, 47.5]], goAfter: 11 },
+  CT: { hold: [[43.5, 27.5], [42.5, 31.5], [44.5, 30.5], [45.5, 29.5], [45.5, 34.5]], push: [[44.5, 38.5], [43.5, 40.5], [45.5, 36.5], [45.5, 39.5], [42.5, 36.5]], watch: [[44.5, 45], [46, 52], [44.5, 47.5]], goAfter: 11 },
 };
 // CT roam (bot rework run 3, ctRoam; Normal / Hard): sweeps of legs a group of CTs walks, ping-pong, with a short check (watch points) at each leg;
 // pos / alt = two walkable cells so the second bot of a pair does not stand on the first one's cell.

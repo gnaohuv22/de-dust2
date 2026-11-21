@@ -74,15 +74,11 @@ function closest(x, z, maxR, y, reachableOnly) {
   return best;
 }
 
-// The ajar B Doors leave a diagonal gap between the leaves. The half-metre grid
-// misses the centre line, so connect its two approaches with explicit points.
-function linkBDoors() {
-  const floor = 2.2528;
-  const points = [[28.25, 28.75], [29.35, 29.75], [30.4, 29.75], [30.8, 28.95], [33.25, 29.25]];
+// The regular grid can miss a diagonal gap between partially open doors.
+function linkNarrowDoorway(floor, points, clearance) {
   const cellAtPoint = (x, z) => cells[cellIndex(Math.floor(x / CELL), Math.floor(z / CELL))];
   const end = point => cellAtPoint(...point).find(node => Math.abs(node.y - floor) < 0.02);
   const inside = end(points[0]), outside = end(points.at(-1));
-  const clearance = 0.055;
   if (!inside || !outside) return;
   for (let i = 1; i < points.length; i++) {
     const [x, z] = points[i - 1], [tx, tz] = points[i];
@@ -106,7 +102,8 @@ function linkBDoors() {
   }
 }
 
-linkBDoors();
+linkNarrowDoorway(2.2528, [[28.25, 28.75], [29.35, 29.75], [30.4, 29.75], [30.8, 28.95], [33.25, 29.25]], 0.055); // B Doors
+linkNarrowDoorway(0, [[46.75, 37.75], [46.6, 37.75], [46.4, 38.65], [47.2, 39.2], [47.25, 40.25]], 0.04); // Mid Doors
 
 const home = closest(...scaleMapPoint(39.25, 74.25), 4, 2.2, false);
 if (!home) throw new Error('No playable floor near T Spawn.');
