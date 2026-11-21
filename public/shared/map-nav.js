@@ -104,6 +104,7 @@ function linkNarrowDoorway(floor, points, clearance) {
 
 linkNarrowDoorway(2.2528, [[28.25, 28.75], [29.35, 29.75], [30.4, 29.75], [30.8, 28.95], [33.25, 29.25]], 0.055); // B Doors
 linkNarrowDoorway(0, [[46.75, 37.75], [46.6, 37.75], [46.4, 38.65], [47.2, 39.2], [47.25, 40.25]], 0.04); // Mid Doors
+linkNarrowDoorway(2.2528, [[60.25, 64.75], [63.85, 63.95], [64.6, 62.8], [65.25, 62.45], [65.25, 60.25]], 0.06); // Long Doors
 
 const home = closest(...scaleMapPoint(39.25, 74.25), 4, 2.2, false);
 if (!home) throw new Error('No playable floor near T Spawn.');

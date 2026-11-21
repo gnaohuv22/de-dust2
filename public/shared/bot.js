@@ -116,10 +116,10 @@ export const BOT_TUNING = { rushPlays: true, fallback: 'smart', peeks: true, foo
   plantCrouch: true, plantFireGuard: true,
   // round1_fix (review of the first bot round, Normal / Hard only, one flag per fix; off = the reviewed behaviour): pmNoPick = no tunnel pick in the pistol Mid 5v5;
   // pmCarrier = the pistol Mid bomb carrier walks with the group; tradeLimit = a T trade swing only for the nearest mates, a close shooter and a cell on the way; peekNoC4 = the
-  // covering partner of a T peek is never the carrier; saveLate = no pre-plant gun save before 40 s; ctLongStep = footsteps at the T spawn exit are no Long contact; roamStep = eco
-  // roam does not end on spawn-exit footsteps; earlyBusyLong = the early Long smoke survives the holder's own rotation;
+  // covering partner of a T peek is never the carrier; saveLate = no pre-plant gun save before 40 s; ctLongStep = footsteps at the T spawn exit are no Long contact;
+  // earlyBusyLong = the early Long smoke survives the holder's own rotation;
   // retakeFireEntry = no retake molotov in the doorway the team uses; watchdogPath = the execute watchdog measures progress along the path
-  pmNoPick: true, pmCarrier: true, tradeLimit: true, peekNoC4: true, saveLate: true, ctLongStep: true, roamStep: true, earlyBusyLong: true, retakeFireEntry: true, watchdogPath: true,
+  pmNoPick: true, pmCarrier: true, tradeLimit: true, peekNoC4: true, saveLate: true, ctLongStep: true, earlyBusyLong: true, retakeFireEntry: true, watchdogPath: true,
   // nookWarm = the smart-save tables are built during the freeze time of the first round, not at the first save of a match (a one-off 60 ms stall)
   nookWarm: true,
   // balance pass (2026-11-10, Normal / Hard; the pistol Mid plan only exists there): pmStep = footsteps on the T spawn forecourts (outlong / outT) do not rotate the pistol-round Mid 5v5 CTs to a site
@@ -898,7 +898,7 @@ class TeamBrain {
       const r = this.roles.get(q.id);
       if (!r || r.fall || r.rotated || r.flank || r.support || (r.lockUntil && t < r.lockUntil)) continue;
       const k = r.job && r.job.kind;
-      if ((r.home === 'mid' && (k === 'take' || k === 'jiggle' || k === 'info')) || (r.peek && r.peek.name === 'Mid Doors' && t < r.peekUntil) || (r.rush && r.rush.area === 'mid') || (r.roam && (r.roam.g.sw === 'mid' || r.roam.g.sw === 'cat'))) { this.mpVal = true; break; }
+      if ((r.home === 'mid' && (k === 'take' || k === 'jiggle' || k === 'info')) || (r.peek && r.peek.name === 'Mid Doors' && t < r.peekUntil) || (r.rush && r.rush.area === 'mid') || r.roam?.g.legs === TACTICS.roam.mid.legs) { this.mpVal = true; break; }
     }
     return this.mpVal;
   }
@@ -1096,7 +1096,7 @@ class TeamBrain {
     for (const c of this.contacts) {
       const age = t - c.t;
       if (age > win || !c.zone) continue;
-      if (skipStep && c.kind === 'step' && skipStep.includes(c.zone.name)) continue;   // (roamEval: footsteps on a T spawn exit forecourt)
+      if (skipStep && c.kind === 'step' && skipStep.includes(c.zone.name)) continue;
       if (skipZones && skipZones.includes(c.zone.name)) continue;   // (pmStep: the Mid fight itself is not an attack on a site)
       const w = c.zone.w[area] || 0;
       if (!w) continue;
@@ -1350,6 +1350,8 @@ class TeamBrain {
     const sim = this.sim, t = sim.time;
     const bots = shuffle(this.members());
     const n = bots.length;
+    const kind = this.roundKind();
+    const groupBuy = BOT_TUNING.ctRoam && this.tac() >= 1 && n >= 2 && (kind === 'eco' || kind === 'force');
     let layout = n >= 5 ? ['A', 'A', 'B', 'B', 'mid'] : n === 4 ? (Math.random() < 0.5 ? ['A', 'A', 'B', 'mid'] : ['A', 'B', 'B', 'mid'])
       : n === 3 ? ['A', 'B', 'mid'] : n === 2 ? ['A', 'B'] : ['mid'];
     if (n >= 5 && Math.random() < 0.15) layout = Math.random() < 0.5 ? ['A', 'A', 'A', 'B', 'mid'] : ['A', 'B', 'B', 'B', 'mid'];
@@ -1370,7 +1372,7 @@ class TeamBrain {
     // the long blocker (chosen with the buy: it carries the incendiary) takes an A slot; needs a second A player
     const bi = this.buyInfo, B = TACTICS.ctPlan.block;
     let blockId = 0;
-    const lcn = this.pickLong(bots, layout, style, awp, bi);   // Long control (ctLong): undefined = not this round's business (old blocker rules), null = no Long holder, else the holders
+    const lcn = groupBuy ? null : this.pickLong(bots, layout, style, awp, bi);   // null also keeps the legacy blocker out of a group buy
     if (lcn !== undefined) { /* the Long holders (or none: a poor / passive round) replace the old 12-18 s blocker */ } else if (style === 'ecoSave' || style === 'allMid' || style === 'stackB') { /* no long blocker */ } else if (BOT_TUNING.ctPlan && BOT_TUNING.ctBlock && n >= 3 && layout.filter(a => a === 'A').length >= 2) {
       blockId = bi && bi.blocker && bots.some(q => q.id === bi.blocker && !awp(q)) ? bi.blocker : 0;
       // (when the buy already ran it chose, or declined, a blocker: only roll here without a buy plan / in pistol rounds)
@@ -1432,9 +1434,9 @@ class TeamBrain {
       role.peek = pk; role.peekUntil = t + rnd(12, 20);
       given++; BOT_STATS.peeks++;
     }
-    const nh = this.tac() >= 1 && !this.hasHuman(), kind = this.roundKind();
+    const nh = this.tac() >= 1 && !this.hasHuman();
     if (nh && BOT_TUNING.pistolMid && kind === 'pistol' && this.setupPistolMid(bots)) { /* the whole team plays the Mid 5v5 */ }
-    else if (nh && BOT_TUNING.ctRoam && (kind === 'eco' || (this.outgunned() && !this.lng)) && this.setupRoam(bots, awp, kind === 'eco' ? 'eco' : 'out')) { /* roam */ }
+    else if (groupBuy) this.setupRoam(bots, kind);
     else if (BOT_TUNING.rushPlays) this.rushCT(bots, awp);
     this.planEarlyUtil(bots, style);
   }
@@ -1657,58 +1659,58 @@ class TeamBrain {
     }
     bump('pistolMid.routeT' + (split ? 'Split' : 'One'));
   }
-  // ---- CT roam (ctRoam): eco rounds: the WHOLE team sweeps the map in groups of 2-3 (both sites are given up; the retake happens on the plant) taking
-  // picks and trading lives for guns; "outgunned" rounds (force buy while the Ts probably have rifles: they won the last round or lost only one):
-  // 2 hold the site the Ts favour, the rest sweep Mid. Never below 4 alive; ends on the plant, on an attack on a site, at 70 s, below 4 alive; a
-  // roamer with a rifle in hand (picked up) converts to a defender of the nearest site; a roamer left alone does too.
-  outgunned() { return this.roundKind() === 'force' && (this.sim.lossStreak.T || 0) <= 1; }
-  setupRoam(bots, awp, kind) {
-    const sim = this.sim, t = sim.time, D = TACTICS.roam, n = bots.length;
-    if (!D || n < 4) return false;
+  // CT budget rounds open in squads. The side squad stays closer to its site on a force buy.
+  setupRoam(bots, kind) {
+    const sim = this.sim, D = TACTICS.roam;
     const m = memOf(sim);
-    let stay = [], stayS = null;
-    if (kind === 'out') {
-      stayS = m.hist.A > m.hist.B ? 'A' : m.hist.B > m.hist.A ? 'B' : (Math.random() < 0.5 ? 'A' : 'B');
-      stay = bots.filter(awp).slice(0, 2);
-      for (const q of bots.filter(q => !stay.includes(q) && this.roles.get(q.id).home === stayS).concat(bots.filter(q => !stay.includes(q) && this.roles.get(q.id).home !== stayS))) if (stay.length < 2) stay.push(q);
+    const wA = m.hist.A + 1, wB = m.hist.B + 1, flank = Math.random() < wA / (wA + wB) ? 'long' : 'tun';
+    const fromSide = bots.slice().sort((a, b) => flank === 'long' ? b.pos.x - a.pos.x : a.pos.x - b.pos.x);
+    const sideCount = bots.length >= 4 ? Math.floor(bots.length / 2) : 0;
+    const groups = [{ legs: D.mid.legs, i: 0, dir: 1, at: 0, dwell: 2, ids: fromSide.slice(sideCount).map(q => q.id) }];
+    if (sideCount) {
+      const legs = kind === 'force' ? D[flank].legs.slice(0, 2) : D[flank].legs;
+      groups.push({ legs, i: 0, dir: 1, at: 0, dwell: 2, ids: fromSide.slice(0, sideCount).map(q => q.id) });
     }
-    const roamers = bots.filter(q => !stay.includes(q) && (kind === 'out' || !awp(q)));
-    if (roamers.length < 2) return false;
-    const groups = [];
-    const nG0 = kind === 'eco' && roamers.length >= 4 ? Math.max(2, Math.round(roamers.length * 0.6)) : roamers.length;
-    const wA = m.hist.A + 1, wB = m.hist.B + 1, flank = Math.random() < wA / (wA + wB) ? 'long' : 'tun';   // (sweep towards where the Ts went lately)
-    const sw0 = Math.random() < 0.3 ? 'cat' : 'mid';
-    groups.push({ sw: sw0, legs: D[sw0].legs, i: 0, dir: 1, at: 0, dwell: 2, ids: roamers.slice(0, nG0).map(q => q.id) });
-    if (roamers.length > nG0) groups.push({ sw: flank, legs: D[flank].legs, i: 0, dir: 1, at: 0, dwell: 2, ids: roamers.slice(nG0).map(q => q.id) });
     for (const g of groups) g.ids.forEach((id, slot) => {
       const r = this.roles.get(id);
       r.roam = { g, slot, gv: -1 };
-      r.peek = null; r.job = null; r.fake = null; r.block = null; r.rush = null; r.anchor = false;
+      r.peek = null; r.job = null; r.fake = null; r.block = null; r.rush = null;
     });
-    if (stayS) {
-      const used = new Set();
-      stay.forEach((q, i) => {
-        const r = this.roles.get(q.id);
-        r.area = r.home = stayS; r.anchor = i === 0; r.roam = null; r.hold = this.freeHold(stayS, used, awp(q), false);
-      });
-    }
-    this.roam = { kind, t0: t, ended: false, groups, stayS };
+    this.roam = { ended: false, groups, site: null };
     this.style = 'roam';
     { const mm = memOf(sim); mm.styles.roam = (mm.styles.roam || 0) + 1; }
     bump('ctRoam.rounds'); bump('ctRoam.' + kind); bump('ctRoam.groups', groups.length);
-    return true;
   }
   roamEval() {
     const R = this.roam;
     if (!R || R.ended) return;
     const sim = this.sim, t = sim.time, el = t - sim.liveStart;
     if (sim.bomb) return this.roamEnd('plant');
-    if (this.members(false).length < 4) return this.roamEnd('alive');
     if (el > 70) return this.roamEnd('time');
-    if (el < 4) return;
-    // (round1_fix, roamStep: two or three footsteps on the T spawn forecourts (outlong A 0.5, outT B 0.5) ended the roam in 43 of 43 roam rounds at 0-9 s, before the roamers reached their first leg; a sighting / shot there still counts)
-    const skip = BOT_TUNING.roamStep ? ['outlong', 'outT'] : null;
-    for (const s of ['A', 'B']) { const v = this.pressure(s, 6, skip); if (v.n >= 2 || v.p >= 2.2) return this.roamEnd('attack'); }
+    for (const g of R.groups) g.ids = g.ids.filter(id => sim.players.get(id)?.alive && this.roles.get(id)?.roam?.g === g);
+    R.groups = R.groups.filter(g => g.ids.length);
+    if (R.groups.reduce((count, g) => count + g.ids.length, 0) < 2) return this.roamEnd('alive');
+    // A survivor joins the other squad after losing their partner.
+    const alone = R.groups.find(g => g.ids.length === 1);
+    if (alone && R.groups.length > 1) {
+      const g = R.groups.find(other => other !== alone), id = alone.ids[0];
+      this.roles.get(id).roam.g = g;
+      g.ids.push(id);
+      g.ids.forEach((mate, slot) => { this.roles.get(mate).roam.slot = slot; });
+      R.groups = R.groups.filter(other => other !== alone);
+    }
+    if (el < 4 || R.site) return;
+    // Respond to enemies seen on a site by moving the squads together.
+    for (const s of ['A', 'B']) {
+      const zones = TACTICS.staging[s].zones;
+      const seen = new Set(this.contacts.filter(c => c.id && t - c.t < 5 && (c.kind === 'see' || c.kind === 'hit') &&
+        zones.includes(c.zone?.name)).map(c => c.id));
+      if (seen.size < 2) continue;
+      R.site = s;
+      R.groups.forEach((g, i) => { g.legs = [TACTICS.roam.defend[s][i]]; g.i = 0; g.at = 0; });
+      bump('ctRoam.respond.' + s);
+      break;
+    }
   }
   roamEnd(reason) {
     const R = this.roam;
@@ -1807,6 +1809,7 @@ class TeamBrain {
     const bomb = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     this.pmEval(); this.roamEval(); this.scanFires();
     if (bomb) return this.evaluateRetake(bomb);
+    if (this.roam && !this.roam.ended) return;
     if (BOT_TUNING.ctStopPlant && this.tac() >= 1) this.stopPlantEval();
     // a site being taken by several Ts: its defenders (and anyone rotating in) regroup out of sight
     // and play the retake together instead of dying one by one
@@ -1835,7 +1838,7 @@ class TeamBrain {
     if (BOT_TUNING.laneHold) this.assignLanes();
     // rotations before the plant
     // (balance pass, pmStep: during the pistol-round Mid 5v5 the Ts' route passes the T spawn forecourts; two footsteps there (outlong) were a "Long rush" at 3.7 s, rotate('A') pulled four of the five Mid CTs
-    //  off their spots and through Mid into the Ts' guns (CT pistol share 0.20 vs 0.37 without the plan); a sighting / shot there still counts, like roamStep)
+    //  off their spots and through Mid into the Ts' guns (CT pistol share 0.20 vs 0.37 without the plan); a sighting / shot there still counts)
     const pmSkip = BOT_TUNING.pmStep && this.pm && !this.pm.done ? ['outlong', 'outT'] : null;
     const pmZ = pmSkip && BOT_TUNING.pmFight ? TACTICS.pistolMid.zones : null;
     const sc = { A: this.pressure('A', 8, pmSkip, pmZ), B: this.pressure('B', 8, pmSkip, pmZ) };
@@ -5764,7 +5767,9 @@ export class Bot {
     const p = this.p, sim = this.sim, t = sim.time;
     this.planting = false; this.ppSpray = null;
     if (t - sim.liveStart < this.startDelay * (p.team === 'CT' ? pace(this.sk).goCT : 1)) return;
-    const o = this.saveGoal() || this.tradeGoal() || this.allyGoal() || (p.team === 'T' ? this.swingGoalT() || this.c4PassGoal() || this.pickupGoal() || this.objectiveT() : this.midSmokeGate(this.midCross(this.pickupGoal() || this.objectiveCT())));   // (a trade / teammate's fight can't wait for a smoke)
+    const soloSupport = p.team !== 'CT' || !this.team.roles.get(p.id)?.roam;
+    const o = this.saveGoal() || (soloSupport && (this.tradeGoal() || this.allyGoal())) ||
+      (p.team === 'T' ? this.swingGoalT() || this.c4PassGoal() || this.pickupGoal() || this.objectiveT() : this.midSmokeGate(this.midCross(this.pickupGoal() || this.objectiveCT())));
     if (o) this.execute(o, dt);
   }
 
@@ -6282,11 +6287,13 @@ export class Bot {
   }
   pickupGoal() {
     const p = this.p, sim = this.sim, t = sim.time, team = this.team;
+    const roamer = p.team === 'CT' && !!team.roles.get(p.id)?.roam;
     if (p.planting || p.defusing || this.utilGoal) return null;
     if (this.wantDrop) {
       const d = sim.drops.find(x => x.id === this.wantDrop);
-      const far = d && dist2(p.pos.x, p.pos.z, d.x, d.z) > 2.5;
-      if (d && t < this.pickUntil && this.dropWorth(d) && !(this.enemy && t - this.lastSeen < 1.5) && !(far && this.urgent())) return { goal: [d.x, d.z], gy: d.y, mode: 'move', tol: 0.4 };
+      const distance = d && dist2(p.pos.x, p.pos.z, d.x, d.z);
+      if (d && (!roamer || d.forId === p.id || distance <= 5) && t < this.pickUntil && this.dropWorth(d) &&
+          !(this.enemy && t - this.lastSeen < 1.5) && !(distance > 2.5 && this.urgent())) return { goal: [d.x, d.z], gy: d.y, mode: 'move', tol: 0.4 };
       if (d && t >= this.pickUntil) this.badDrops.add(d.id);
       if (!d) { BOT_STATS.pick = (BOT_STATS.pick || 0) + 1; }
       this.clearPick();
@@ -6303,7 +6310,6 @@ export class Bot {
     // on an eco / pistol / force round the guns the enemies drop are the prize: worth a real detour once their owner is
     // down and nobody is shooting at us
     const poor = team.roundKind() !== 'full' && t - this.lastSeen > 1.5 && !this.urgent();
-    const roamer = p.team === 'CT' && !!team.roam && !team.roam.ended && !!(team.roles.get(p.id) || {}).roam;   // (CT roam: guns are the point, up to 25 m, none with a known enemy at it)
     let best = null, bs = -Infinity;
     for (const d of sim.drops) {
       if (d.kind !== 'gun' || this.badDrops.has(d.id) || Math.abs(d.y - p.pos.y) > 3 || (d.forId && d.forId !== p.id)) continue;   // (a teammate's gift is not ours)
@@ -6313,7 +6319,8 @@ export class Bot {
       const d1 = dist2(p.pos.x, p.pos.z, d.x, d.z);
       const detour = goal ? d1 + dist2(d.x, d.z, goal[0], goal[1]) - dGoal : d1;
       const from = sim.players.get(d.noPick), loot = poor && !!from && from.team !== p.team && !from.alive;
-      if (detour > (loot ? Math.max(maxDetour, danger ? 7 : roamer ? 25 : 18) : maxDetour) || d1 > 30) continue;
+      if (roamer && d.forId !== p.id && (d1 > 5 || detour > 4)) continue;
+      if (detour > (loot ? Math.max(maxDetour, danger ? 7 : 18) : maxDetour) || d1 > 30) continue;
       if (roamer && team.heat(d.x, d.z, 10, 4) > 0.5) continue;
       const score = (gunValue(d.ws) - gunValue(p.inv[WEAPONS[d.w].slot])) * 10 - detour + (loot ? 12 : 0);
       if (score > bs) { bs = score; best = d; }
@@ -6677,25 +6684,24 @@ export class Bot {
     }
     return true;
   }
-  // CT roam: walk the group's sweep leg by leg (the leader, the first living roamer of the group, moves the pointer once he has checked the
-  // leg for 1.5-3.5 s and the others are within 9 m (<= 4 s extra), never in the middle of a fight); a rifle in hand or a lost partner ends
-  // the roam for this bot (it converts to a defender of the nearest site)
+  // The squad leader advances the sweep after clearing the current leg and waiting for the others.
   roamGoal(role) {
     const R = role.roam, G = R.g, p = this.p, sim = this.sim, t = sim.time, team = this.team;
     if (!team.roam || team.roam.ended) { role.roam = null; return null; }
-    const W1 = p.inv[1], gv = W1 ? gunValue(W1) : 0;
+    const gv = gunValue(p.inv[1]);
     if (R.gv >= 0 && gv > R.gv + 0.25) bump('ctRoam.pick');
     R.gv = gv;
-    if (gv >= 3.4) return this.roamConvert(role, 'convert');
-    const live = G.ids.filter(id => { const q = sim.players.get(id), r = team.roles.get(id); return q && q.alive && r && r.roam && r.roam.g === G; });
-    if (live.length < 2) return this.roamConvert(role, 'alone');
+    const live = G.ids.map(id => sim.players.get(id)).filter(q => q?.alive);
     const legs = G.legs, n = legs.length, L = legs[G.i], pos = R.slot % 2 === 0 ? L.pos : L.alt;
-    if (p.id === live[0]) {
-      const mine = R.slot % 2 === 0 ? L.pos : L.alt, d = dist2(p.pos.x, p.pos.z, mine[0], mine[1]);   // (run 4: the leader's own target: slot 0 may be dead)
-      if (d < 2.4 && !G.at) { G.at = t; G.dwell = rnd(1.5, 3.5) / (pace(this.sk).peekRate >= 1.4 ? 1.3 : 1); }
+    const distance = dist2(p.pos.x, p.pos.z, pos[0], pos[1]);
+    if (n > 1 && p === live[0]) {
+      if (distance < 2.4 && !G.at) { G.at = t; G.dwell = rnd(1.5, 3.5) / (pace(this.sk).peekRate >= 1.4 ? 1.3 : 1); }
       if (G.at && t - G.at > G.dwell) {
-        const lag = live.some(id => { const q = sim.players.get(id); return dist2(q.pos.x, q.pos.z, L.pos[0], L.pos[1]) > 9; });
-        const fight = t - this.lastSeen < 2.5 || t - this.lastDamaged < 3;
+        const lag = live.some(q => {
+          const mate = team.roles.get(q.id).roam.slot % 2 === 0 ? L.pos : L.alt;
+          return dist2(q.pos.x, q.pos.z, mate[0], mate[1]) > 6;
+        });
+        const fight = live.some(q => t - q.brain.lastSeen < 2.5 || t - q.brain.lastDamaged < 3);
         if (!fight && (!lag || t - G.at > G.dwell + 4)) {
           G.i += G.dir;
           if (G.i >= n || G.i < 0) { G.dir = -G.dir; G.i += 2 * G.dir; }
@@ -6703,15 +6709,9 @@ export class Bot {
         }
       }
     }
-    return { goal: pos, mode: 'hold', watch: L.watch, tol: 1.6 };
-  }
-  roamConvert(role, why) {
-    const p = this.p, team = this.team, cA = center(SITES.A), cB = center(SITES.B);
-    const area = dist2(p.pos.x, p.pos.z, cA[0], cA[1]) <= dist2(p.pos.x, p.pos.z, cB[0], cB[1]) ? 'A' : 'B', used = new Set();
-    for (const q of team.members()) { const r = team.roles.get(q.id); if (r && r.area === area && q !== p) used.add(r.hold); }
-    role.roam = null; role.area = role.home = area; role.rotated = false; role.anchor = false; role.hold = team.freeHold(area, used, false, false);
-    bump('ctRoam.' + why);
-    return null;
+    const separated = live.some(q => dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) > 8 &&
+      dist2(q.pos.x, q.pos.z, pos[0], pos[1]) > distance + 5);
+    return { goal: pos, mode: 'hold', watch: L.watch, tol: 1.6, spd: separated ? 0.65 : undefined };
   }
 
   // CT group play (TACTICS.rush.CT): stand on the play's spot with the group; a push ends some seconds after its fight

@@ -302,7 +302,7 @@ const referenceTactics = {
     B: { spots: [[31.5, 23.5], [39.5, 15.5]], flash: [21, 17], fallback: [[31.5, 23.5], [39.5, 15.5]], watch: [[29, 19.5]], zones: ['bsite', 'btun'] },
   },
   routes: {
-    A: [{ name: 'short', via: [[45.5, 52.5], [49.5, 44.5], [52.5, 33.5]], w: 0.6 }, { name: 'long', via: [[63.5, 53.5], [70.5, 43.5], [81.5, 34.5]], w: 0.4 }],
+    A: [{ name: 'short', via: [[45.5, 52.5], [49.5, 44.5], [52.5, 33.5]], w: 0.5 }, { name: 'long', via: [[63.5, 53.5], [70.5, 43.5], [81.5, 34.5]], w: 0.5 }],
     B: [{ name: 'tunnels', via: [[21.5, 47.5], [17.5, 39.5]], w: 0.85 }, { name: 'mid', via: [[44.5, 40.5], [43.5, 26.5], [36.5, 20.5]], w: 0.15 }],
   },
   lurk: { A: [[17.5, 40.5], [20.5, 52.5]], B: [[63.5, 53.5], [44.5, 42.5]] },
@@ -516,9 +516,9 @@ referenceTactics.rush = {
   ],
   T: [
     { name: 'B rush', kind: 'rush', site: 'B', w: 3, routes: [[[21.5, 47.5], [17.5, 39.5]]] },
-    { name: 'Long rush', kind: 'rush', site: 'A', w: 2, routes: [[[63.5, 53.5], [70.5, 43.5], [81.5, 34.5]]] },
+    { name: 'Long rush', kind: 'rush', site: 'A', w: 3, routes: [[[63.5, 53.5], [70.5, 43.5], [81.5, 34.5]]] },
     { name: 'Short rush', kind: 'rush', site: 'A', w: 1.2, routes: [[[45.5, 52.5], [49.5, 44.5], [52.5, 33.5]]] },
-    { name: 'Mid fight', kind: 'mid', site: null, w: 3.5, routes: [[[45.5, 52.5], [44.5, 40.5], [49.5, 44.5], [52.5, 33.5]], [[45.5, 52.5], [44.5, 40.5], [43.5, 26.5], [36.5, 20.5]]] },
+    { name: 'Mid fight', kind: 'mid', site: null, w: 2.5, routes: [[[45.5, 52.5], [44.5, 40.5], [49.5, 44.5], [52.5, 33.5]], [[45.5, 52.5], [44.5, 40.5], [43.5, 26.5], [36.5, 20.5]]] },
   ],
 };
 // Both teams contest Mid in pistol rounds. These are the T positions at Top Mid;
@@ -567,6 +567,19 @@ TACTICS.pistolMid.CT = {
   push: [[45.75, 37.75], [46.75, 37.25], [48.25, 36.75], [46.25, 34.75], [48.25, 33.75]],
   watch: [[46.6, 38.65], [47.2, 39.2]],
   goAfter: 18,
+};
+// Rally on the CT side of Mid Doors before the group crosses the gap.
+TACTICS.roam.mid.legs[0] = { pos: [46.75, 36.25], alt: [45.75, 35.75], watch: [[46.6, 38.65], [47.2, 39.2]] };
+// Nearby posts for squads responding to a confirmed attack on a site.
+TACTICS.roam.defend = {
+  A: [
+    { pos: [65.25, 23.25], alt: [71.25, 23.25], watch: [[63.75, 31.25], [80.75, 30.25]] },
+    { pos: [67.25, 24.25], alt: [73.25, 23.75], watch: [[63.75, 31.25], [80.75, 30.25]] },
+  ],
+  B: [
+    { pos: [22.25, 22.25], alt: [25.75, 26.25], watch: [[20.75, 31.75], [19.75, 35.25]] },
+    { pos: [23.75, 19.25], alt: [24.75, 26.75], watch: [[20.75, 31.75], [19.75, 35.25]] },
+  ],
 };
 TACTICS.zones = referenceTactics.zones.map(([name, x0, z0, x1, z1, weights]) =>
   [name, ...translateRect(x0, z0, x1, z1), weights]);
