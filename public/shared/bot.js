@@ -5593,7 +5593,7 @@ export class Bot {
   combat(dt) {
     const p = this.p, e = this.enemy, sim = this.sim, t = sim.time, c = p.ctl, sk = this.sk;
     const wid = sim.curWeaponId(p), W = WEAPONS[wid], ws = p.inv[p.slot];
-    const ctHardAim = p.team === 'CT' && sim.cfg.difficulty === 'hard';
+    const hardAim = sim.cfg.difficulty === 'hard';
     // Track a moving target with the selected difficulty's aiming lag.
     const dx = e.pos.x - e.vel.x * sk.lag - p.pos.x, dz = e.pos.z - e.vel.z * sk.lag - p.pos.z;
     const dist = Math.hypot(dx, dz), speed = Math.hypot(p.vel.x, p.vel.z);
@@ -5601,7 +5601,7 @@ export class Bot {
     const crouchToShoot = this.holding && ((!this.strafes && ranged && dist > 10 && speed < 1.5) ||
       (!!this.ppSpot?.crouch && !!sim.bomb));
     // If this tick can fire, calculate the aim from the same stance the shot will use.
-    const stance = ctHardAim && !p.reloadEnd && ws?.mag > 0 ? crouchToShoot : p.crouch;
+    const stance = hardAim && !p.reloadEnd && ws?.mag > 0 ? crouchToShoot : p.crouch;
     const eye = [p.pos.x, p.pos.y + eyeHeight(stance), p.pos.z];
     const hb = hitboxes(e);
     // Deagle head priority (deagleHead, Normal / Hard): the Deagle is the primary-equivalent (eco / force round, or an overtime buy without a primary): head first
@@ -5645,7 +5645,7 @@ export class Bot {
     this.errYaw *= k; this.errPitch *= k;
     const wob = Math.sin(t * 3.1 + p.id) * 0.004;
     // updateWeapon damps the hit punch once before it fires this tick.
-    const hitDecay = ctHardAim && (p.hitY || p.hitP) ? Math.exp(-dt * HIT_PUNCH_RECOVERY) : 0;
+    const hitDecay = hardAim && (p.hitY || p.hitP) ? Math.exp(-dt * HIT_PUNCH_RECOVERY) : 0;
     const kickYaw = (p.punchY + p.hitY * hitDecay) * DEG;
     const kickPitch = (p.punchP + p.hitP * hitDecay) * DEG;
     const yaw = tyaw + this.errYaw + wob + kickYaw * sk.comp;
