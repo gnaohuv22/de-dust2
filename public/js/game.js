@@ -1,0 +1,1317 @@
+// Client game: input, local movement prediction, camera + recoil, rendering of other
+// players/drops/bomb, and turning simulation events into effects, sounds and HUD.
+import * as THREE from 'three';
+import { buildWorld } from './world.js';
+import { runIdleWarm } from './idlewarm.js';
+import { PlayerModel, gunInstance, warmGun, hasGunTemplate } from './models.js';
+import { ViewModel } from './viewmodel.js';
+import { Effects, SMOKE_FULL } from './effects.js';
+import { Sfx, say } from './audio.js';
+import { Hud, XH_DEFAULT, gearText } from './hud.js';
+import { showStats } from './netstats.js';
+import { Inspector } from './inspector.js';
+import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
+import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid } from '../shared/physics.js';
+import { raycast, siteAt, inBuyZone } from '../shared/map.js';
+import { PICKUP_RADIUS } from '../shared/sim.js';
+import { BOT_TUNING } from '../shared/bot.js';
+
+const DEG = Math.PI / 180;
+const BASE_VFOV = 73.74;
+// one physical Esc can arrive both as pointer-lock loss and as a keydown (Firefox): ignore the second
+const ESC_DEBOUNCE = 350;
+const KILLCAM = 4;   // seconds of the killer's first-person view after dying
+const zoomVFov = (h) => 2 * Math.atan(Math.tan(h / 2 * DEG) / (4 / 3)) / DEG;
+
+export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, vmFov: 62, vol: 0.5, voice: true, name: '',
+  quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, fpsCap: '60' },
+  JSON.parse(localStorage.getItem('csd2settings') || '{}'));
+delete settings.shadows;   // replaced by the graphics quality presets
+// crosshair settings (older saves only stored a colour in `ch`)
+settings.xh = { ...XH_DEFAULT, ...(settings.ch ? { color: settings.ch } : {}), ...(settings.xh || {}) };
+delete settings.ch;
+export const saveSettings = () => localStorage.setItem('csd2settings', JSON.stringify(settings));
+
+// Graphics presets. shadows: 'dynamic' = soft sun shadows redrawn shadowHz times a second (players cast a simplified
+// shadow: body parts + the gun's main block), 'static' = the map's shadows drawn once into a sharp shadow map (cheap), 0 = none.
+// shadowSize: shadow map resolution (the frustum is fitted to the map, world.js). lights: muzzle / explosion / fire point
+// lights. normals: normal maps when available. aa: MSAA (needs a new match).
+export const QUALITY = {
+  low: { shadows: 0, lights: false, normals: false, aa: false, maxPR: 1, holes: 64 },
+  medium: { shadows: 'static', lights: false, normals: true, aa: true, maxPR: 1, shadowSize: 2048 },
+  high: { shadows: 'dynamic', lights: true, normals: true, aa: true, maxPR: 1.5, shadowSize: 4096, shadowHz: 30 },
+};
+// first-person guns built (and their shaders compiled) while the match loads, then the rest in idle time, most bought first
+const WARM_NOW = ['knife', 'glock', 'usp', 'p2000', 'c4'];
+const WARM_IDLE = ['p90', 'ak47', 'm4a4', 'm4a1s', 'awp', 'deagle', 'galil', 'famas', 'p250', 'tec9', 'fiveseven', 'cz75', 'mac10', 'mp9', 'ump45',
+  'hegrenade', 'flashbang', 'smokegrenade', 'molotov', 'incgrenade', 'ssg08', 'mp7', 'sg553', 'aug', 'elite', 'revolver', 'mp5sd',
+  'bizon', 'nova', 'xm1014', 'mag7', 'sawedoff', 'negev', 'm249', 'g3sg1', 'scar20'];
+const quality = () => QUALITY[settings.quality] || QUALITY.medium;
+
+// display refresh rate, measured while the menu is idle, so dynamic resolution knows what "smooth" means
+let displayHz = 60;
+{
+  let n = 0; const t0 = performance.now();
+  const count = (t) => { n++; if (t - t0 < 1000) requestAnimationFrame(count); else if (n > 20) displayHz = n * 1000 / (t - t0); };
+  requestAnimationFrame(count);
+}
+
+export class Game {
+  constructor(conn, { onExit }) {
+    this.conn = conn; this.myId = conn.myId; this.onExit = onExit;
+    this.canvas = document.getElementById('view');
+    // MSAA is fixed when the WebGL context is created, so it follows the quality chosen at match start
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: quality().aa, powerPreference: 'high-performance' });
+    this.dynScale = 1; this.slowN = 0; this.fastN = 0; this.raisedAt = -99; this.noRaiseUntil = 0;
+    r.autoClear = false;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(BASE_VFOV, window.innerWidth / window.innerHeight, 0.05, 700);
+    this.camera.rotation.order = 'YXZ';
+    this.world = buildWorld(this.scene, r);
+    this.staticObjs = new Set(this.scene.children);   // the map: the only shadow casters in a static shadow map
+    this.vm = new ViewModel(r);
+    this.fx = new Effects(this.scene, { lights: quality().lights });
+    this.sfx = new Sfx(); this.sfx.setVolume(settings.vol);
+    this.vm.onSound = (name) => this.sfx.reloadPart(name);
+    this.hud = new Hud(); this.hud.setCrosshair(settings.xh);
+    this.models = new Map(); this.dropMeshes = new Map(); this.nadeMeshes = new Map(); this.bombMesh = null;
+    this.nadeSel = null; this.altHeld = false; this.nextCrackle = 0; this.as = 0;
+    this.inspector = new Inspector(this); this.startInspector = false; this.mapOpen = false;
+    this.dmgGiven = new Map(); this.dmgTaken = new Map();
+    // scoreboard extras the snapshot does not carry, counted from the event stream: assists (41+ damage
+    // to a victim someone else killed) and round MVPs
+    this.sbStats = new Map(); this.dmgOn = new Map(); this.roundKills = new Map(); this.planter = 0; this.defuser = 0;
+    this.flashStart = -99; this.flashDur = 0; this.captureFlash = false;
+    this.flashCtx = document.getElementById('flashImg').getContext('2d');
+
+    this.body = { x: 64, y: 2, z: 110, vx: 0, vy: 0, vz: 0, onGround: true };
+    this.yaw = 0; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.lastShotT = -9; this.shotInacc = 0;
+    // being hit (mirrors the sim): aim punch shown in full on the view, tagging slows the local movement
+    this.hitP = 0; this.hitY = 0; this.tagUntil = 0; this.nextBeat = 0; this.lastAliveRound = 0;
+    this.deadNow = new Set();   // kills seen since the last snapshot (events run ahead of it)
+    this.eye = PHYS.eyeStand; this.viewY = 0; this.landDip = 0;   // camera dip after a landing that hurt
+    this.bannerUntil = 0;   // a halftime / overtime banner holds the centre text over the next round's banner
+    this.keys = new Set(); this.fireHeld = false; this.useHeld = false; this.jumpQueued = false;
+    this.fs = 0; this.rs = 0; this.ds = 0; this.us = 0;
+    this.slot = 2; this.lastSlot = 3; this.scopeLevel = 0; this.rezoom = 0; this.rezoomAt = 0;
+    this.pendingPickup = null;
+    this.ss = -1; this.snap = null; this.me = null; this.players = new Map();
+    this.ui = null; // null | 'pause' | 'buy' | 'chat'
+    this.lockLostAt = -1e9; this.escAt = -1e9;   // performance.now() of the last pointer-lock loss / handled Esc
+    this.mouseDX = 0; this.mouseDY = 0; this.stepAcc = 0; this.deathT = 0; this.specId = 0; this.rv = { p: null, x: 0, z: 0, yaw: 0 }; this.rvT = null; this.rvX = 0; this.rvZ = 0; this.rvYaw = 0;
+    // death cam / spectating: killer to watch first, first-person (false) or chase (true) view, which model is
+    // hidden because the camera sits in its head, smoothed view state
+    this.killerId = 0; this.killWeapon = null; this.specChase = false; this.specViewId = 0; this.specJoin = false; this.specShot = null; this.specPitch = 0; this.specEye = PHYS.eyeStand;
+    this.specYawPrev = 0; this.specPitchPrev = 0; this.specVM = false; this.specScope = null;
+    this.visibleEnemies = new Set(); this.nextVis = 0; this.nextBeep = 0; this.lastSend = 0;
+    this.time = 0; this.fpsAcc = 0; this.fpsN = 0; this.myTeam = null;
+    this.tmpV = new THREE.Vector3(); this.tmpV2 = new THREE.Vector3();
+
+    this.seen = new Set(); this.dseen = new Set(); this.nseen = new Set(); this.spreadBase = new Map(); this.sbEl = document.getElementById('scoreboard');
+    this.shadowT = -1; this.slowSec = 0;
+    this.applyGraphics(false);   // the preset only: the first shadow bake / frame waits for the shaders (warmUp)
+    this.hud.show(true);
+    this.bind();
+    this.running = true;
+    window.__game = this;
+    // compile the shaders before the first frame (in parallel where the browser can, instead of ~40 programs compiled one by one
+    // inside the first render), with the opening guns built; then start the loop and warm the other guns in idle time
+    this.frameN = 0;
+    this.warmUp().catch((e) => console.warn('shader warm-up', e)).then(() => {
+      if (!this.running) return;
+      this.bakeShadows();
+      this.last = performance.now();
+      requestAnimationFrame((t) => this.frame(t));
+    });
+    this.idleWarm();   // starts on the loading screen (after warmUp's synchronous part built the opening guns)
+  }
+
+  // ------------------------------------------------------------------ shader / gun warm-up
+  async warmUp() {
+    const r = this.renderer, sets = [];
+    const vmGuns = new THREE.Group(), tp = new THREE.Group();
+    for (const id of WARM_NOW) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
+    const pm = new PlayerModel('T', '', false); pm.setWeapon('glock'); tp.add(pm.root);   // the character material, third-person guns
+    try { sets.push(r.compile(this.scene, this.camera)); } catch (e) { console.warn(e); }
+    try { sets.push(r.compile(tp, this.camera, this.scene)); } catch (e) { console.warn(e); }
+    try { sets.push(r.compile(vmGuns, this.vm.camera, this.vm.scene)); } catch (e) { console.warn(e); }
+    pm.dispose();
+    await this.programsReady(sets, 5000);
+  }
+  // resolves once every program of the compiled materials has linked (KHR_parallel_shader_compile), or at once without it
+  programsReady(sets, maxMs) {
+    const r = this.renderer;
+    if (!r.extensions.has('KHR_parallel_shader_compile')) return Promise.resolve();
+    const mats = []; for (const s of sets) for (const m of s) mats.push(m);
+    const t0 = performance.now();
+    return new Promise((res) => {
+      const poll = () => {
+        if (!this.running || performance.now() - t0 > maxMs) { res(); return; }
+        for (let i = mats.length - 1; i >= 0; i--) { const p = r.properties.get(mats[i]).currentProgram; if (!p || p.isReady()) mats.splice(i, 1); }
+        if (mats.length) setTimeout(poll, 8); else res();
+      };
+      poll();
+    });
+  }
+  // the other first-person guns (built once, then cloned on every switch), with their shaders compiled against the view model's
+  // lights; a gun the player buys is built at once (prewarm) since the switch to it follows. The queue (idlewarm.js) builds one gun
+  // per idle slot with >= 8 ms left, mostly on the loading screen and in buy time (forced slots allowed there), never forced in live play,
+  // where it keeps to about 4 ms per frame.
+  idleWarm() {
+    this.warmStats = runIdleWarm({
+      queue: WARM_IDLE.filter(id => WEAPONS[id] && !hasGunTemplate(id, true)),
+      build: (id) => { if (!WEAPONS[id] || hasGunTemplate(id, true)) return false; this.prewarm(id); return true; },
+      isLive: () => !!this.snap && this.snap.phase === 'live',
+      frameNo: () => this.frameN,
+      alive: () => this.running,
+    });
+  }
+  prewarm(id) {
+    if (!id || hasGunTemplate(id, true) || !WEAPONS[id]) return;
+    try {
+      warmGun(id, false);
+      const g = gunInstance(id, true);
+      this.renderer.compile(g, this.vm.camera, this.vm.scene);
+    } catch (e) { console.warn('warm', id, e); }
+  }
+
+  // ------------------------------------------------------------------ input
+  bind() {
+    const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); (this.unbind ||= []).push(() => t.removeEventListener(ev, fn, opt)); };
+    on(window, 'resize', () => {
+      this.applyResolution();
+      this.camera.aspect = window.innerWidth / window.innerHeight; this.camera.updateProjectionMatrix();
+    });
+    // Esc while the pointer is locked never reaches the page as a keydown in Chrome/Edge: the browser
+    // eats it to release the lock and we only get pointerlockchange. Firefox may deliver the keydown as
+    // well (before or after the change), so the two paths debounce each other (see escKey()).
+    on(document, 'pointerlockchange', () => {
+      if (document.pointerLockElement === this.canvas) { if (this.ui === 'pause') this.closeUi(); return; }
+      const now = performance.now();
+      this.lockLostAt = now;
+      this.fireHeld = false; this.useHeld = false; this.altHeld = false; this.keys.clear();
+      if (this.ui === 'chat') { this.closeChat(); return; }   // Esc while typing = cancel the chat, not pause
+      if (!this.ui && now - this.escAt > ESC_DEBOUNCE) this.openPause();
+    });
+    on(this.canvas, 'mousedown', (e) => {
+      this.sfx.resume();
+      if (document.pointerLockElement !== this.canvas) { if (!this.ui || this.ui === 'pause') this.lock(); return; }
+      if (this.inspector.on) return;
+      if (e.button === 0) {
+        if (this.me && !this.me.alive) { this.cycleSpec(1); return; }
+        this.fireHeld = true; this.fGuard = false; if (!this.defuseLocked()) this.fs++;   // (defuse lock: the press is not even sent; inspecting stays allowed)
+      } else if (e.button === 2) {
+        if (this.me && !this.me.alive) { this.cycleSpec(-1); return; }
+        const W = WEAPONS[this.curWeapon()];
+        if (W.type === 'grenade') this.altHeld = true;
+        else if (W.melee || W.revolver) { this.altHeld = true; if (!this.defuseLocked()) this.as++; }   // heavy knife stab / R8 hammer fanning
+        else if (W.burst) this.as++;   // Glock / FAMAS: toggle burst fire (the sim flips the mode and emits 'mode')
+        else this.toggleScope();
+      }
+    });
+    on(window, 'mouseup', (e) => { if (e.button === 0) this.fireHeld = false; if (e.button === 2) this.altHeld = false; });
+    on(document, 'mousemove', (e) => {
+      if (document.pointerLockElement !== this.canvas) return;
+      const mx = Math.max(-300, Math.min(300, e.movementX)), my = Math.max(-300, Math.min(300, e.movementY));
+      const zf = Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG);
+      const k = settings.sens * 0.022 * DEG * zf * (this.scopeLevel > 0 ? settings.zoomSens : 1);
+      this.yaw = wrapAngle(this.yaw - mx * k);
+      this.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, this.pitch - my * k));
+      this.mouseDX += mx; this.mouseDY += my;
+    });
+    on(window, 'wheel', (e) => {
+      if (document.pointerLockElement !== this.canvas) return;
+      if (this.inspector.on) { this.inspector.wheel(e.deltaY); return; }
+      const order = [1, 2, 3, 4, 5].filter(s => this.hasSlot(s));
+      const i = order.indexOf(this.slot);
+      this.setSlot(order[(i + (e.deltaY > 0 ? 1 : -1) + order.length) % order.length]);
+    }, { passive: true });
+    on(window, 'keydown', (e) => this.keyDown(e));
+    on(window, 'keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'KeyE') this.useHeld = false;
+      if (e.code === 'Tab') { e.preventDefault(); document.getElementById('scoreboard').classList.add('hidden'); }
+    });
+    on(window, 'beforeunload', (e) => { if (this.running) { e.preventDefault(); e.returnValue = ''; } });
+    on(window, 'blur', () => { this.keys.clear(); this.fireHeld = false; this.useHeld = false; this.altHeld = false; });
+
+    const chat = document.getElementById('chatInput');
+    on(chat, 'keydown', (e) => {
+      e.stopPropagation();
+      if (e.code === 'Enter') { const t = chat.value.trim(); if (t) this.conn.send({ t: 'chat', text: t }); this.closeChat(); }
+      if (e.code === 'Escape') { e.preventDefault(); this.escAt = performance.now(); this.closeChat(); }
+    });
+    document.getElementById('buyClose').onclick = () => this.resume();
+    document.getElementById('buyRefund').onclick = () => this.hud.setRefundMode(!this.hud.refundMode);
+  }
+
+  // Esc that reached the page as a keydown, i.e. the pointer was not locked (menu open, or the lock
+  // was already released): toggles the pause menu, closes the buy menu outright.
+  escKey(e) {
+    e.preventDefault();
+    if (e.repeat) return;
+    const now = performance.now();
+    // the browser already spent this Esc on releasing the pointer lock (pointerlockchange handled it)
+    if (now - this.lockLostAt < ESC_DEBOUNCE) return;
+    // still locked: the browser is about to release it and pointerlockchange will open the menu
+    if (document.pointerLockElement === this.canvas) return;
+    this.escAt = now;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (this.ui === 'chat') this.closeChat();
+    else if (this.ui) this.resume();   // pause (any tab: match / crosshair / settings) or buy menu
+    else this.openPause();
+  }
+  // back to the game. Re-locking needs a user gesture and Esc is not one, so after Esc the lock
+  // request usually fails and the HUD shows "Click to play" until the next click on the view
+  resume() { this.closeUi(); this.lock(); }
+
+  keyDown(e) {
+    if (e.code === 'Escape') { this.escKey(e); return; }
+    if (this.ui === 'chat') return;
+    if (e.target.matches && e.target.matches('input[type=number], input[type=text]')) return;   // typing in a settings box
+    // crouching with Ctrl must not trigger browser shortcuts (Ctrl+D/S/A…)
+    if (e.ctrlKey && document.pointerLockElement === this.canvas) e.preventDefault();
+    if (['Tab', 'Space', 'KeyB', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'KeyQ', 'KeyR', 'KeyG', 'KeyE', 'KeyY', 'KeyM', 'KeyF', 'F2'].includes(e.code)) e.preventDefault();
+    if (e.code === 'Tab') { document.getElementById('scoreboard').classList.remove('hidden'); return; }
+    if (e.code === 'KeyB' && (!this.ui || this.ui === 'buy')) { this.ui === 'buy' ? this.resume() : this.openBuy(); return; }
+    if (this.ui === 'buy') { this.buyKey(e); return; }
+    if (this.ui) return;
+    if (e.repeat) return;
+    this.keys.add(e.code);
+    if (e.code === 'F2') { this.inspector.toggle(); return; }
+    if (this.inspector.on) { this.inspector.key(e.code); return; }
+    switch (e.code) {
+      case 'KeyM': this.mapOpen = !this.mapOpen; break;
+      case 'KeyV': if (this.me && !this.me.alive) this.specChase = !this.specChase; break;   // spectating: first-person <-> chase view
+      case 'KeyF': this.vm.inspect(); break;
+      case 'Space': this.jumpQueued = true; break;
+      case 'Digit1': this.setSlot(1); break;
+      case 'Digit2': this.setSlot(2); break;
+      case 'Digit3': this.setSlot(3); break;
+      case 'Digit4': if (this.slot === 4) this.cycleNade(); else this.setSlot(4); break;
+      case 'Digit5': this.setSlot(5); break;
+      case 'KeyQ': this.setSlot(this.hasSlot(this.lastSlot) ? this.lastSlot : 3); break;
+      case 'KeyR': if (!this.defuseLocked()) this.rs++; break;   // (no reload is started while the defuse is held)
+      case 'KeyG': this.ds++; break;
+      case 'KeyE': this.useHeld = true; this.us++; break;
+      case 'KeyY': case 'Enter': this.openChat(); break;
+    }
+  }
+
+  lock() {
+    try {
+      const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
+      if (p && p.catch) p.catch(() => { try { const q = this.canvas.requestPointerLock(); if (q && q.catch) q.catch(() => {}); } catch { /* no gesture */ } });
+    } catch { /* pointer lock unavailable */ }
+  }
+  openPause() {
+    this.ui = 'pause';
+    document.getElementById('pauseMenu').classList.remove('hidden');
+    if (this.snap) { document.getElementById('quotaVal').textContent = this.snap.cfg.quota; document.getElementById('diffSel2').value = this.snap.cfg.difficulty; }
+  }
+  openBuy() {
+    if (!this.me || !this.me.alive) return;
+    this.ui = 'buy';
+    document.exitPointerLock();
+    document.getElementById('buyMenu').classList.remove('hidden');
+    this.fireHeld = false;
+    this.hud.buySelect(-1);
+    this.hud.setRefundMode(false);
+  }
+  // CS-style number keys in the buy menu: first a category, then an item; 0 / Backspace goes back
+  // (Esc closes the whole menu, see escKey)
+  buyKey(e) {
+    const m = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
+    if (m) {
+      e.preventDefault();
+      const n = +m[1];
+      if (n === 0) { this.hud.buySelect(-1); return; }
+      const id = this.hud.buyPick(n);
+      if (id) this.conn.send({ t: this.hud.refundMode ? 'sell' : 'buy', item: id });
+    } else if (e.code === 'Backspace') {
+      e.preventDefault();
+      this.hud.buySelect(-1);
+    }
+  }
+  closeUi() {
+    this.ui = null;
+    for (const id of ['pauseMenu', 'buyMenu']) document.getElementById(id).classList.add('hidden');
+    // a menu button that keeps focus would be "clicked" again by Space (jump) while playing
+    const a = document.activeElement;
+    if (a && a !== document.body && a.closest && a.closest('#pauseMenu, #buyMenu')) a.blur();
+  }
+  openChat() {
+    this.ui = 'chat';
+    const c = document.getElementById('chatInput');
+    c.classList.remove('hidden'); c.value = ''; setTimeout(() => c.focus(), 0);
+    this.keys.clear(); this.fireHeld = false;
+  }
+  closeChat() {
+    const c = document.getElementById('chatInput');
+    c.blur(); c.classList.add('hidden'); this.ui = null;
+  }
+
+  ownedNades() { const g = this.me && this.me.g; return g ? GRENADES.filter(id => g[id] > 0) : []; }
+  hasSlot(s) {
+    const me = this.me;
+    if (!me) return s === 3;
+    return s === 3 || (s === 1 && !!me.i1) || (s === 2 && !!me.i2) || (s === 4 && this.ownedNades().length > 0) || (s === 5 && me.c4);
+  }
+  setSlot(s) {
+    if (!this.hasSlot(s) || s === this.slot) return;
+    if (s === 4) { const own = this.ownedNades(); if (!own.includes(this.nadeSel)) this.nadeSel = own.includes(this.me.ng) ? this.me.ng : own[0]; }
+    this.lastSlot = this.slot; this.slot = s; this.scopeLevel = 0; this.rezoom = 0;
+  }
+  cycleNade() {
+    const own = this.ownedNades();
+    if (own.length < 2) return;
+    this.nadeSel = own[(own.indexOf(this.nadeSel) + 1) % own.length];
+  }
+  curWeapon() {
+    const me = this.me;
+    if (!me) return 'knife';
+    if (this.slot === 1 && me.i1) return me.i1[0];
+    if (this.slot === 2 && me.i2) return me.i2[0];
+    if (this.slot === 4 && this.nadeSel && me.g && me.g[this.nadeSel] > 0) return this.nadeSel;
+    if (this.slot === 5 && me.c4) return 'c4';
+    return 'knife';
+  }
+  // is the gun in my hand in burst mode? (4th field of the snapshot's i1 / i2)
+  curBurst() {
+    const me = this.me, it = me && (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null);
+    return !!(it && it[3] && WEAPONS[it[0]]?.burst);
+  }
+  toggleScope() {
+    const W = WEAPONS[this.curWeapon()];
+    if (!W.scope && !W.sight) return;   // sight = AUG / SG 553 light zoom
+    this.rezoom = 0;
+    this.scopeLevel = (this.scopeLevel + 1) % (W.zoom.length + 1);
+    this.sfx.empty(null);
+  }
+  // players the dead local player may watch: living teammates, or anyone alive once the whole team is down
+  specCandidates() {
+    const ps = this.snap.players, team = this.me.team;
+    const mates = ps.some(q => q.alive && q.team === team && q.id !== this.myId);
+    return ps.filter(p => p.alive && p.id !== this.myId && (!mates || p.team === team));
+  }
+  cycleSpec(dir) {
+    if (!this.snap || !this.me) return;
+    const alive = this.specCandidates();
+    if (!alive.length) return;
+    if (this.killerId) {   // a click ends the killcam: continue from the player being watched
+      const k = this.players.get(this.killerId);
+      if (k && k.alive && this.time - this.deathT < KILLCAM) this.specId = this.killerId;
+      this.killerId = 0;
+    }
+    const i = alive.findIndex(p => p.id === this.specId);
+    const n = alive.length;
+    this.specId = alive[i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n].id;
+  }
+  nearestSpec() {
+    const me = this.me;
+    let best = null, bd = Infinity;
+    for (const p of this.specCandidates()) {
+      const d = (p.x - me.x) * (p.x - me.x) + (p.z - me.z) * (p.z - me.z);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  // ------------------------------------------------------------------ graphics
+  applyResolution() {
+    const r = this.renderer, Q = quality();
+    const pr = Math.max(0.35, Math.min(window.devicePixelRatio || 1, Q.maxPR) * settings.renderScale * this.dynScale);
+    if (Math.abs(r.getPixelRatio() - pr) > 1e-3) r.setPixelRatio(pr);
+    r.setSize(window.innerWidth, window.innerHeight, false);
+  }
+  // (re)apply the quality preset; also used when it is changed mid-match (MSAA excepted)
+  applyGraphics(bake = true) {
+    const r = this.renderer, Q = quality(), sun = this.world.sun;
+    if (this.fx) { this.fx.smokeLow = Q === QUALITY.low; this.fx.setHoleCap(Q.holes || 160); }   // fewer puffs per smoke cloud (new clouds), fewer holes on Low
+    this.applyResolution();
+    const type = Q.shadows === 'dynamic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;   // static map shadows: 4-tap filtering hides the stair-stepped edges for a few % of fill cost
+    const recompile = r.shadowMap.enabled !== !!Q.shadows || r.shadowMap.type !== type;
+    r.shadowMap.enabled = !!Q.shadows;
+    r.shadowMap.type = type;
+    r.shadowMap.autoUpdate = false;   // static: baked once (bakeShadows); dynamic: redrawn at Q.shadowHz by render()
+    this.shadowT = -1;
+    const size = Math.min(Q.shadowSize || 2048, r.capabilities.maxTextureSize);
+    if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+    if (this.fx.lightsOn !== Q.lights) this.fx.setLights(Q.lights);
+    this.scene.traverse(o => {
+      if (!o.material) return;
+      const normals = Q.normals;
+      for (const m of [].concat(o.material)) {
+        if (m.userData.normalMap === undefined) m.userData.normalMap = m.normalMap || null;
+        const nm = normals ? m.userData.normalMap : null;
+        if (m.normalMap !== nm) { m.normalMap = nm; m.needsUpdate = true; }
+        if (recompile) m.needsUpdate = true;
+      }
+    });
+    if (bake) this.bakeShadows();
+  }
+  // static shadows: draw the shadow map once with only the map in the scene (players, drops and
+  // effects would otherwise leave frozen shadows behind)
+  bakeShadows() {
+    const r = this.renderer;
+    if (!r.shadowMap.enabled || quality().shadows !== 'static') return;
+    const hidden = [];
+    for (const o of this.scene.children) if (!this.staticObjs.has(o) && o.visible) { o.visible = false; hidden.push(o); }
+    r.shadowMap.needsUpdate = true;
+    r.clear(); r.render(this.scene, this.camera);
+    for (const o of hidden) o.visible = true;
+  }
+  // dynamic resolution: lower the render scale while the frame rate stays under the display rate and
+  // creep back up when there is headroom (stop trying for a while if going up drops frames right away)
+  autoResolution(fps) {
+    if (!settings.dynRes) { if (this.dynScale !== 1) { this.dynScale = 1; this.applyResolution(); } return; }
+    if (this.time < 4 || document.hidden) return;   // shaders are still compiling during the first seconds
+    const target = Math.min(60, displayHz);
+    if (fps < target * 0.88) {
+      this.fastN = 0;
+      if (++this.slowN >= 2 && this.dynScale > 0.5) {
+        this.slowN = 0;
+        if (this.time - this.raisedAt < 5) this.noRaiseUntil = this.time + 60;
+        this.dynScale = Math.max(0.5, +(this.dynScale - 0.1).toFixed(2)); this.applyResolution();
+      }
+    } else {
+      this.slowN = 0;
+      if (fps >= target * 0.97 && ++this.fastN >= 16 && this.dynScale < 1 && this.time > this.noRaiseUntil) {
+        this.fastN = 0; this.raisedAt = this.time;
+        this.dynScale = Math.min(1, +(this.dynScale + 0.05).toFixed(2)); this.applyResolution();
+      }
+    }
+  }
+
+  // one-time hint (never an automatic preset change): frames have stayed well under the target for ~8 s with the render
+  // scale already at its floor (or dynamic resolution off), on Medium / High
+  slowHint(fps) {
+    if (settings.slowHintShown || settings.quality === 'low' || this.time < 10 || document.hidden || this.ui) { this.slowSec = 0; return; }
+    const target = Math.min(60, displayHz);
+    const floor = !settings.dynRes || this.dynScale <= 0.5 + 1e-6;
+    this.slowSec = fps < target * 0.75 && floor ? this.slowSec + 0.5 : Math.max(0, this.slowSec - 1);
+    if (this.slowSec < 8) return;
+    settings.slowHintShown = true; saveSettings();
+    const msg = 'Your PC is struggling with this graphics preset. Switch to Low? (Esc → Settings → Quality)';
+    this.hud.notice(msg, this.time, 8);
+    this.hud.chat(`<i style="color:#f0c674">${msg}</i>`);
+  }
+
+  // ------------------------------------------------------------------ main loop
+  frame(now) {
+    if (!this.running) return;
+    requestAnimationFrame((t) => this.frame(t));
+    this.frameN++;
+    // cap at 60 fps on high-refresh screens (default; settings.fpsCap 'display' draws every animation frame): skip animation
+    // frames that come too early (wall clock, since the rAF timestamp does not always advance on frames that draw nothing)
+    const FRAME = 1000 / 60, wall = performance.now(), since = wall - (this.capT ?? -1e9);
+    if (settings.fpsCap !== 'display') {
+      if (since < FRAME - 1) return;
+      this.capT = since < FRAME * 2 ? this.capT + FRAME : wall;
+    }
+    const dt = Math.max(0, Math.min(0.05, (now - this.last) / 1000));   // rAF time can be slightly behind performance.now()
+    this.last = now; this.time += dt;
+    // frame rate from the wall clock (dt is clamped, so summing it would read 20 fps on a slow machine)
+    this.fpsN++; this.fpsT ??= wall;
+    if (wall - this.fpsT > 500) {
+      const fps = this.fpsN * 1000 / (wall - this.fpsT);
+      this.autoResolution(fps);
+      this.slowHint(fps);
+      showStats(Math.round(fps), this.conn.stats ? this.conn.stats() : { local: true }, settings.renderScale * this.dynScale);
+      this.fpsT = wall; this.fpsN = 0;
+    }
+
+    for (const m of this.conn.poll(dt)) {
+      if (m.t === 'ev') for (const e of m.list) this.onEvent(e);
+      else if (m.t === 'snap') this.onSnap(m);
+      else if (m.t === 'disconnected') { this.hud.center('Disconnected from server', 5, this.time); setTimeout(() => this.exit(), 2500); this.running = false; return; }
+    }
+    if (!this.snap || !this.me) { this.render(); return; }
+    if (this.startInspector && this.me.alive) { this.startInspector = false; this.inspector.enable(true); }
+    if (this.inspector.on) {
+      // free camera: the player stands still, the world keeps simulating
+      this.sendInput();
+      this.updateWorldObjects(dt);
+      this.inspector.update(dt);
+      this.hud.crosshair(0, true);
+      this.clearSpecView();
+      this.fx.overlayFull = false;   // no smoke overlay in the free camera: draw the puffs
+      this.fx.update(dt, this.camera, this.inspector.top ? this.inspector.topCam : this.camera);
+      this.render();
+      this.mouseDX = 0; this.mouseDY = 0;
+      return;
+    }
+    this.updateLocal(dt);
+    this.sendInput();
+    this.updateWorldObjects(dt);
+    this.updateCamera(dt);
+    this.updateHud(dt);
+    this.fx.update(dt, this.camera);
+    this.render();
+    this.mouseDX = 0; this.mouseDY = 0;
+  }
+
+  render() {
+    const r = this.renderer, Q = quality();
+    // dynamic shadows: the shadow map is redrawn Q.shadowHz times a second (the light and every caster's shape stay the same
+    // between redraws; a moving player's shadow steps at that rate), not on every frame
+    if (r.shadowMap.enabled && Q.shadows === 'dynamic') {
+      const dt = this.time - this.shadowT;
+      if (this.shadowT < 0 || dt < 0 || dt >= 1 / (Q.shadowHz || 60) - 1e-3) { r.shadowMap.needsUpdate = true; this.shadowT = this.time; }
+    }
+    r.clear();
+    const insp = this.inspector.on;
+    r.render(this.scene, insp && this.inspector.top ? this.inspector.topCam : this.camera);
+    if (((this.me && this.me.alive && this.scopeLevel === 0) || this.specVM) && !insp) {
+      r.clearDepth();
+      r.render(this.vm.scene, this.vm.camera);
+    }
+    // flashbang afterimage: grab this frame while the drawing buffer is still valid
+    if (this.captureFlash) {
+      this.captureFlash = false;
+      const c = this.flashCtx.canvas;
+      c.width = Math.round(innerWidth / 2); c.height = Math.round(innerHeight / 2);
+      try { this.flashCtx.drawImage(this.canvas, 0, 0, c.width, c.height); } catch { /* ignore */ }
+    }
+  }
+
+  onSnap(s) {
+    this.snap = s;
+    this.players = new Map(s.players.map(p => [p.id, p]));
+    this.deadNow.clear();
+    const me = this.me = this.players.get(this.myId);
+    if (!me) return;
+    if (me.team !== this.myTeam) {
+      this.myTeam = me.team;
+      for (const m of this.models.values()) { this.scene.remove(m.root); m.dispose(); }
+      this.models.clear();
+    }
+    if (me.ss !== this.ss) {
+      this.ss = me.ss;
+      Object.assign(this.body, { x: me.x, y: me.y, z: me.z, vx: 0, vy: 0, vz: 0, onGround: true });
+      this.viewY = me.y;
+      this.yaw = me.yaw; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.shotInacc = 0;
+      this.slot = me.slot; this.scopeLevel = 0; this.rezoom = 0; this.specId = 0; this.killerId = 0; this.vm.id = null;   // fresh view model on every spawn
+      this.hitP = this.hitY = 0; this.tagUntil = 0; this.body.stam = 0;   // like the sim's spawn()
+    }
+    if (this.slot === 4 && !this.ownedNades().includes(this.nadeSel)) this.nadeSel = this.ownedNades().includes(me.ng) ? me.ng : this.ownedNades()[0];
+    if (!this.hasSlot(this.slot)) { this.slot = me.slot; this.scopeLevel = 0; }
+    const pickup = this.pendingPickup;
+    this.pendingPickup = null;
+    if (pickup) {
+      const p = this.players.get(pickup.id);
+      const activeSlot = pickup.id === this.myId ? this.slot : p?.slot;
+      if (p?.alive && p.ss === pickup.ss && activeSlot === pickup.slot &&
+          p['i' + activeSlot]?.[0] === pickup.w && (p.id === this.myId || p.id === this.specViewId)) {
+        this.vm.setWeapon(pickup.w, p.team, true);
+      }
+    }
+  }
+
+  inSite() { return siteAt(this.body.x, this.body.y, this.body.z); }
+  bombDist() { const b = this.snap.bomb; return b ? Math.hypot(b.x - this.body.x, b.y - this.body.y, b.z - this.body.z) : Infinity; }
+  // holding the defuse (the sim's rule: E held by a CT at the planted bomb, on the ground / already the defuser): the sim ignores fire, throws and new reloads, so
+  // the client does not start them either (no pin / reload / swing animation, no sound, no counter); inspecting, switching and dropping are not affected
+  defuseLocked() {
+    const s = this.snap, me = this.me;
+    if (!BOT_TUNING.defuseLock || !this.useHeld || !me || !me.alive || me.team !== 'CT' || !s || !s.bomb || s.bomb.st !== 'planted') return false;
+    return s.bomb.def === me.id || (!s.bomb.def && this.bombDist() < 1.8 && this.body.onGround);   // (a second CT beside the defuser is not locked: the sim only locks the defuser)
+  }
+
+  // mirror of the sim's plantFireGuard (sim.js updateWeapon / update): a fire button that is held when a plant / defuse lock ends or is cancelled (carried in, or pressed during the
+  // lock) fires nothing until it is released and pressed again. The server does the real work (no shot / swing / throw event exists, so no sound, muzzle, recoil or counter);
+  // the client only keeps the grenade "primed" pose off meanwhile. fGuard: guarded now; fgLock: the lock was on last frame
+  updateFireGuard(locked) {
+    const held = this.fireHeld || this.altHeld;
+    if (!BOT_TUNING.plantFireGuard) { this.fGuard = false; this.fgLock = locked; return; }
+    if (!locked && this.fgLock && held) this.fGuard = true;
+    if (!held) this.fGuard = false;
+    this.fgLock = locked;
+  }
+
+  updateLocal(dt) {
+    const me = this.me, s = this.snap, b = this.body;
+    const wid = this.curWeapon(), W = WEAPONS[wid];
+    // crouched where the head would hit a roof slab on standing up: stay crouched until there is room (physics.js canStand)
+    // (the plant predicate = the sim's updatePlant start rule: C4 out, fire held, in a site, on the ground, live; plantCrouch: the sim keeps the planter crouched for the whole
+    // plant, so the body / eye / hitbox here are crouched too, whatever the keys say; the stance follows the keys again the frame the plant ends)
+    const planting = wid === 'c4' && this.fireHeld && this.inSite() && s.phase === 'live' && b.onGround;
+    const crouch = this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight') || (this.crouch && !canStand(b.x, b.z, b.y)) || (planting && BOT_TUNING.plantCrouch);
+    const walk = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    this.crouch = crouch; this.walk = walk;
+    const defusing = this.useHeld && me.team === 'CT' && s.bomb && s.bomb.st === 'planted' && this.bombDist() < 1.8;
+    this.updateFireGuard(planting || this.defuseLocked());
+    const canMove = me.alive && s.phase !== 'freeze' && !planting && !defusing;
+    let wx = 0, wz = 0;
+    if (canMove && !this.ui) {
+      const f = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+      const rt = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+      const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+      wx = -sy * f + cy * rt; wz = -cy * f - sy * rt;
+      const l = Math.hypot(wx, wz); if (l > 0) { wx /= l; wz /= l; }
+    }
+    const speed = moveSpeed(W, this.scopeLevel > 0) * (crouch ? PHYS.crouchMul : walk ? PHYS.walkMul : 1) * tagMul(this.tagUntil - this.time);
+    const jump = this.jumpQueued && canMove && b.onGround;
+    this.jumpQueued = false;
+    b.crouch = crouch;   // (head height for the roof slabs, as the sim uses p.crouch)
+    if (me.alive) {
+      // fixed sub-steps for consistent physics
+      let rem = dt;
+      while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); rem -= st; if (b.landed > 6) this.sfx.land(null); }
+      const hs = Math.hypot(b.vx, b.vz);
+      if (b.onGround && hs > 3.2 && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc = 0; this.sfx.step(null, 0.18); } }
+    }
+    // eye height & step smoothing
+    this.eye += (eyeHeight(crouch) - this.eye) * Math.min(1, dt * 12);
+    if (this.landDip) { this.landDip *= Math.exp(-dt * 6); if (this.landDip < 0.002) this.landDip = 0; }
+    // (the view only: a step up eases in, and so does a grounded step down of at most stepH, e.g. the risers of the Lower Tunnels
+    // stairs; a drop off a ledge (airborne) still follows the body at once)
+    const dv = b.y - this.viewY;
+    if (b.onGround && (dv > 0 ? dv < 1.2 : -dv <= PHYS.stepH)) this.viewY += dv * Math.min(1, dt * 16);
+    else this.viewY = b.y;
+    // recoil recovery mirrors the sim
+    if (this.time - this.lastShotT > punchRecoverAfter(W)) { const k = Math.exp(-dt * 7); this.punchP *= k; this.punchY *= k; }
+    if (this.hitP || this.hitY) { const k = Math.exp(-dt * 6); this.hitP *= k; this.hitY *= k; if (Math.abs(this.hitP) + Math.abs(this.hitY) < 0.05) this.hitP = this.hitY = 0; }
+    if (W.inacc) this.shotInacc *= Math.exp(-dt / W.inacc.recover);
+    if (this.rezoom && this.time >= this.rezoomAt) { if (WEAPONS[wid].scope && me.alive) this.scopeLevel = this.rezoom; this.rezoom = 0; }
+    if (!me.alive) this.scopeLevel = 0;
+  }
+
+  sendInput() {
+    if (!this.conn.local && this.time - this.lastSend < 1 / 61) return;
+    this.lastSend = this.time;
+    const b = this.body;
+    this.conn.send({
+      t: 'in', p: [r2(b.x), r2(b.y), r2(b.z)], v: [r2(b.vx), r2(b.vy), r2(b.vz)], g: b.onGround,
+      yaw: r3(this.yaw), pitch: r3(this.pitch), c: this.crouch, w: this.walk,
+      f: this.fireHeld && !this.ui, a: this.altHeld && !this.ui, nt: this.nadeSel, fs: this.fs, as: this.as, rs: this.rs, sl: this.slot, sc: this.scopeLevel > 0,
+      u: this.useHeld && !this.ui, ds: this.ds, us: this.us, ss: this.ss,
+      ct: Math.round(performance.now()),   // when this position was sampled (LAN: lets the others interpolate it on time)
+      vt: this.conn.renderTime ? this.conn.renderTime() : undefined,   // LAN: when the others were drawn (lag compensation)
+    });
+  }
+
+  // ------------------------------------------------------------------ world objects
+  updateWorldObjects(dt) {
+    const s = this.snap, me = this.me;
+    const seen = this.seen; seen.clear();
+    for (const p of s.players) {
+      seen.add(p.id);
+      let m = this.models.get(p.id);
+      if (!m || m.team !== p.team) {
+        if (m) { this.scene.remove(m.root); m.dispose(); }
+        m = new PlayerModel(p.team, p.name, p.team === me.team && p.id !== this.myId);
+        m.root.position.set(p.x, p.y, p.z);
+        this.models.set(p.id, m); this.scene.add(m.root);
+        m.stepAcc = 0;
+      }
+      const isMe = p.id === this.myId;
+      m.root.visible = (!isMe || !p.alive) && (p.id !== this.specViewId || !p.alive);   // the model we look through is hidden
+      // LAN: living remote players come from the connection's jitter buffer (interpolated a little in the past);
+      // offline (and as a fallback) the model eases towards the latest snapshot
+      const iv = !isMe && p.alive && this.conn.view ? this.conn.view.sample(p.id) : null;
+      if (iv) { m.root.position.set(iv.x, iv.y, iv.z); m.root.rotation.y = iv.yaw; }
+      else {
+        const tgt = this.tmpV.set(p.x, p.y, p.z);
+        const dist = m.root.position.distanceTo(tgt);
+        if (dist > 4 || isMe) m.root.position.copy(tgt);
+        else m.root.position.lerp(tgt, 1 - Math.exp(-dt * 18));
+        if (p.alive) m.root.rotation.y += wrapAngle(p.yaw - m.root.rotation.y) * Math.min(1, dt * 18);
+      }
+      const speed = Math.hypot(p.vx, p.vz);
+      // LAN: the server's (lag-compensated) hitbox switches between standing and crouched at once; the remote model's
+      // crouch blend runs fast and starts a little early (history just ahead of the render time) so it is about half-way
+      // when the hitbox switches: the visible head is off the hittable one for ~15 ms (one frame) instead of ~70 ms
+      const ca = iv ? this.conn.view.crouchAt(p.id, 0.008) : null;
+      if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
+      m.setWeapon(p.w);
+      m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, primed: p.pr, hp: p.hp });
+      if (m.label && p.team === me.team) m.setInfo(gearText(p), p.alive ? p.hp : 0);
+      if (!isMe && p.alive && speed > 3.3 && !p.crouch) {
+        m.stepAcc += speed * dt;
+        if (m.stepAcc > 2.4) { m.stepAcc = 0; this.sfx.step([p.x, p.y, p.z], 0.55); }
+      }
+    }
+    for (const [id, m] of this.models) if (!seen.has(id)) { this.scene.remove(m.root); m.dispose(); this.models.delete(id); }
+
+    // dropped weapons
+    const dseen = this.dseen; dseen.clear();
+    for (const d of s.drops) {
+      dseen.add(d.id);
+      let mesh = this.dropMeshes.get(d.id);
+      if (!mesh) {
+        mesh = gunInstance(d.w);
+        mesh.rotation.set(0, Math.random() * 6.28, Math.PI / 2);
+        if (d.kind === 'c4') mesh.rotation.set(0, Math.random() * 6.28, 0);
+        this.scene.add(mesh); this.dropMeshes.set(d.id, mesh);
+      }
+      mesh.position.set(d.x, d.y + (d.kind === 'c4' ? 0.04 : 0.05), d.z);
+    }
+    for (const [id, m] of this.dropMeshes) if (!dseen.has(id)) { this.scene.remove(m); this.dropMeshes.delete(id); }
+
+    // grenades in flight, smoke clouds, fires
+    const nseen = this.nseen; nseen.clear();
+    for (const g of s.nades || []) {
+      nseen.add(g.id);
+      let mesh = this.nadeMeshes.get(g.id);
+      if (!mesh) {
+        mesh = gunInstance(g.w); mesh.scale.setScalar(1.3);
+        if (mesh.userData.pin) mesh.userData.pin.visible = false;   // the pin was pulled before the throw
+        mesh.position.set(g.x, g.y, g.z);
+        this.scene.add(mesh); this.nadeMeshes.set(g.id, mesh);
+      }
+      mesh.position.lerp(this.tmpV.set(g.x, g.y, g.z), 1 - Math.exp(-dt * 30));
+      const spd = Math.hypot(g.vx, g.vy, g.vz);
+      mesh.rotation.x += spd * dt * 2; mesh.rotation.z += spd * dt;
+      if (g.w === 'molotov' && this.time >= (mesh.userData.nextEmber || 0)) {
+        mesh.userData.nextEmber = this.time + 0.055;
+        this.fx.fireTrail(mesh.position);
+      }
+    }
+    for (const [id, m] of this.nadeMeshes) if (!nseen.has(id)) { this.scene.remove(m); this.nadeMeshes.delete(id); }
+    this.fx.syncSmokes(s.smokes || [], dt);
+    this.fx.syncFires(s.fires || [], dt);
+    if (s.fires && s.fires.length && this.time > this.nextCrackle) {
+      this.nextCrackle = this.time + 0.37 + Math.random() * 0.16;
+      let f = null, nearest = 44;
+      for (const item of s.fires) {
+        const c = this.camera.position, d = Math.hypot(item.x - c.x, item.y - c.y, item.z - c.z);
+        if (d < nearest) { f = item; nearest = d; }
+      }
+      if (f) this.sfx.fireCrackle([f.x, f.y + 0.3, f.z]);
+    }
+
+    // planted bomb
+    const b = s.bomb;
+    if (b && b.st !== 'done') {
+      if (!this.bombMesh) {
+        this.bombMesh = gunInstance('c4');
+        // the blinking LED sits on the model's indicator (guns/c4.js userData.led / ledR)
+        const bu = this.bombMesh.userData;
+        this.bombLed = new THREE.Mesh(new THREE.SphereGeometry(bu.ledR || 0.018, 8, 6), new THREE.MeshBasicMaterial({ color: '#ff2020' }));
+        this.bombLed.position.fromArray(bu.led || [-0.04, 0.06, 0.06]);
+        this.bombMesh.add(this.bombLed);
+        this.bombMesh.rotation.y = Math.random() * 6.28;
+        this.scene.add(this.bombMesh);
+      }
+      this.bombMesh.position.set(b.x, b.y + 0.04, b.z);
+      const interval = 0.1 + 0.9 * Math.pow(Math.max(0, b.left) / 40, 1.3);
+      if (s.phase !== 'freeze' && this.time >= this.nextBeep) {
+        this.nextBeep = this.time + interval;
+        this.sfx.beep([b.x, b.y + 0.3, b.z], b.left < 10);
+        this.bombLed.visible = true; this.ledOff = this.time + 0.08;
+      }
+      if (this.time > this.ledOff) this.bombLed.visible = false;
+    } else if (this.bombMesh && !b) { this.scene.remove(this.bombMesh); this.bombMesh = null; }
+
+    // who can my team see (for radar)
+    if (this.time > this.nextVis) {
+      this.nextVis = this.time + 0.2;
+      this.visibleEnemies.clear();
+      const eyes = s.players.filter(p => p.alive && p.team === me.team);
+      // the planted bomb only shows on a CT's radar once someone on the team has seen it
+      if (!(s.bomb && s.bomb.st === 'planted')) this.bombSpotted = false;
+      else if (me.team !== 'CT') this.bombSpotted = true;
+      else if (!this.bombSpotted) {
+        const bp = [s.bomb.x, s.bomb.y + 0.15, s.bomb.z];
+        this.bombSpotted = eyes.some(p => {
+          const a = [p.x, p.y + 1.6, p.z], dx = bp[0] - a[0], dy = bp[1] - a[1], dz = bp[2] - a[2], d = Math.hypot(dx, dy, dz);
+          return d < 25 && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d);
+        });
+      }
+      this.hud.bombSpotted = this.bombSpotted;
+      for (const q of s.players) {
+        if (!q.alive || q.team === me.team) continue;
+        for (const p of eyes) {
+          const a = [p.x, p.y + 1.6, p.z], bq = [q.x, q.y + 1.3, q.z];
+          const dx = bq[0] - a[0], dy = bq[1] - a[1], dz = bq[2] - a[2], d = Math.hypot(dx, dy, dz);
+          if (raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d)) continue;
+          if ((s.smokes || []).some(k => smokeSolid(k.age, k.left) && smokeSegBlocks(a, bq, k))) continue;
+          this.visibleEnemies.add(q.id); break;
+        }
+      }
+    }
+  }
+
+  // stop looking through another player (respawn, free camera): show their model again, drop the spectator view model
+  clearSpecView() {
+    if (this.specViewId) { const pm = this.models.get(this.specViewId); if (pm) pm.root.visible = true; this.specViewId = 0; this.vm.id = null; this.specJoin = false; }
+    this.specVM = false; this.specScope = null;
+  }
+  updateCamera(dt) {
+    const me = this.me, cam = this.camera;
+    const wid = this.curWeapon(), W = WEAPONS[wid];
+    let fov = BASE_VFOV;
+    let fp = null;   // player whose first-person view we are showing
+    this.rvT = null;   // player the radar follows while dead
+    if (me.alive) {
+      cam.position.set(this.body.x, this.viewY + this.eye - this.landDip, this.body.z);
+      cam.rotation.set(this.pitch + (this.punchP * 0.5 + this.hitP) * DEG, this.yaw - (this.punchY * 0.5 + this.hitY) * DEG, 0);   // half the recoil, the whole hit flinch
+      if (this.scopeLevel > 0 && W.zoom) fov = zoomVFov(W.zoom[this.scopeLevel - 1]);
+      this.hud.spectate(null);
+    } else {
+      const since = this.time - this.deathT;
+      // killcam: the killer's view first; if there is no (living) killer, the nearest teammate
+      let target = null, killcam = false;
+      if (this.killerId && since < KILLCAM) { const k = this.players.get(this.killerId); if (k && k.alive) { target = k; killcam = true; } }
+      if (!target) {
+        target = this.players.get(this.specId);
+        if (!target || !target.alive || target.id === this.myId) {
+          target = this.nearestSpec();
+          this.specId = target ? target.id : 0;
+        }
+      }
+      if (target) {
+        const m = this.models.get(target.id);
+        this.rvT = target; this.rvX = m ? m.root.position.x : target.x; this.rvZ = m ? m.root.position.z : target.z; this.rvYaw = m ? m.root.rotation.y : target.yaw;
+        const tw = WEAPONS[target.w], tname = tw ? tw.name : target.w;
+        if (this.specChase) {
+          const pos = m ? m.root.position : this.tmpV.set(target.x, target.y, target.z);
+          const eyeP = this.tmpV2.set(pos.x, pos.y + (target.crouch ? 1.2 : 1.65), pos.z);
+          const yaw = target.yaw, pitch = target.pitch * 0.7;
+          const dir = [Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+          const hit = raycast(eyeP.x, eyeP.y, eyeP.z, dir[0], dir[1], dir[2], 3);
+          const d = hit ? Math.max(0.3, hit.t - 0.3) : 3;
+          cam.position.set(eyeP.x + dir[0] * d, eyeP.y + dir[1] * d + 0.2, eyeP.z + dir[2] * d);
+          cam.rotation.set(pitch, yaw, 0);
+        } else {
+          fp = target;
+          if (this.specViewId !== target.id) {   // new target: snap the smoothed view state
+            this.specPitch = this.specPitchPrev = target.pitch; this.specEye = eyeHeight(target.crouch);
+            this.specYawPrev = m ? m.root.rotation.y : target.yaw;
+          }
+          this.specPitch += (target.pitch - this.specPitch) * Math.min(1, dt * 20);
+          this.specEye += (eyeHeight(target.crouch) - this.specEye) * Math.min(1, dt * 12);
+          const yaw = m ? m.root.rotation.y : target.yaw;
+          if (m) cam.position.set(m.root.position.x, m.root.position.y + this.specEye, m.root.position.z);
+          else cam.position.set(target.x, target.y + this.specEye, target.z);
+          cam.rotation.set(this.specPitch, yaw, 0);
+        }
+        this.hud.spectate(killcam
+          ? `Killed by ${target.name}  ·  ${target.hp} HP  ·  ${WEAPONS[this.killWeapon]?.name || tname}`
+          : `Spectating ${target.name}  ·  ${target.hp} HP  ·  ${tname}  ·  LMB / RMB: next player  ·  V: ${this.specChase ? 'first-person' : 'chase'} view`);
+      } else {
+        // nobody to watch: look down at own body
+        const ang = since * 0.3 + this.yaw;
+        cam.position.set(me.x + Math.sin(ang) * 3, me.y + 3.2, me.z + Math.cos(ang) * 3);
+        cam.lookAt(me.x, me.y + 0.3, me.z);
+        this.hud.spectate(since > 2.5 ? 'No one to spectate' : null);
+      }
+    }
+    // hide the model the camera sits in (and show the previous one again)
+    const fid = fp ? fp.id : 0;
+    if (this.specViewId !== fid) {
+      const prev = this.models.get(this.specViewId);
+      if (prev) prev.root.visible = true;
+      this.specViewId = fid;
+      this.specJoin = true;
+      this.vm.id = null;   // rebuild: no reload / recoil / melee state carries over between players (or back to mine)
+    }
+    if (fp) { const fm = this.models.get(fid); if (fm) fm.root.visible = false; }
+    // a scoped target: matching zoom + scope overlay instead of the view model
+    this.specScope = null;
+    if (fp && fp.scoped) {
+      const fw = WEAPONS[fp.w];
+      if (fw && fw.zoom) { fov = zoomVFov(fw.zoom[0]); this.specScope = fw.sight ? 'sight' : 'scope'; }
+    }
+    this.specVM = !!fp && !this.specScope;
+    this.fx.shakeCamera(cam);
+    if (Math.abs(cam.fov - fov) > 0.01) { cam.fov = this.scopeLevel > 0 || this.specScope ? fov : cam.fov + (fov - cam.fov) * Math.min(1, dt * 20); cam.updateProjectionMatrix(); }
+    cam.updateMatrixWorld();
+    const fwd = this.tmpV.set(0, 0, -1).applyQuaternion(cam.quaternion);
+    this.sfx.setListener(cam.position, fwd);
+    // view model
+    if (me.alive) {
+      this.vm.setWeapon(wid, me.team);
+      if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
+      const planting = me.pl >= 0;
+      const primed = W.type === 'grenade' && !this.ui && !this.defuseLocked() && (me.pr || ((this.fireHeld || this.altHeld) && !this.fGuard));
+      this.vm.update(dt, {
+        moveSpeed: Math.hypot(this.body.vx, this.body.vz), mouseDX: this.mouseDX, mouseDY: this.mouseDY,
+        reload: me.w === wid ? me.rl : -1, empty: (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null)?.[1] <= 0, planting, crouch: this.crouch, aspect: cam.aspect, onGround: this.body.onGround, primed, hammer: me.hm,
+      });
+      cam.rotation.x += this.vm.camPitch; cam.rotation.z += this.vm.camRoll;   // subtle dip / roll from reloads and landings
+    } else if (fp) {
+      // the spectated player's weapon as a first-person view model (mouse sway from their view turning)
+      // (a snapshot older than the latest shot must not swap the gun back)
+      const ss = this.specShot, fw = ss && ss.id === fp.id && this.time - ss.t < 0.1 ? ss.w : fp.w;
+      if (this.vm.throwT >= 0.45 || !this.vm.id) this.vm.setWeapon(fw, fp.team);   // let a throw play out before the next weapon comes up
+      if (this.specJoin) { this.specJoin = false; if (fp.rl >= 0) this.vm.lastRk = fp.rl; }   // joining a reload in progress: do not replay the stages already passed
+      if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
+      const yaw = cam.rotation.y, kk = 2 * 0.022 * DEG;
+      const dx = -wrapAngle(yaw - this.specYawPrev) / kk, dy = -(this.specPitch - this.specPitchPrev) / kk;
+      this.specYawPrev = yaw; this.specPitchPrev = this.specPitch;
+      this.vm.update(dt, {
+        moveSpeed: Math.hypot(fp.vx, fp.vz), mouseDX: dx, mouseDY: dy,
+        reload: fp.rl, empty: fp.mag <= 0, planting: fp.pl >= 0, crouch: fp.crouch, aspect: cam.aspect, onGround: true, primed: !!fp.pr, hammer: fp.hm,
+      });
+    }
+    // deep inside a formed smoke the puffs are not drawn (Effects.drawSmokes), so the overlay is fully opaque there
+    const sd = this.fx.smokeDepth(cam.position);
+    this.fx.overlayFull = sd >= SMOKE_FULL;
+    this.hud.smokeOverlay(this.fx.overlayFull ? 1 / 0.97 : sd);
+  }
+
+  updateHud(dt) {
+    const me = this.me, s = this.snap, hud = this.hud, t = this.time;
+    hud.tick(t);
+    const wid = this.curWeapon(), W = WEAPONS[wid];
+    const burst = this.curBurst();
+    hud.vitals(me, s, t, { slot: this.slot, wid, nade: this.nadeSel, burst });
+    const scoped = this.scopeLevel > 0;
+    // current inaccuracy in screen pixels (crosshair spread, scope blur); a burst-mode Glock opens it up
+    const focal = (window.innerHeight / 2) / Math.tan(this.camera.fov / 2 * DEG);
+    let spreadPx = 0;
+    if (W.inacc) {
+      const sp = computeSpread(W, { crouch: this.crouch, scoped, speed: Math.hypot(this.body.vx, this.body.vz), onGround: this.body.onGround, shotInacc: this.shotInacc, mode: burst ? 'burst' : null });
+      // (the standing, still, unfired spread depends only on the weapon and the zoom: computed once)
+      const bk = wid + (scoped ? '+' : '');
+      let base = this.spreadBase.get(bk);
+      if (base === undefined) this.spreadBase.set(bk, base = computeSpread(W, { crouch: false, scoped, speed: 0, onGround: true, shotInacc: 0 }));
+      spreadPx = Math.max(0, Math.tan(sp) - Math.tan(base)) * focal * 0.9;
+    }
+    // snipers get the black scope overlay, AUG / SG 553 a red-dot sight with a vignette
+    if (me.alive) hud.scope(scoped, spreadPx, t, W.sight ? 'sight' : 'scope');
+    else hud.scope(!!this.specScope, 0, t, this.specScope || 'scope');   // spectating a scoped player
+    // the view only shows half of the recoil punch; optionally move the crosshair to where bullets land
+    let ox = 0, oy = 0;
+    if (settings.xh.recoil && W.recoil) { ox = Math.tan(this.punchY * 0.5 * DEG) * focal; oy = -Math.tan(this.punchP * 0.5 * DEG) * focal; }
+    // low health: red vignette and a heartbeat (the sim has no separate sound cue, so two low tones)
+    const lowHp = me.alive && me.hp <= 25;
+    hud.lowHealth(lowHp ? 1 - me.hp / 30 : 0);
+    if (lowHp && t > this.nextBeat && !this.ui) {
+      this.nextBeat = t + 0.7 + me.hp * 0.02;
+      const o = this.sfx.out(null, 0.35);
+      this.sfx.tone(o, { dur: 0.09, f: 52, vol: 0.8, type: 'sine' }); this.sfx.tone(o, { t: 0.16, dur: 0.08, f: 46, vol: 0.6, type: 'sine' });
+    }
+    hud.crosshair(spreadPx, me.alive && W.type !== 'sniper' && !(W.sight && scoped) && !this.ui, ox, oy);
+    // flashbang: full white for the first part, then the white and the afterimage fade out
+    const fe = t - this.flashStart, fd = this.flashDur;
+    if (me.alive && fe < fd) {
+      const hold = fd * 0.4, k = fe < hold ? 1 : 1 - (fe - hold) / (fd - hold);
+      const strength = Math.min(1, fd / 2.2);
+      hud.flash(Math.min(1, k * 1.4) * strength, Math.max(0, k) * 0.85 * strength);
+      this.sfx.setMuffle(Math.max(0, k) * strength, dt);   // hearing goes with the sight and comes back with it
+    } else { hud.flash(0, 0); this.sfx.setMuffle(0, dt); }
+    // hints / progress
+    const site = this.inSite();
+    const canBuy = me.alive && s.buyLeft > 0 && (s.phase === 'freeze' || inBuyZone(me.team, this.body.x, this.body.z));
+    let hint = '';
+    // once per plant, when the fuse hits 10 s: a short red banner for everyone (the clock keeps pulsing after it)
+    if (s.phase === 'live' && s.bomb && s.bomb.st === 'planted' && s.bomb.left <= 10 && !this.c4Warned) {
+      this.c4Warned = true;
+      this.hud.center('<span style="color:#ff5040">10 SECONDS!</span>', 1.5, this.time);
+    }
+    if (!me.alive) hint = '';
+    else if (s.phase === 'live' && me.c4 && site) hint = wid === 'c4' ? 'Hold LMB to plant the bomb' : 'You are in the bombsite — press 5 for C4';
+    else if (s.phase === 'live' && me.c4 && wid === 'c4') hint = 'Move to a marked X to plant';
+    // (no defuse / blast-distance helpers: "Hold E to defuse", "Not enough time to defuse", "Get clear of the bomb")
+    else if (canBuy) hint = 'Press B to buy';   // (the buy timer lives in the shop)
+    else {
+      const d = s.drops.find(d => d.kind === 'gun' && Math.hypot(d.x - this.body.x, d.z - this.body.z) <= PICKUP_RADIUS && Math.abs(d.y - this.body.y) <= 1.5);   // same reach as the sim's pick-up
+      if (d) hint = `Press E to pick up ${WEAPONS[d.w].name}`;
+    }
+    if (s.phase === 'freeze' && me.alive) hint = 'Press B to buy';
+    if (document.pointerLockElement !== this.canvas && !this.ui) hint = 'Click to play';
+    hud.hint(hint);
+    if (me.pl >= 0) hud.progress('Planting the bomb…', me.pl);
+    else if (s.bomb && s.bomb.def === this.myId) hud.progress('Defusing…', s.bomb.dp);
+    else hud.progress('', null);
+    // radar / map follow the local player, or the player being watched while dead (own corpse, north up, if nobody)
+    const rv = this.rv, vt = !me.alive && this.rvT && this.rvT.alive ? this.rvT : null;
+    if (me.alive) { rv.p = me; rv.x = this.body.x; rv.y = this.body.y; rv.z = this.body.z; rv.yaw = this.yaw; }
+    else if (vt) { rv.p = vt; rv.x = this.rvX; rv.y = vt.y; rv.z = this.rvZ; rv.yaw = this.rvYaw; }
+    else { rv.p = me; rv.x = me.x; rv.y = me.y; rv.z = me.z; rv.yaw = 0; }
+    hud.radar(s, rv.p, rv, rv.yaw, this.visibleEnemies);
+    hud.overview(this.mapOpen && !this.ui, s, rv.p, rv, rv.yaw, this.visibleEnemies);
+    if (this.ui === 'buy') {
+      if (!me.alive) { this.closeUi(); }
+      else hud.renderBuy(me, canBuy, s.buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }));
+    }
+    const sb = this.sbEl;
+    if (s.phase === 'gameover') sb.classList.remove('hidden');
+    else if (this.prevPhase === 'gameover') sb.classList.add('hidden');
+    if (!sb.classList.contains('hidden')) hud.renderScoreboard(s, this.myId, this.sbStats, this.conn.stats ? this.conn.stats() : null);
+    this.prevPhase = s.phase;
+  }
+
+  // ------------------------------------------------------------------ events
+  posOf(id) { const p = this.players.get(id); return p ? [p.x, p.y + 1.5, p.z] : null; }
+  onEvent(e) {
+    const me = this.me, t = this.time, hud = this.hud, mine = e.id === this.myId;
+    const voice = settings.voice;
+    switch (e.type) {
+      case 'shot': {
+        const W = WEAPONS[e.w];
+        let from;
+        if (mine) {
+          this.punchP = e.rp[0]; this.punchY = e.rp[1]; this.lastShotT = t;
+          this.vm.fire(e); this.sfx.gun(e.w, null);
+          // the sim sends its inaccuracy after the shot (burst / fan / Negev settle all change it)
+          this.shotInacc = e.si ?? Math.min(this.shotInacc + W.inacc.fire, W.inacc.fireMax);
+          // bolt-action snipers unscope after a shot and re-zoom; auto snipers and sights stay zoomed
+          if (W.scope && !W.auto && this.scopeLevel > 0) { this.rezoom = this.scopeLevel; this.scopeLevel = 0; this.rezoomAt = t + W.rof * 0.85; }
+          from = this.vm.muzzleWorld(this.camera, new THREE.Vector3());
+        } else {
+          const m = this.models.get(e.id);
+          if (m) m.shot();   // third-person bolt / pump / slide cycle
+          if (e.id === this.specViewId) {   // spectated first-person: the view model animates the shot (also while scoped)
+            const sp = this.players.get(e.id);
+            if (sp) { this.vm.setWeapon(e.w, sp.team); this.specShot = { id: e.id, w: e.w, t: this.time }; }   // events run ahead of the snapshot: make sure the right gun fires
+            this.vm.fire(e);
+          }
+          if (e.id === this.specViewId && this.specVM) {   // flash and tracer come from the view model
+            from = this.vm.muzzleWorld(this.camera, new THREE.Vector3());
+          } else {
+            from = m ? m.muzzleWorld(new THREE.Vector3(), e.lh) : new THREE.Vector3(...e.o);
+            this.fx.muzzle(from);
+          }
+          this.sfx.gun(e.w, e.o);
+        }
+        // clear tracers: each of your bullets gets a tracer, a fading trail and an impact marker, and
+        // enemy fire is traced more often; otherwise CS-like random tracers
+        const clear = settings.clearTracers;
+        for (const end of e.ends) {
+          const to = new THREE.Vector3(end[0], end[1], end[2]);
+          const tr = clear ? (mine ? 1 : W.silenced ? 0.4 : 0.8)
+            : W.type === 'sniper' ? 1 : W.type === 'mg' ? 0.8 : W.silenced ? 0.25 : mine ? 0.45 : 0.6;
+          if (Math.random() < tr) this.fx.tracer(from, to, mine && clear);
+          this.fx.impact(to, new THREE.Vector3(end[3], end[4], end[5]), end[6], mine && clear);
+          if (end[7]) for (const h of end[7]) this.fx.impact(new THREE.Vector3(h[0], h[1], h[2]), new THREE.Vector3(h[3], h[4], h[5]), 0, mine && clear);   // wallbang: holes on both sides
+        }
+        break;
+      }
+      case 'knife':
+        if (mine) this.vm.knife(e.heavy, e.combo);
+        else {
+          const m = this.models.get(e.id); if (m) m.attack(e.heavy);
+          if (e.id === this.specViewId) { const sp = this.players.get(e.id); if (sp) this.vm.setWeapon('knife', sp.team); this.vm.knife(e.heavy, e.combo); }
+        }
+        this.sfx.knife(mine ? null : this.posOf(e.id), e.heavy);
+        break;
+      case 'knife_hit':
+        if (e.flesh) { this.sfx.knifeFlesh(mine ? null : this.posOf(e.id), e.heavy); if (mine || e.id === this.specViewId) this.vm.knifeImpact(); }
+        else {
+          this.fx.impact(new THREE.Vector3(e.x, e.y, e.z), new THREE.Vector3(...e.n), 0);
+          this.sfx.knifeWall([e.x, e.y, e.z]);
+        }
+        break;
+      case 'hit': {
+        // per-round damage report (given / taken), HP actually lost
+        const acc = (map, id) => { const r = map.get(id) || { dmg: 0, hits: 0 }; r.dmg += e.ad ?? e.d; r.hits++; map.set(id, r); };
+        if (e.a && e.a !== e.v) {   // for assists
+          let m = this.dmgOn.get(e.v); if (!m) this.dmgOn.set(e.v, m = new Map());
+          m.set(e.a, (m.get(e.a) || 0) + (e.ad ?? e.d));
+        }
+        if (e.a === this.myId && e.v !== this.myId) acc(this.dmgGiven, e.v);
+        else if (e.v === this.myId && e.a && e.a !== this.myId) acc(this.dmgTaken, e.a);
+        if (e.v === this.myId) {
+          hud.damageFlash(e.d, e.k === 'fire' ? 'fire' : 'hit');
+          if (e.k === 'fall') { this.sfx.grunt(e.d >= 30); this.landDip = Math.max(this.landDip, Math.min(0.45, 0.12 + e.d / 120)); }   // hard landing: grunt, the view dips
+          else if (e.k !== 'fire') this.sfx.hitFlesh(null);   // fire ticks 5x a second: the crackle is enough
+          const a = this.players.get(e.a);
+          if (a && me && e.dir && e.a !== this.myId) { const rel = wrapAngle(Math.atan2(-(a.x - this.body.x), -(a.z - this.body.z)) - this.yaw); hud.damageDir(-rel); }
+          // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
+          if (e.ap) { this.hitP = Math.min(25, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
+          if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
+        } else if (e.a === this.myId) {
+          hud.hitmarker(e.part === 'head', t);
+          e.part === 'head' ? this.sfx.headshot(null) : this.sfx.hitmark();
+        } else if (e.part === 'head') this.sfx.headshot(this.posOf(e.v));
+        break;
+      }
+      case 'kill': {
+        hud.killfeed(e, this.players, this.myId);
+        this.countKill(e);
+        this.lastAliveCue(e);
+        if (e.k === this.myId && e.v !== this.myId) this.sfx.killDing();
+        {   // the victim falls away from the shooter
+          const vm = this.models.get(e.v), kp = this.players.get(e.k), vp = this.players.get(e.v);
+          if (vm && vp && kp && kp !== vp) vm.deathInfo(vp.x - kp.x, vp.z - kp.z, e.hs);
+          else if (vm) vm.deathInfo(0, 0, e.hs);
+        }
+        if (e.v === this.myId) {
+          this.deathT = t; this.killerId = e.k && e.k !== e.v ? e.k : 0; this.killWeapon = e.w; this.specId = 0; this.specChase = false; this.fireHeld = false; this.altHeld = false; this.scopeLevel = 0; this.flashDur = 0;
+          const k = this.players.get(e.k);
+          hud.center(k && e.k !== e.v ? `Killed by <span style="color:${k.team === 'T' ? '#f0c060' : '#7fb8ff'}">${escapeHtml(k.name)}</span><small>${WEAPONS[e.w]?.name || e.w}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}</small>` : e.w === 'fall' ? 'You fell to your death' : 'You died', 3, t);
+        }
+        break;
+      }
+      case 'reload': {
+        // my reload sounds come from the view-model animation stages
+        if (mine) { this.scopeLevel = 0; this.rezoom = 0; break; }
+        if (e.id === this.specViewId) break;   // the view model plays the reload sounds
+        const W = WEAPONS[e.w], pos = this.posOf(e.id);
+        this.sfx.reload(pos, W.reload, e.empty !== false);
+        if (pos && W.mag) setTimeout(() => this.fx.dropMag(new THREE.Vector3(pos[0], pos[1] - 0.4, pos[2])), W.reload * 200);
+        break;
+      }
+      case 'pin': this.sfx.pin(mine ? null : this.posOf(e.id)); break;
+      case 'throw':
+        if (mine) {
+          this.vm.throw(); this.sfx.throwNade(null);
+          // like CS: go back to the previous weapon after a throw
+          if (this.lastSlot !== 4 && this.hasSlot(this.lastSlot)) { const ls = this.lastSlot; this.lastSlot = 4; this.slot = ls; }
+        } else { if (e.id === this.specViewId) this.vm.throw(); this.sfx.throwNade(this.posOf(e.id)); }
+        break;
+      case 'bounce': this.sfx.bounce([e.x, e.y, e.z], e.w); break;
+      case 'det': {
+        const p = new THREE.Vector3(e.x, e.y, e.z), at = [e.x, e.y, e.z];
+        if (e.k === 'he') {
+          this.fx.heExplosion(p); this.sfx.heBlast(at);
+          const dist = p.distanceTo(this.camera.position);
+          this.fx.startShake(dist, false);
+          if (me?.alive) this.sfx.blast(dist);
+        } else if (e.k === 'flash') { this.fx.flashBurst(p); this.sfx.flashBang(at); }
+        else if (e.k === 'smoke') { this.fx.smokePop(p); this.sfx.smokeHiss(at); }
+        else if (e.k === 'fire') { this.fx.setFireCells(e.fid, e.cells); this.fx.fireBreak(p, false); this.sfx.fireIgnition(at, e.w === 'molotov'); }
+        else if (e.k === 'fizzle') { this.fx.fireBreak(p, true); this.sfx.fireFizzle(at); }
+        break;
+      }
+      case 'flashed':
+        if (e.v === this.myId) {
+          // stack with an ongoing flash: keep whichever ends later
+          if (this.time + e.dur > this.flashStart + this.flashDur) { this.flashStart = this.time; this.flashDur = e.dur; this.captureFlash = true; }
+          if (e.dur > 1.2) this.sfx.tinnitus(e.dur * 0.8);
+        }
+        break;
+      case 'empty': if (mine) this.sfx.empty(null); break;
+      case 'mode':   // fire-mode toggle (Glock / FAMAS)
+        if (mine) { this.sfx.fireMode(e.burst); hud.notice(fireModeNotice(WEAPONS[e.w], e.burst), t); }
+        break;
+      case 'hammer': this.sfx.hammer(mine ? null : this.posOf(e.id)); break;   // R8 cocking before the shot
+      case 'switch': if (mine) this.sfx.deploy(); break;
+      case 'sell': if (mine) { this.sfx.buy(); this.scopeLevel = 0; } break;
+      case 'buy': if (mine) { this.sfx.buy(); this.prewarm(e.item); if (e.slot) { this.lastSlot = this.slot; this.slot = e.slot; this.scopeLevel = 0; } } break;
+      case 'pickup':
+        this.sfx.pickup(mine ? null : this.posOf(e.id));
+        if (e.slot && (mine || e.id === this.specViewId)) {
+          this.pendingPickup = e;
+          if (mine && me?.ss === e.ss) {
+            if (this.slot !== e.slot) this.lastSlot = this.slot;
+            this.slot = e.slot;
+            this.scopeLevel = 0; this.rezoom = 0;
+          }
+        }
+        break;
+      case 'match_start': this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED<small>de_dust2 · first to ' + (Math.floor((this.snap?.maxRounds || 16) / 2) + 1) + ' rounds</small>', 3, t); break;
+      case 'round_start': this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(`ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
+      case 'live': hud.center('GO GO GO!', 1.5, t); if (voice) say('Go go go'); break;
+      case 'round_end': {
+        if (this.snap) this.lastAliveRound = this.snap.round;   // no "last one alive" over the win banner (the C4 blast kills come after round_end)
+        const txt = e.winner === 'T' ? 'TERRORISTS WIN' : 'COUNTER-TERRORISTS WIN';
+        const why = { elim: 'All enemies eliminated', bomb: 'Target bombed', defuse: 'Bomb defused', time: 'Time ran out' }[e.reason];
+        // round-end panel: winner, reason, MVP and my reward (the sim's pay map; the money counter also shows the delta)
+        const mvp = e.mvp ? this.players.get(e.mvp) : null;
+        const pay = e.pay && me ? e.pay[me.id] : undefined;
+        const payTxt = pay === undefined ? '' : pay === 0 ? 'No loss bonus — you survived the time-out' : `+$${pay} ${me.team === e.winner ? 'round win' : 'loss bonus'}`;
+        hud.center(`<span style="color:${e.winner === 'T' ? '#f0c060' : '#7fb8ff'}">${txt}</span><small>${why}</small>` +
+          (mvp ? `<small class="mvp">★ MVP: ${escapeHtml(mvp.name)}${e.mvpKills ? ` · ${e.mvpKills} kill${e.mvpKills > 1 ? 's' : ''}` : ''}</small>` : '') +
+          (payTxt ? `<small class="pay">${payTxt}</small>` : ''), 4.5, t);
+        if (voice) say(e.winner === 'T' ? 'Terrorists win' : 'Counter-Terrorists win');
+        this.sfx.roundSting(me && me.team === e.winner);
+        this.damageReport();
+        this.roundMvp(e);
+        break;
+      }
+      case 'plant_start': this.sfx.keypad(mine ? null : this.posOf(e.id)); break;
+      case 'planted': this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.nextBeep = 0; break;
+      case 'defuse_start': this.sfx.defuse(mine ? null : this.posOf(e.id)); if (!mine && me && me.team === 'T') hud.center('<small>The bomb is being defused!</small>', 1.5, t); break;
+      case 'defused': this.defuser = e.id; hud.center('<span style="color:#7fb8ff">THE BOMB HAS BEEN DEFUSED</span>', 3, t); if (voice) say('The bomb has been defused'); break;
+      case 'explode': {
+        const p = new THREE.Vector3(e.x, e.y, e.z);
+        this.fx.explosion(p); this.sfx.explosion([e.x, e.y, e.z]);
+        const dist = p.distanceTo(this.camera.position);
+        this.fx.startShake(dist, true);
+        this.sfx.blast(dist, true);
+        break;
+      }
+      case 'halftime': hud.center((e.ot ? 'OVERTIME HALFTIME' : 'HALFTIME') + '<small>Switching sides</small>', 4, t); this.bannerUntil = t + 4; if (voice) say('Halftime. Switching sides.'); break;
+      case 'overtime': {
+        const h = Math.floor(e.rounds / 2);
+        hud.center(`OVERTIME${e.n > 1 ? ' ' + e.n : ''}<small>${e.score.CT} : ${e.score.T} — MR${h}: first to ${h + 1} of ${e.rounds} · $${e.money.toLocaleString()} each</small>`, 5, t);
+        this.bannerUntil = t + 5;
+        if (voice) say('Overtime');
+        break;
+      }
+      case 'gameover': {
+        const w = e.winner === 'draw' ? 'DRAW' : e.winner === 'T' ? 'TERRORISTS WIN THE MATCH' : 'COUNTER-TERRORISTS WIN THE MATCH';
+        hud.center(`${w}<small>${e.score.CT} : ${e.score.T}${e.ot ? ` after ${e.ot} overtime${e.ot > 1 ? 's' : ''}` : ''} — new match starts in 10s</small>`, 9, t);
+        if (voice) say(w.toLowerCase());
+        break;
+      }
+      case 'chat': hud.chatMsg(e); break;
+      case 'join': if (!e.bot) hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} joined ${e.team}</i>`); break;
+      case 'leave': hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} left</i>`); break;
+      case 'team': { const p = this.players.get(e.id); if (p) hud.chat(`<i style="color:#aaa">${escapeHtml(p.name)} joined ${e.team}</i>`); break; }
+      case 'info': hud.chat(`<i style="color:#aaa">${escapeHtml(e.text)}</i>`); break;
+    }
+  }
+
+  sbStat(id) { let r = this.sbStats.get(id); if (!r) this.sbStats.set(id, r = { a: 0, mvp: 0 }); return r; }
+  countKill(e) {
+    const team = (id) => this.players.get(id)?.team;
+    const vt = team(e.v), dmg = this.dmgOn.get(e.v);
+    if (dmg) for (const [id, d] of dmg) if (id !== e.k && d >= 41 && team(id) && team(id) !== vt) this.sbStat(id).a++;
+    this.dmgOn.delete(e.v);
+    if (e.k && e.k !== e.v && team(e.k) !== vt) this.roundKills.set(e.k, (this.roundKills.get(e.k) || 0) + 1);
+  }
+  // CS-style MVP: the planter of a bomb that exploded, the defuser, else the winner with the most kills
+  // "last one alive" cue: the kill that leaves me alone on my team against living enemies (once per round)
+  lastAliveCue(e) {
+    const me = this.me, s = this.snap;
+    this.deadNow.add(e.v);
+    if (!me || !me.alive || this.deadNow.has(this.myId) || !s || this.lastAliveRound === s.round) return;
+    if (this.players.get(e.v)?.team !== me.team) return;   // only a teammate's death can leave me alone (no cue on my own kills when solo)
+    let mates = 0, foes = 0;
+    for (const p of this.players.values()) { if (!p.alive || this.deadNow.has(p.id) || p.id === this.myId) continue; p.team === me.team ? mates++ : foes++; }
+    if (mates > 0 || foes === 0) return;
+    this.lastAliveRound = s.round;
+    this.hud.notice(`You are the last one alive — 1 v ${foes}`, this.time, 3);
+    const o = this.sfx.out(null, 0.3);
+    this.sfx.tone(o, { dur: 0.3, f: 220, vol: 0.5, type: 'triangle' }); this.sfx.tone(o, { t: 0.18, dur: 0.45, f: 165, vol: 0.5, type: 'triangle' });
+  }
+  roundMvp(e) {
+    // the sim names the MVP (planter / defuser / most round kills on the winning team); older servers don't, so count it here
+    let id = e.mvp !== undefined ? e.mvp : e.reason === 'bomb' ? this.planter : e.reason === 'defuse' ? this.defuser : 0;
+    if (!id && e.mvp === undefined) {
+      let best = 0;
+      for (const [k, n] of this.roundKills) if (n > best && this.players.get(k)?.team === e.winner) { best = n; id = k; }
+    }
+    if (!id || !this.players.has(id)) return;
+    this.sbStat(id).mvp++;
+    const p = this.players.get(id);
+    this.hud.chat(`<span style="color:#f0c674">★ Round MVP: ${escapeHtml(p.name)}</span>`);
+  }
+
+  damageReport() {
+    const name = (id) => { const p = this.players.get(id); return p ? escapeHtml(p.name) : '?'; };
+    const line = (label, col, id, r) => {
+      const p = this.players.get(id);
+      return `<span style="color:${col}">${label}</span> ${name(id)}: <b>${r.dmg}</b> in ${r.hits} hit${r.hits > 1 ? 's' : ''}${p && !p.alive ? ' (dead)' : ''}`;
+    };
+    let total = 0;
+    for (const [id, r] of this.dmgGiven) { total += r.dmg; this.hud.chat(line('Damage given to', '#8ee07a', id, r)); }
+    for (const [id, r] of this.dmgTaken) this.hud.chat(line('Damage taken from', '#ff7a6a', id, r));
+    this.hud.chat(`<span style="color:#f0c674">Round damage: ${total}</span>`);
+  }
+
+  exit() {
+    this.running = false;
+    for (const u of this.unbind || []) u();
+    this.conn.close();
+    this.hud.show(false);
+    this.closeUi();
+    document.getElementById('scoreboard').classList.add('hidden');
+    try { document.exitPointerLock(); } catch { /* ignore */ }
+    try { this.sfx.ctx.close(); } catch { /* ignore */ }
+    this.fx.dispose();
+    this.renderer.dispose();
+    this.onExit && this.onExit();
+  }
+}
+
+function r2(v) { return Math.round(v * 100) / 100; }
+function r3(v) { return Math.round(v * 1000) / 1000; }
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }

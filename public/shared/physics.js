@@ -1,0 +1,313 @@
+// Player movement against the imported map mesh. Used by the client for the
+// local player and by the sim for bots, so both move identically.
+import { raycast, standHeight } from './map.js';
+import { meshBlocked, meshGround, meshCeiling, meshRaycast, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
+  aShortCrates, bWindowBankContact, bWallRoofLimit } from './map-mesh.js';
+import { NADE } from './weapons.js';
+
+export const PHYS = {
+  gravity: 20, jumpV: 7, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.12,
+  accel: 5.5, airAccel: 12, airCap: 0.8, friction: 5.2, stopSpeed: 2.0,
+  eyeStand: 1.62, eyeCrouch: 1.15, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
+  headStand: STAND_HEIGHT, headCrouch: 1.35,   // top of the head above the feet (ceiling collision with the roof slabs)
+  // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
+  // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops
+  stamT: 0.3, stamSlow: 0.45, stamJump: 0.25,
+};
+
+// Tagging: a bullet hit slows the victim for TAG.time seconds (speed cap TAG.min of normal, recovering
+// linearly) and cuts the current velocity by TAG.cut. Shared by the sim (bots) and the client (local player).
+export const TAG = { time: 0.5, min: 0.5, cut: 0.5 };
+export function tagMul(left) { return left > 0 ? 1 - (1 - TAG.min) * Math.min(1, left / TAG.time) : 1; }
+
+export function groundAt(x, z, radius = PHYS.radius, feetY = Infinity) {
+  return meshGround(x, z, radius, feetY + PHYS.stepH);
+}
+
+export function blockedAt(x, z, feetY, step, radius = PHYS.radius, head = PHYS.headStand) {
+  return meshBlocked(x, z, feetY, step, radius, head);
+}
+
+export function ceilingAt(x, z, feetY, radius = PHYS.radius) {
+  return meshCeiling(x, z, radius, feetY);
+}
+
+export function canStand(x, z, feetY) {
+  return !blockedAt(x, z, feetY, 0.035);
+}
+
+function accelerate(b, wx, wz, wishSpeed, accel, dt, cap = Infinity) {
+  const cur = b.vx * wx + b.vz * wz;
+  const add = Math.min(wishSpeed, cap) - cur;
+  if (add <= 0) return;
+  const a = Math.min(accel * wishSpeed * dt, add);
+  b.vx += a * wx; b.vz += a * wz;
+}
+
+// Corner slide: a move along one axis that is blocked only by the corner of a wall the body overlaps by at most
+// CORNER m sideways (a door jamb, the edge of a crate) eases the body sideways around it instead of stopping it dead, so a
+// walk into a narrow doorway (the 1 m Mid Doors gap) a little off its centre line slides in. axis 0 = moving along x (shift
+// in z), 1 = along z (shift in x); to = the blocked coordinate; budget = how far it may shift this substep. Returns true
+// when it handled the move (the velocity along the axis is kept).
+const CORNER = 0.4;   // = PHYS.radius: hit with less than half the body
+function cornerSlide(b, axis, to, step, budget) {
+  let best = 0;
+  // never sideways against the body's own motion on that axis when that motion is the main one (sliding back out of a
+  // doorway it is walking into, then in again on the other axis, would trap it in place)
+  const vo = axis ? b.vx : b.vz, va = axis ? b.vz : b.vx;
+  for (let d = 0.02; d <= CORNER + 1e-6 && !best; d += 0.02) for (const sg of [1, -1]) {
+    if (sg * vo < -0.2 && Math.abs(vo) > 0.5 * Math.abs(va)) continue;
+    const px = axis ? b.x + sg * d : b.x, pz = axis ? b.z : b.z + sg * d;
+    const hd = b.crouch ? PHYS.headCrouch : PHYS.headStand;
+    if (blockedAt(px, pz, b.y, step, PHYS.radius, hd) || blockedAt(axis ? px : to, axis ? to : pz, b.y, step, PHYS.radius, hd)) continue;
+    best = sg * d; break;
+  }
+  if (!best) return false;
+  const sh = Math.sign(best) * Math.min(Math.abs(best), budget);
+  if (axis) b.x += sh; else b.z += sh;
+  if (Math.abs(sh) >= Math.abs(best) - 1e-9) { if (axis) b.z = to; else b.x = to; }
+  return true;
+}
+
+// Preserve a full crouch-jump from the adjacent lower crates even immediately after landing.
+function aShortClimb(b, wish) {
+  if (!b.crouch || wish.speed <= 0) return false;
+  const top = aShortCrates.get(37);
+  if (!top || top.y - b.y < 1.05 || top.y - b.y > 1.2) return false;
+  const radius = PHYS.radius;
+  const onLowerCrate = [aShortCrates.get(38), aShortCrates.get(39)].some(crate =>
+    crate && Math.abs(b.y - crate.y) < 0.03 &&
+    b.x > crate.x0 - radius && b.x < crate.x1 + radius && b.z > crate.z0 - radius && b.z < crate.z1 + radius);
+  if (!onLowerCrate) return false;
+  const dx = Math.max(top.x0, Math.min(top.x1, b.x)) - b.x;
+  const dz = Math.max(top.z0, Math.min(top.z1, b.z)) - b.z;
+  return Math.hypot(dx, dz) <= 0.9 && dx * wish.x + dz * wish.z > 0;
+}
+
+// b: {x,y,z,vx,vy,vz,onGround, crouch?}; wish: {x,z (normalised or 0), speed, jump}
+// Roof slabs are ceilings: the head (headStand, or headCrouch when b.crouch) never rises through a slab's underside (a jump
+// that touches it loses its upward speed: b.bonk = true for that step) and the body cannot move sideways into a slab.
+export function moveBody(b, wish, dt) {
+  const P = PHYS;
+  b.landed = 0; b.bonk = false;
+  const head = b.crouch ? P.headCrouch : P.headStand;
+  const stam = b.stam > 0 ? (b.stam = Math.max(0, b.stam - dt)) / P.stamT : 0;   // 1 right after landing -> 0
+  if (b.onGround) {
+    const sp = Math.hypot(b.vx, b.vz);
+    const ws = wish.speed > 0 ? wish.speed * (1 - P.stamSlow * stam) : 0;   // the speed the player is asking for (after the landing slow)
+    if (sp > 0) {
+      // Friction never drops below stopSpeed * friction, so a stop is quick. While the player is asking to move SLOWLY (walking or
+      // crouching with a slow weapon, a scope, a tag slow: wish below ~2.7 m/s) that floor beat the acceleration (accel * wish) and
+      // the body hardly started to move at all (wish 1.77 m/s: 0.08 m/s reached). So the floor follows the wish speed there, keeping
+      // at least 30% of the acceleration as net push; at 2.7 m/s and above (running, walking with a normal weapon) it is unchanged.
+      const floor = ws > 0 ? Math.min(P.stopSpeed, 0.7 * P.accel / P.friction * ws) : P.stopSpeed;
+      const drop = Math.max(sp, floor) * P.friction * dt;
+      const k = Math.max(sp - drop, 0) / sp; b.vx *= k; b.vz *= k;
+    }
+    if (ws > 0) accelerate(b, wish.x, wish.z, ws, P.accel, dt);
+    if (wish.jump) {
+      const fatigue = stam && aShortClimb(b, wish) ? 0 : P.stamJump * stam;
+      b.vy = P.jumpV * (1 - fatigue);
+      b.onGround = false;
+    }
+  } else {
+    if (wish.speed > 0) accelerate(b, wish.x, wish.z, wish.speed, P.airAccel, dt, P.airCap);
+    b.vy -= P.gravity * dt;
+  }
+  const step = b.onGround ? P.stepH : P.airStepH;
+  const n = Math.max(1, Math.ceil(Math.hypot(b.vx, b.vz) * dt / 0.2));
+  const sdt = dt / n;
+  for (let s = 0; s < n; s++) {
+    const nx = b.x + b.vx * sdt;
+    if (!blockedAt(nx, b.z, b.y, step, P.radius, head)) b.x = nx; else if (!(b.onGround && cornerSlide(b, 0, nx, step, Math.abs(b.vx) * sdt))) b.vx = 0;
+    const nz = b.z + b.vz * sdt;
+    if (!blockedAt(b.x, nz, b.y, step, P.radius, head)) b.z = nz; else if (!(b.onGround && cornerSlide(b, 1, nz, step, Math.abs(b.vz) * sdt))) b.vz = 0;
+  }
+  const g = meshGround(b.x, b.z, P.radius, b.y + step);
+  if (b.onGround) {
+    if (b.y - g > P.stepH) b.onGround = false;
+    else { b.y = g; b.vy = 0; }
+  }
+  if (!b.onGround) {
+    const maxY = Math.min(ceilingAt(b.x, b.z, b.y) - head, bWallRoofLimit(b.x, b.z, P.radius));
+    const beforeY = b.y;
+    b.y += b.vy * dt;
+    if (b.y > maxY) { b.y = Math.max(g, maxY); if (b.vy > 0) b.vy = 0; b.bonk = true; }
+    if (b.vy < 0) {
+      const bank = bWindowBankContact(b.x, b.z, P.radius, beforeY);
+      if (bank && bank.y > g && b.y <= bank.y) {
+        b.y = bank.y;
+        const into = Math.min(0, b.vx * bank.nx + b.vy * bank.ny + b.vz * bank.nz);
+        b.vx -= into * bank.nx;
+        b.vy = Math.min(0, b.vy - into * bank.ny);
+        b.vz -= into * bank.nz;
+        return;
+      }
+    }
+    if (b.y <= g) { b.landed = -b.vy; b.y = g; b.vy = 0; b.onGround = true; if (b.landed > 4) b.stam = P.stamT; }   // a jump or a real drop (> 0.4 m), not a step down
+  }
+}
+
+export const eyeHeight = (crouch) => crouch ? PHYS.eyeCrouch : PHYS.eyeStand;
+
+// Fall damage (CS-like, from the landing speed): free up to FALL.safe m/s, FALL.fatal m/s is 100 damage, linear in
+// between. Landing speed = sqrt(2 g drop) where drop is the height lost since the feet left the ground (the apex of a
+// jump counts), so a flat jump lands at 7 m/s and a free drop starts to hurt at 4.9 m (3.7 m when jumped off).
+// The map's biggest routine drop (the A Default boxes to A Site, jumped: 3.1 m + the jump) lands at 13.2 m/s.
+export const FALL = { safe: 14, fatal: 22 };
+export const fallSpeed = (drop) => Math.sqrt(2 * PHYS.gravity * Math.max(0, drop));
+export function fallDamage(speed) {
+  if (!(speed > FALL.safe)) return 0;
+  return Math.min(100, Math.max(1, Math.round((speed - FALL.safe) / (FALL.fatal - FALL.safe) * 100)));
+}
+
+// Smoke cloud volume, shared by the sim's sight checks (bots), the client's spotting check and the renderer, so what
+// players see matches what bots see. Like a CS smoke it is a blanket that fills from the floor up rather than a ball
+// in the air: a vertical cylinder of radius SMOKE.r around the pop point from SMOKE.drop below it (so it also covers
+// floor that falls away: stairs, ramps, a step down; it does not pour off a ledge higher than that) up to SMOKE.wall,
+// capped by a dome that reaches SMOKE.top above the pop point at the centre. Anything under the terrain is hidden by
+// the terrain anyway, so the floor of the volume does not need to follow it; the renderer lays its bottom puffs on
+// the actual floor (heightAt, no lower than SMOKE.drop). A deeper drop (2.5 m, filling down ledges) cost the CT bots
+// ~8 points of win rate in simtest, so keep it at step / ramp depth.
+// s: {x, y, z} with y the floor height where it popped.
+// A smoke near the CT passage's deck gets s.dr = SMOKE.deckDrop instead (sim.js smokeDropAt): its floor stays above the passage's 2.3 m roof, so
+// a cloud on the deck does not blind the standing eyes (1.62 m) in the passage under it. s.dr is in the snapshot, so the client uses the same floor.
+export const SMOKE = { r: NADE.smokeRadius * 0.85, wall: 1.5, top: 4.2, drop: 1.4, deckDrop: 0.4 };
+export const smokeDrop = (s) => s.dr ?? SMOKE.drop;
+export function smokeCeil(s, d) {
+  const k = d / SMOKE.r;
+  return s.y + SMOKE.wall + (SMOKE.top - SMOKE.wall) * Math.sqrt(Math.max(0, 1 - k * k));
+}
+// how far (m) the point is inside the volume (> 0 inside, <= 0 outside)
+export function smokeDepthAt(s, x, y, z) {
+  const d = Math.hypot(x - s.x, z - s.z);
+  return Math.min(SMOKE.r - d, y - (s.y - smokeDrop(s)), smokeCeil(s, d) - y);
+}
+// does the segment a -> b pass through the volume (endpoints inside count)?
+export function smokeSegBlocks(a, b, s) {
+  const { r, wall, top } = SMOKE, drop = smokeDrop(s);
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], fx = a[0] - s.x, fz = a[2] - s.z;
+  // 1) clip to the infinite vertical cylinder
+  const A = dx * dx + dz * dz, B = 2 * (fx * dx + fz * dz), C = fx * fx + fz * fz - r * r;
+  let lo = 0, hi = 1;
+  if (A < 1e-9) { if (C > 0) return false; }
+  else {
+    const disc = B * B - 4 * A * C;
+    if (disc < 0) return false;
+    const q = Math.sqrt(disc);
+    lo = Math.max(0, (-B - q) / (2 * A)); hi = Math.min(1, (-B + q) / (2 * A));
+    if (lo > hi) return false;
+  }
+  // 2) the straight-walled part: floor (pop height - drop) .. pop height + wall
+  const y0 = s.y - drop, y1 = s.y + wall;
+  if (Math.abs(dy) < 1e-9) { if (a[1] >= y0 && a[1] <= y1) return true; }
+  else {
+    let ta = (y0 - a[1]) / dy, tb = (y1 - a[1]) / dy;
+    if (ta > tb) { const t = ta; ta = tb; tb = t; }
+    if (Math.max(lo, ta) <= Math.min(hi, tb)) return true;
+  }
+  // 3) the dome: an ellipsoid (radius r, half-height top - wall) centred at pop height + wall; its lower half lies
+  // inside the straight-walled part, so testing the whole ellipsoid is exact. Scale y to make it a sphere.
+  const k = r / (top - wall), fy = (a[1] - y1) * k, sy = dy * k;
+  const L = A + sy * sy || 1e-9;
+  const t = Math.max(0, Math.min(1, -(fx * dx + fy * sy + fz * dz) / L));
+  const px = fx + dx * t, py = fy + sy * t, pz = fz + dz * t;
+  return px * px + py * py + pz * pz <= r * r;
+}
+// smokes block sight once they have bloomed and until they start to break up (the renderer's fade-in / fade-out
+// brackets these): age = seconds since the pop, left = seconds until it is gone
+export const smokeSolid = (age, left) => age >= 0.8 && left >= 1.5;
+
+// Grenade projectile step: gravity, bounces off the map mesh, comes to rest on floors.
+// n: {x,y,z,vx,vy,vz,rest}. Returns the strongest impact this step ({spd, ny}) or null.
+export function stepNade(n, dt) {
+  if (n.rest) return null;
+  const R = NADE.radius;
+  let impact = null, t = dt;
+  n.vy -= NADE.gravity * dt;
+  for (let k = 0; k < 4 && t > 1e-5; k++) {
+    const s = Math.hypot(n.vx, n.vy, n.vz);
+    if (s < 1e-4) break;
+    const dist = s * t, dx = n.vx / s, dy = n.vy / s, dz = n.vz / s;
+    const h = raycast(n.x, n.y, n.z, dx, dy, dz, dist + R);
+    if (!h) { n.x += n.vx * t; n.y += n.vy * t; n.z += n.vz * t; break; }
+    const go = Math.max(0, Math.min(dist, h.t - R));
+    n.x += dx * go; n.y += dy * go; n.z += dz * go;
+    t -= go / s;
+    const vn = n.vx * h.nx + n.vy * h.ny + n.vz * h.nz;
+    if (vn >= 0) continue;
+    // reflect: normal part loses energy (bounce), tangential part loses some to friction
+    const tx = n.vx - vn * h.nx, ty = n.vy - vn * h.ny, tz = n.vz - vn * h.nz;
+    const nb = -vn * NADE.bounce, fr = NADE.friction;
+    n.vx = tx * fr + nb * h.nx; n.vy = ty * fr + nb * h.ny; n.vz = tz * fr + nb * h.nz;
+    if (!impact || -vn > impact.spd) impact = { spd: -vn, ny: h.ny };
+    if (h.ny > 0.7 && Math.hypot(n.vx, n.vy, n.vz) < 1.0) { n.vx = n.vy = n.vz = 0; n.rest = true; break; }
+  }
+  // never sink into the floor (skip if we somehow ended up inside a wall column)
+  const g = standHeight(n.x, n.z, n.y - R + 0.025);
+  if (n.y < g + R + 0.01 && g - n.y < 0.6 && n.vy <= 0.5) {
+    // touching down through this clamp (the ray missed a grazing floor) is still a floor impact, however shallow,
+    // and wins over a wall hit in the same step: molotovs burst on it
+    if (n.air) { n.air = false; impact = { spd: Math.max(-n.vy, impact ? impact.spd : 0), ny: 1 }; }
+    n.y = Math.max(n.y, g + R); if (n.vy < 0) n.vy = 0;
+    // rolling along the floor: friction until it stops
+    const sp = Math.hypot(n.vx, n.vz);
+    if (sp < 0.3) { n.vx = n.vy = n.vz = 0; n.rest = true; }
+    else { const k = Math.max(0, sp - (4 + 3 * sp) * dt) / sp; n.vx *= k; n.vz *= k; }   // rolling drag grows with speed: a landed grenade skids ~2 m, not 10+
+  } else if (n.y > g + R + 0.01) n.air = true;   // airborne: the next floor touch counts as an impact
+  return impact;
+}
+
+export function dirFromAngles(yaw, pitch) {
+  const cp = Math.cos(pitch);
+  return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
+}
+export function anglesFromDir(dx, dy, dz) {
+  return [Math.atan2(-dx, -dz), Math.atan2(dy, Math.hypot(dx, dz))];
+}
+export function wrapAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+// Hitboxes: head sphere + body box. Matches the character model in client/models.js.
+export function hitboxes(q) {
+  const cr = q.crouch;
+  return { headY: q.pos.y + (cr ? 1.2 : 1.65), headR: 0.17, top: q.pos.y + (cr ? 1.05 : 1.48), half: 0.28 };
+}
+export function hitPlayer(q, o, d, maxT) {
+  const hb = hitboxes(q);
+  let best = null;
+  // head sphere
+  const ox = o[0] - q.pos.x, oy = o[1] - hb.headY, oz = o[2] - q.pos.z;
+  const b = ox * d[0] + oy * d[1] + oz * d[2];
+  const c = ox * ox + oy * oy + oz * oz - hb.headR * hb.headR;
+  const disc = b * b - c;
+  if (disc >= 0) { const t = -b - Math.sqrt(disc); if (t > 0 && t < maxT) best = { t, part: 'head' }; }
+  // body AABB
+  const mn = [q.pos.x - hb.half, q.pos.y, q.pos.z - hb.half], mx = [q.pos.x + hb.half, hb.top, q.pos.z + hb.half];
+  let t0 = 0, t1 = best ? best.t : maxT;
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(d[k]) < 1e-9) { if (o[k] < mn[k] || o[k] > mx[k]) return best; continue; }
+    let a = (mn[k] - o[k]) / d[k], bb = (mx[k] - o[k]) / d[k];
+    if (a > bb) [a, bb] = [bb, a];
+    if (a > t0) t0 = a; if (bb < t1) t1 = bb;
+    if (t0 > t1) return best;
+  }
+  const y = o[1] + d[1] * t0;
+  const rel = (y - q.pos.y) / (hb.top - q.pos.y);
+  return { t: t0, part: rel < 0.5 ? 'legs' : rel < 0.72 ? 'stomach' : 'chest' };
+}
+
+// Find the exit face of the hit surface within the weapon's penetration budget.
+export function penetrate(hit, dir, budget) {
+  if (!hit.density || hit.ny < -0.7 || !(budget > 0)) return null;
+  const [dx, dy, dz] = dir;
+  const limit = budget / hit.density;
+  const exit = meshRaycast(hit.x, hit.y, hit.z, dx, dy, dz, limit, -1, 0.001);
+  if (!exit) return null;
+  const obstruction = meshRaycast(hit.x, hit.y, hit.z, dx, dy, dz, exit.t - 0.001, 1, 0.001);
+  if (obstruction) return null;
+  return { ...exit, len: exit.t, cost: hit.density * exit.t };
+}

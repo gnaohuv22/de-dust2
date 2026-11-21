@@ -1,0 +1,8 @@
+{
+  "name": "csgo-dust2",
+  "version": "1.0.0",
+  "description": "CS:GO-style Dust 2 shooter in three.js with bots and LAN multiplayer",
+  "type": "module",
+  "scripts": { "start": "node server.js" },
+  "license": "MIT"
+}

@@ -1,0 +1,1319 @@
+// Authoritative game simulation: rounds, economy, weapons, damage, C4 and bots.
+// Runs in the browser for offline play and inside server.js for LAN games.
+import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { Bot, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
+
+const DEG = Math.PI / 180;
+const BOT_NAMES = ['Albert', 'Crusher', 'Dusty', 'Elvis', 'Finn', 'Gunner', 'Hank', 'Ivan', 'Jojo', 'Kurt', 'Lazlo', 'Moe',
+  'Ned', 'Ozzy', 'Pip', 'Quinn', 'Rex', 'Sid', 'Tex', 'Ulf', 'Vlad', 'Wade', 'Yuri', 'Zed'];
+
+export const DEFAULTS = {
+  freezeTime: 15, roundTime: 115, bombTime: 40, plantTime: 3.2, defuseTime: 10, defuseKitTime: 5,
+  buyTime: 20, roundEndDelay: 5, maxRounds: 16, startMoney: 800, maxMoney: 16000,
+  quota: 5, difficulty: 'normal', friendlyFire: false,
+  otRounds: 6, otMoney: 10000,   // overtime: MR3 periods with $10,000 at the start of every OT half (otRounds 0 = a draw stays a draw)
+  penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
+};
+
+const defaultPistol = (team) => team === 'T' ? 'glock' : 'usp';
+// burst = this gun's fire-mode toggle (Glock / FAMAS); it travels with the weapon when dropped
+const newWeapon = (id) => ({ id, mag: WEAPONS[id].mag ?? 0, reserve: WEAPONS[id].reserve ?? 0, burst: false });
+
+// Weapon pick-up reach (horizontal m; also 1.5 m vertically), the same for humans (E / auto) and bots
+export const PICKUP_RADIUS = 1.8;
+// the volume floor depth of a smoke popped at (x, y, z): a deck cell within the cloud's reach at the pop height (the deck, or A Short beside it) -> SMOKE.deckDrop
+function smokeDropAt(x, y, z) {
+  const cx = Math.floor(x), cz = Math.floor(z), R = Math.ceil(SMOKE.r) + 1;
+  for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+    const dh = DECK.get((cz + dz) * SIZE + cx + dx);
+    if (dh !== undefined && Math.abs(dh - y) < 0.6 && Math.hypot(cx + dx + 0.5 - x, cz + dz + 0.5 - z) < SMOKE.r + 0.7) return SMOKE.deckDrop;
+  }
+  return SMOKE.drop;
+}
+
+export class Sim {
+  constructor(opts = {}) {
+    this.cfg = { ...DEFAULTS, ...opts };
+    this.players = new Map();
+    this.events = [];
+    this.time = 0;
+    this.nextId = 1;
+    this.phase = 'warmup';
+    this.phaseEnd = 0;
+    this.roundNum = 0;
+    this.score = { T: 0, CT: 0 };
+    this.lossStreak = { T: 0, CT: 0 };
+    this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;   // overtime period (0 = regulation), score when it began, first round after the last side swap
+    this.bomb = null;
+    this.drops = [];
+    this.nextDropId = 1;
+    this.nades = []; this.smokes = []; this.fires = []; this.nextNadeId = 1;
+    this.plan = { site: 'A' };
+    this.botNameIdx = Math.floor(Math.random() * BOT_NAMES.length);
+    this.lagComp = null;   // LAN server only (LagComp below); offline play never rewinds
+  }
+
+  emit(e) { this.events.push(e); }
+  drainEvents() { const e = this.events; this.events = []; return e; }
+
+  // ------------------------------------------------------------- players
+  addPlayer({ name, team, bot = false }) {
+    const id = this.nextId++;
+    if (team !== 'T' && team !== 'CT') team = this.autoTeam();
+    const p = {
+      id, name: String(name || 'Player').slice(0, 16), team, bot,
+      alive: false, hp: 0, armor: 0, helmet: false, defuser: false, money: this.cfg.startMoney,
+      pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, onGround: true,
+      yaw: 0, pitch: 0, crouch: false, walk: false,
+      inv: { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') }, c4: false, slot: 2,
+      nades: {}, nadeSel: null, primed: 0, primeMode: 0, flashUntil: 0,
+      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, shotInacc: 0, recoilIdx: 0, punchP: 0, punchY: 0, lastShot: -9,
+      burstLeft: 0, hammerAt: 0, dualSide: 0,
+      ctl: { fire: false, alt: false, fs: 0, as: 0, rs: 0, slot: 2, nt: null, scoped: false, use: false, ds: 0, us: 0 },
+      done: { fs: 0, as: 0, rs: 0, ds: 0, us: 0 }, synced: false,
+      planting: 0, defusing: 0, kills: 0, deaths: 0, spawnSeq: 0, lastAttacker: 0, deathPos: null,
+      dmgRound: 0, dmgTotal: 0, rounds: 0, knifeAt: 0, lastSlash: -9,
+      // being hit: aim punch (degrees, decays on its own, added to the shot direction and the view) and tagging (slowed until)
+      hitP: 0, hitY: 0, tagUntil: 0, hsKills: 0, killsRound: 0,
+      airTop: 0, wasAir: false,   // fall damage: highest point since the feet left the ground
+    };
+    if (bot) p.brain = new Bot(this, p, this.cfg.difficulty);
+    this.players.set(id, p);
+    this.emit({ type: 'join', id, name: p.name, team, bot });
+    if (this.phase === 'freeze') this.spawn(p, true);
+    return p;
+  }
+
+  removePlayer(id) {
+    const p = this.players.get(id);
+    if (!p) return;
+    if (p.alive) this.dropOnDeath(p);
+    this.players.delete(id);
+    this.emit({ type: 'leave', id, name: p.name });
+    this.checkRoundEnd();
+  }
+
+  autoTeam() {
+    const c = { T: 0, CT: 0 }, h = { T: 0, CT: 0 };
+    for (const p of this.players.values()) { c[p.team]++; if (!p.bot) h[p.team]++; }
+    if (h.T !== h.CT) return h.T < h.CT ? 'T' : 'CT';
+    if (c.T !== c.CT) return c.T < c.CT ? 'T' : 'CT';
+    return Math.random() < 0.5 ? 'T' : 'CT';
+  }
+
+  setTeam(p, team) {
+    if (p.team === team || (team !== 'T' && team !== 'CT')) return;
+    if (p.alive) this.kill(p, null, 'suicide', false);
+    p.team = team;
+    p.inv = { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') };
+    p.slot = 2; p.c4 = false; p.defuser = false; p.nades = {}; p.nadeSel = null;
+    this.emit({ type: 'team', id: p.id, team });
+    this.fillBots();
+  }
+
+  fillBots() {
+    for (const team of ['T', 'CT']) {
+      const list = [...this.players.values()].filter(p => p.team === team);
+      const humans = list.filter(p => !p.bot).length;
+      const bots = list.filter(p => p.bot);
+      const want = Math.max(0, this.cfg.quota - humans);
+      for (let i = bots.length; i < want; i++) {
+        const name = 'BOT ' + BOT_NAMES[this.botNameIdx++ % BOT_NAMES.length];
+        this.addPlayer({ name, team, bot: true });
+      }
+      const extra = bots.sort((a, b) => a.alive - b.alive).slice(0, Math.max(0, bots.length - want));
+      for (const b of extra) this.removePlayer(b.id);
+    }
+  }
+
+  humans() { return [...this.players.values()].filter(p => !p.bot); }
+
+  // ------------------------------------------------------------- match/round flow
+  startMatch() {
+    this.score = { T: 0, CT: 0 };
+    this.lossStreak = { T: 0, CT: 0 };
+    this.roundNum = 0;
+    this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;
+    for (const p of this.players.values()) {
+      p.money = this.cfg.startMoney; p.kills = 0; p.deaths = 0; p.dmgTotal = 0; p.rounds = 0; p.hsKills = 0;
+      p.alive = false; p.armor = 0; p.helmet = false; p.defuser = false;
+    }
+    this.emit({ type: 'match_start' });
+    this.startRound();
+  }
+
+  startRound() {
+    this.roundNum++;
+    this.bomb = null;
+    this.drops = [];
+    this.nades = []; this.smokes = []; this.fires = [];
+    this.phase = 'freeze';
+    this.phaseEnd = this.time + this.cfg.freezeTime;
+    this.plan = { site: Math.random() < 0.5 ? 'A' : 'B' };
+    const used = { T: 0, CT: 0 };
+    const order = { T: shuffle([...SPAWNS.T.keys()]), CT: shuffle([...SPAWNS.CT.keys()]) };
+    for (const p of this.players.values()) {
+      p.dmgRound = 0; p.killsRound = 0;
+      const k = order[p.team][used[p.team]++ % SPAWNS[p.team].length];
+      this.spawn(p, false, SPAWNS[p.team][k]);
+    }
+    const ts = [...this.players.values()].filter(p => p.team === 'T');
+    if (ts.length) ts[Math.floor(Math.random() * ts.length)].c4 = true;
+    this.teamAtStart = { T: ts.length, CT: [...this.players.values()].filter(p => p.team === 'CT').length };
+    let ctRole = 0;
+    for (const p of this.players.values()) if (p.brain) p.brain.roundStart(p.team === 'CT' ? ctRole++ : 0);
+    this.emit({ type: 'round_start', round: this.roundNum });
+  }
+
+  spawn(p, late, spot) {
+    if (!spot) spot = SPAWNS[p.team][Math.floor(Math.random() * SPAWNS[p.team].length)];
+    if (!p.alive) {
+      p.inv = { 1: null, 2: newWeapon(defaultPistol(p.team)), 3: newWeapon('knife') };
+      p.armor = 0; p.helmet = false; p.defuser = false; p.nades = {}; p.nadeSel = null;
+      p.slot = 2;
+    } else {
+      // survivors keep their guns and get them restocked (CS refills magazine + reserve every round)
+      for (const s of [1, 2]) {
+        const ws = p.inv[s], W = ws && WEAPONS[ws.id];
+        if (W) { ws.mag = W.mag ?? 0; ws.reserve = W.reserve ?? 0; }
+      }
+      if (!this.hasSlot(p, p.slot)) p.slot = p.inv[1] ? 1 : 2;
+    }
+    p.alive = true; p.hp = 100; p.c4 = false; p.bought = [];   // purchase log: what can still be refunded
+    const [x, z] = spot;
+    p.pos = { x, y: groundAt(x, z, PHYS.radius, heightAt(x, z)), z };
+    p.vel = { x: 0, y: 0, z: 0 }; p.onGround = true;
+    const look = SPAWN_LOOK[p.team] || [SIZE / 2, SIZE / 2];
+    p.yaw = Math.atan2(-(look[0] - x), -(look[1] - z)); p.pitch = 0;
+    p.reloadEnd = 0; p.planting = 0; p.defusing = 0; p.primed = 0; p.flashUntil = 0; p.knifeAt = 0; p.recoilIdx = 0; p.punchP = 0; p.punchY = 0; p.shotInacc = 0;
+    p.burstLeft = 0; p.hammerAt = 0; p.hitP = 0; p.hitY = 0; p.tagUntil = 0; p.airTop = p.pos.y; p.wasAir = false; p.fireGuard = false; p.dlk = 0;
+    p.nextFire = this.time + 0.3;
+    p.pickupRackUntil = 0;
+    p.spawnSeq++;
+    p.ctl.slot = p.slot;
+    if (late && p.brain) p.brain.roundStart(0);
+  }
+
+  endRound(winner, reason) {
+    if (this.phase !== 'live' && this.phase !== 'freeze') return;
+    this.phase = 'post';
+    this.phaseEnd = this.time + this.cfg.roundEndDelay;
+    this.score[winner]++;
+    const loser = winner === 'T' ? 'CT' : 'T';
+    this.lossStreak[winner] = Math.max(0, this.lossStreak[winner] - 1);
+    this.lossStreak[loser] = Math.min(this.lossStreak[loser] + 1, 5);
+    const winMoney = reason === 'bomb' || reason === 'defuse' ? 3500 : 3250;
+    const lossMoney = 1400 + 500 * (this.lossStreak[loser] - 1);
+    const pay = {};   // what every player gets for the round (shown on the round-end panel)
+    for (const p of this.players.values()) {
+      let m;
+      if (p.team === winner) m = winMoney;
+      // CS rule: Ts still alive when the clock runs out (no plant) saved their guns and get no loss bonus
+      else if (reason === 'time' && p.team === 'T' && p.alive) m = 0;
+      else m = lossMoney + (p.team === 'T' && this.bomb ? 800 : 0);
+      pay[p.id] = m;
+      p.money = Math.min(p.money + m, this.cfg.maxMoney);
+      p.planting = 0; p.defusing = 0; p.rounds++;
+    }
+    // MVP like CS: the planter of a bomb that goes off, the defuser, else the winner with the most kills this round
+    let mvp = reason === 'bomb' ? (this.bomb && this.bomb.planter) || 0 : reason === 'defuse' ? (this.bomb && this.bomb.defuser) || 0 : 0;
+    if (!mvp || !this.players.has(mvp)) {
+      mvp = 0; let best = 0;
+      for (const p of this.players.values()) if (p.team === winner && p.killsRound > best) { best = p.killsRound; mvp = p.id; }
+    }
+    const mp = this.players.get(mvp);
+    this.emit({ type: 'round_end', winner, reason, score: { ...this.score }, mvp, mvpKills: mp ? mp.killsRound : 0, pay });
+  }
+
+  // Match format. Regulation: cfg.maxRounds rounds (MR15 = 30), sides swap at half, first past half wins. A draw goes
+  // to overtime periods of cfg.otRounds (MR3 = 6 rounds, sides swap after 3, everyone gets cfg.otMoney and a fresh
+  // loadout at the start of each OT half, first to 4 of the period wins, 3-3 means another period). Round numbers keep
+  // counting through overtime; the period's own score is score - otBase.
+  periodStart() { return this.ot ? this.cfg.maxRounds + (this.ot - 1) * this.cfg.otRounds : 0; }
+  periodLen() { return this.ot ? this.cfg.otRounds : this.cfg.maxRounds; }
+  halfLen() { return Math.floor(this.periodLen() / 2); }
+  roundInPeriod() { return this.roundNum - this.periodStart(); }
+  periodWins(team) { return this.score[team] - this.otBase[team]; }
+  pistolRound() { return !this.ot && (this.roundNum === 1 || this.roundNum === this.halfLen() + 1); }   // OT halves start with $10,000, not a pistol round
+  lastRoundOfHalf() { const r = this.roundInPeriod(); return r === this.halfLen() || r === this.periodLen(); }
+  matchPoint(team) { return this.periodWins(team) === this.halfLen(); }   // one more round win takes the match
+
+  nextRoundOrHalf() {
+    const half = this.halfLen(), len = this.periodLen(), r = this.roundInPeriod();
+    const wT = this.periodWins('T'), wCT = this.periodWins('CT');
+    if (wT > half || wCT > half || (r >= len && (wT !== wCT || !(this.cfg.otRounds > 0)))) {
+      const w = this.score.T === this.score.CT ? 'draw' : this.score.T > this.score.CT ? 'T' : 'CT';
+      this.phase = 'gameover';
+      this.phaseEnd = this.time + 10;
+      this.emit({ type: 'gameover', winner: w, score: { ...this.score }, ot: this.ot });
+      return;
+    }
+    if (r >= len) {
+      // tied after regulation (or after an OT period): another overtime period, same sides, fresh money
+      this.ot++; this.otBase = { ...this.score };
+      this.newHalf(false, this.cfg.otMoney);
+      this.emit({ type: 'overtime', n: this.ot, score: { ...this.score }, rounds: this.cfg.otRounds, money: this.cfg.otMoney });
+    } else if (r === half) {
+      this.newHalf(true, this.ot ? this.cfg.otMoney : this.cfg.startMoney);
+      this.emit({ type: 'halftime', score: { ...this.score }, ot: this.ot });
+    }
+    this.startRound();
+  }
+
+  // a new half: everyone respawns with a fresh loadout and the half's start money; swap = change sides
+  newHalf(swap, money) {
+    for (const p of this.players.values()) {
+      if (swap) p.team = p.team === 'T' ? 'CT' : 'T';
+      p.alive = false; p.money = money; p.c4 = false;
+    }
+    if (swap) {
+      this.score = { T: this.score.CT, CT: this.score.T };
+      this.otBase = { T: this.otBase.CT, CT: this.otBase.T };
+      this.swapRound = this.roundNum + 1;   // bots forget the opponent they read in the previous half
+    }
+    this.lossStreak = { T: 0, CT: 0 };
+  }
+
+  checkRoundEnd() {
+    if (this.phase !== 'live') return;
+    const alive = { T: 0, CT: 0 };
+    for (const p of this.players.values()) if (p.alive) alive[p.team]++;
+    if (this.bomb) {
+      if (alive.CT === 0 && this.teamAtStart.CT > 0) this.endRound('T', 'elim');
+    } else {
+      if (alive.T === 0 && this.teamAtStart.T > 0) this.endRound('CT', 'elim');
+      else if (alive.CT === 0 && this.teamAtStart.CT > 0) this.endRound('T', 'elim');
+    }
+  }
+
+  // ------------------------------------------------------------- inputs
+  handleMessage(id, m) {
+    const p = this.players.get(id);
+    if (!p || !m) return;
+    switch (m.t) {
+      case 'in': this.applyInput(p, m); break;
+      case 'buy': this.buy(p, m.item); break;
+      case 'sell': this.sell(p, m.item); break;
+      case 'chat': this.emit({ type: 'chat', id, name: p.name, team: p.team, text: String(m.text || '').slice(0, 120) }); break;
+      case 'cmd': this.command(p, m); break;
+    }
+  }
+
+  applyInput(p, m) {
+    const num = (v, d = 0) => (typeof v === 'number' && isFinite(v) ? v : d);
+    if (m.ss === p.spawnSeq && p.alive && this.phase !== 'freeze' && Array.isArray(m.p)) {
+      p.pos.x = num(m.p[0], p.pos.x); p.pos.y = num(m.p[1], p.pos.y); p.pos.z = num(m.p[2], p.pos.z);
+      if (Array.isArray(m.v)) { p.vel.x = num(m.v[0]); p.vel.y = num(m.v[1]); p.vel.z = num(m.v[2]); }
+      p.onGround = !!m.g;
+    }
+    p.yaw = num(m.yaw, p.yaw); p.pitch = Math.max(-1.55, Math.min(1.55, num(m.pitch, p.pitch)));
+    p.crouch = !!m.c || (p.crouch && !canStand(p.pos.x, p.pos.z, p.pos.y)); p.walk = !!m.w;   // (stays crouched where there is no room to stand)
+    if (p.planting && BOT_TUNING.plantCrouch) p.crouch = true;   // (plantCrouch: the planter can not stand up mid-plant)
+    const c = p.ctl;
+    if (!p.synced) { p.done.fs = num(m.fs); p.done.as = num(m.as); p.done.rs = num(m.rs); p.done.ds = num(m.ds); p.done.us = num(m.us); p.synced = true; }
+    c.fire = !!m.f; c.alt = !!m.a; c.fs = num(m.fs); c.as = num(m.as); c.rs = num(m.rs); c.slot = num(m.sl, c.slot); c.scoped = !!m.sc;
+    c.nt = GRENADES.includes(m.nt) ? m.nt : null;
+    c.use = !!m.u; c.ds = num(m.ds); c.us = num(m.us);
+  }
+
+  command(p, m) {
+    switch (m.c) {
+      case 'team': this.setTeam(p, m.team); break;
+      case 'quota': this.cfg.quota = Math.max(0, Math.min(10, m.v | 0)); this.fillBots(); break;
+      case 'addbot': this.cfg.quota = Math.min(10, this.cfg.quota + 1); this.fillBots(); break;
+      case 'kickbot': this.cfg.quota = Math.max(0, this.cfg.quota - 1); this.fillBots(); break;
+      case 'difficulty':
+        if (['easy', 'normal', 'hard'].includes(m.v)) {
+          this.cfg.difficulty = m.v;
+          for (const q of this.players.values()) if (q.brain) q.brain.setSkill(m.v);
+        }
+        break;
+      case 'restart': this.startMatch(); break;
+    }
+    this.emit({ type: 'info', text: `${p.name}: ${m.c}${m.v !== undefined ? ' ' + m.v : ''}${m.team ? ' ' + m.team : ''}` });
+  }
+
+  canBuy(p) {
+    if (!p.alive) return false;
+    if (this.phase === 'freeze') return true;
+    if (this.phase !== 'live' || this.time > this.liveStart + this.cfg.buyTime) return false;
+    return inBuyZone(p.team, p.pos.x, p.pos.z);
+  }
+
+  buy(p, item) {
+    if (!this.canBuy(p)) return false;
+    const W = Object.hasOwn(WEAPONS, item) ? WEAPONS[item] : null, E = Object.hasOwn(EQUIPMENT, item) ? EQUIPMENT[item] : null;   // own keys only: 'toString' etc. must not be buyable
+    if (W && W.type === 'grenade') {
+      if (W.team && W.team !== p.team) return false;
+      const have = p.nades[item] || 0;
+      if (p.money < W.price || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
+      if (W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)) return false;
+      p.nades[item] = have + 1;
+      p.money -= W.price; (p.bought || (p.bought = [])).push({ item, cost: W.price });
+      if (!p.nadeSel) p.nadeSel = item;
+      this.emit({ type: 'buy', id: p.id, item, slot: 0 });
+      return true;
+    }
+    if (W && W.price) {
+      if (W.team && W.team !== p.team) return false;
+      if (p.money < W.price) return false;
+      const cur = p.inv[W.slot];
+      if (cur && cur.id === item) return false;
+      let prevDrop = null;
+      if (cur) { this.dropItem(p, W.slot, 0.6); prevDrop = this.drops.find(d => d.ws === cur) || null; }
+      const ws = p.inv[W.slot] = newWeapon(item);
+      p.money -= W.price; (p.bought || (p.bought = [])).push({ item, cost: W.price, ws, prev: cur || null, prevDrop });
+      this.switchTo(p, W.slot);
+      p.ctl.slot = W.slot;
+    } else if (E) {
+      let cost = E.price;
+      if (item === 'kevlar') { if (p.armor >= 100) return false; }
+      else if (item === 'helmet') { if (p.armor >= 100 && p.helmet) return false; if (p.armor >= 100) cost = 350; }
+      else if (item === 'defuser') { if (p.team !== 'CT' || p.defuser) return false; }
+      if (p.money < cost) return false;
+      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, armor: p.armor, helmet: p.helmet });
+      if (item === 'kevlar') p.armor = 100;
+      if (item === 'helmet') { p.armor = 100; p.helmet = true; }
+      if (item === 'defuser') p.defuser = true;
+    } else return false;
+    this.emit({ type: 'buy', id: p.id, item, slot: W ? W.slot : 0 });
+    return true;
+  }
+
+  // Refund something bought this round (right-click in the buy menu, like CS): only while buying is still
+  // allowed, and only items still in hand (a dropped or replaced gun is gone). Returns true on success.
+  sell(p, item) {
+    if (!this.canBuy(p) || !p.bought) return false;
+    const k = p.bought.map(b => b.item).lastIndexOf(item);
+    if (k < 0) return false;
+    const b = p.bought[k], W = Object.hasOwn(WEAPONS, item) ? WEAPONS[item] : null;
+    if (W && W.type === 'grenade') {
+      if (!(p.nades[item] > 0)) return false;
+      if (--p.nades[item] <= 0) delete p.nades[item];
+      if (!(p.nades[p.nadeSel] > 0)) p.nadeSel = this.pickNade(p);
+    } else if (W) {
+      // only the very gun that was bought, unused (a fired or reloaded gun can't be cashed in for fresh ammo), and
+      // only if the gun it replaced is still on the floor to take back (no duplicating the default pistol)
+      const cur = p.inv[W.slot];
+      if (!cur || cur !== b.ws || cur.mag !== (W.mag ?? 0) || cur.reserve !== (W.reserve ?? 0)) return false;
+      if (b.prev) {
+        const di = this.drops.indexOf(b.prevDrop);
+        if (di < 0) return false;
+        this.drops.splice(di, 1);
+      }
+      p.inv[W.slot] = b.prev;
+      const s = p.inv[1] ? 1 : 2;
+      this.switchTo(p, s); p.ctl.slot = s;
+    } else {
+      if (item === 'defuser') { if (!p.defuser) return false; p.defuser = false; }
+      // armor never goes back up (no free repairs); a kevlar can't be refunded under a helmet bought after it
+      else if (item === 'kevlar') {
+        if (p.armor < 100 || p.bought.some((x, i) => i > k && x.item === 'helmet')) return false;
+        p.armor = Math.min(p.armor, b.armor); p.helmet = p.helmet && b.helmet;
+      } else if (item === 'helmet') {
+        if (!p.helmet || p.armor < 100) return false;   // damaged armor can't be cashed in
+        p.helmet = b.helmet; if (b.armor < 100) p.armor = b.armor;   // back to what it was before (full set: armor goes too)
+      }
+      else return false;
+    }
+    p.money = Math.min(this.cfg.maxMoney, p.money + b.cost);
+    p.bought.splice(k, 1);
+    this.emit({ type: 'sell', id: p.id, item });
+    return true;
+  }
+
+  // Buy a gun and drop it at a teammate's feet (bots buying for a poor teammate in freeze time)
+  buyDrop(p, item, mate) {
+    const W = WEAPONS[item];
+    if (!W || !W.price || W.type === 'grenade' || !mate || mate.team !== p.team || !mate.alive) return false;
+    if (!this.canBuy(p) || (W.team && W.team !== p.team) || p.money < W.price) return false;
+    p.money -= W.price;
+    const d = { id: this.nextDropId++, kind: 'gun', w: item, ws: newWeapon(item), x: mate.pos.x, y: standHeight(mate.pos.x, mate.pos.z, mate.pos.y), z: mate.pos.z, noPick: p.id, noPickUntil: this.time + 5, forId: mate.id, forUntil: this.time + 4 };
+    this.drops.push(d);
+    if (this.drops.length > 40) this.drops.shift();
+    this.emit({ type: 'buy', id: p.id, item, slot: 0 });
+    return true;
+  }
+
+  // ------------------------------------------------------------- weapons
+  hasSlot(p, s) { return s === 4 ? this.nadeCount(p) > 0 : s === 5 ? p.c4 : !!p.inv[s]; }
+  nadeCount(p) { let n = 0; for (const k in p.nades) n += p.nades[k]; return n; }
+  pickNade(p, pref) {
+    if (pref && p.nades[pref] > 0) return pref;
+    return GRENADES.find(g => p.nades[g] > 0) || null;
+  }
+
+  switchTo(p, slot, pickup = false) {
+    if (slot === p.slot && !pickup) return;
+    if (!this.hasSlot(p, slot)) return;
+    p.slot = slot;
+    p.reloadEnd = 0; p.planting = 0; p.primed = 0; p.burstLeft = 0; p.hammerAt = 0;
+    if (slot === 4) p.nadeSel = this.pickNade(p, p.ctl.nt || p.nadeSel);
+    const id = this.curWeaponId(p);
+    const ready = this.time + (WEAPONS[id].deploy || 0.5);
+    p.nextFire = Math.max(p.nextFire, ready);
+    p.pickupRackUntil = pickup ? ready : 0;
+    this.emit({ type: 'switch', id: p.id, w: id });
+  }
+
+  curWeaponId(p) {
+    if (p.slot === 5) return 'c4';
+    if (p.slot === 4) return p.nadeSel || 'hegrenade';
+    return p.inv[p.slot] ? p.inv[p.slot].id : 'knife';
+  }
+
+  startReload(p) {
+    const ws = p.inv[p.slot];
+    if (!ws || p.slot > 2 || p.reloadEnd || this.time < p.pickupRackUntil) return;
+    const W = WEAPONS[ws.id];
+    if (ws.mag >= W.mag || ws.reserve <= 0) return;
+    p.burstLeft = 0; p.hammerAt = 0;
+    p.reloadStart = this.time; p.reloadEnd = this.time + W.reload;
+    this.emit({ type: 'reload', id: p.id, w: ws.id, empty: ws.mag <= 0 });   // empty: the action is racked after the mag (tactical reloads skip it)
+  }
+
+  updateWeapon(p, dt) {
+    const c = p.ctl, t = this.time;
+    if (c.slot !== p.slot) this.switchTo(p, c.slot);
+    if (!this.hasSlot(p, p.slot)) { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.primed = 0; }
+    if (p.slot === 4) {
+      // change grenade type while holding one (key 4 cycles on the client)
+      const want = this.pickNade(p, c.nt || p.nadeSel);
+      if (want !== p.nadeSel && !p.primed) {
+        p.nadeSel = want;
+        p.nextFire = Math.max(p.nextFire, t + WEAPONS[want].deploy);
+        this.emit({ type: 'switch', id: p.id, w: want });
+      }
+    }
+    const wid = this.curWeaponId(p), W = WEAPONS[wid], ws = p.inv[p.slot];
+    // defuseLock: a player holding the defuse (the bomb's defuser, E still held) can not fire, swing, pull a pin / throw or START a reload; the presses made meanwhile are
+    // consumed (no queue), inspecting (client only), switching, dropping, the burst toggle and a reload already running are not touched. E released = the lock is off this very tick.
+    const dlock = BOT_TUNING.defuseLock && p.defusing && c.use;
+
+    // recoil / inaccuracy recovery
+    if (t - p.lastShot > punchRecoverAfter(W)) {
+      const k = Math.exp(-dt * 7);
+      p.punchP *= k; p.punchY *= k; p.recoilIdx *= k;
+      if (p.recoilIdx < 0.15) p.recoilIdx = 0;
+    }
+    if (W.inacc) p.shotInacc *= Math.exp(-dt / W.inacc.recover);
+    if (p.hitP || p.hitY) { const k = Math.exp(-dt * 6); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
+    if (wid !== 'c4') p.planting = 0;   // the C4 left the hands mid-plant (dropped with G): no stuck "planting" state
+
+    if (p.reloadEnd && t >= p.reloadEnd) {
+      const take = Math.min(W.mag - ws.mag, ws.reserve);
+      ws.mag += take; ws.reserve -= take; p.reloadEnd = 0;
+    }
+    if (c.rs !== p.done.rs) { p.done.rs = c.rs; if (!dlock) this.startReload(p); }
+    if (c.ds !== p.done.ds) {
+      p.done.ds = c.ds;
+      if (p.slot === 1 || p.slot === 2 || p.slot === 5) { this.dropItem(p, p.slot, 1.4); if (this.curWeaponId(p) !== wid) return; }   // the rest of this tick belongs to the gun that is now on the floor
+    }
+
+    const newPress = c.fs !== p.done.fs, altPress = c.as !== p.done.as;
+    p.done.fs = c.fs; p.done.as = c.as;
+    // fire guard (plantFireGuard, humans): a button held through a plant / a defuse lock (see update() and dlk below; carried in or pressed during it) fires nothing when that ends; over on a fresh press or both buttons up
+    if (p.fireGuard && (newPress || (!c.fire && !c.alt))) p.fireGuard = false;
+    // RMB on a Glock / FAMAS toggles burst fire (allowed in freeze time and while reloading, like CS)
+    if (altPress && W.burst && ws) {
+      ws.burst = !ws.burst;
+      this.emit({ type: 'mode', id: p.id, w: wid, burst: ws.burst });
+    }
+    if (dlock) {
+      p.dlk = 1;   // (a defuse lock is running: the button state when it ends decides the guard below, whether it was carried in or pressed during the lock)
+      p.knifeAt = 0; p.burstLeft = 0; p.hammerAt = 0; p.primed = 0; return;   // (no swing in flight, no burst / hammer / pin carried through the defuse)
+    }
+    if (p.dlk) { if ((c.fire || c.alt) && BOT_TUNING.plantFireGuard && !p.brain) p.fireGuard = true; p.dlk = 0; }   // (the defuse ended / was cancelled with a fire button still down, carried in or pressed during it)
+    if (p.fireGuard && wid !== 'c4') return;   // (guarded: no shot, swing, hammer, pin or throw until the button is released and pressed again; the C4 may still restart a plant)
+    if (p.knifeAt && t >= p.knifeAt) { p.knifeAt = 0; if (wid === 'knife') this.knifeHit(p, W, true); }
+    if (this.phase === 'freeze' || this.phase === 'gameover') { p.knifeAt = 0; p.burstLeft = 0; p.hammerAt = 0; return; }
+    if (W.melee) {
+      // held buttons keep swinging, like CS; RMB wins if both are down
+      if (t < p.nextFire || p.knifeAt) return;
+      if (c.alt || altPress) this.knife(p, W, true);
+      else if (c.fire || newPress) this.knife(p, W, false);
+      return;
+    }
+
+    if (wid === 'c4') { this.updatePlant(p, c.fire || newPress); return; }
+    if (W.type === 'grenade') { this.updateGrenade(p, wid, newPress); return; }
+    if (W.revolver) { this.updateRevolver(p, W, ws, newPress, altPress); return; }
+    p.hammerAt = 0;
+    if (!ws) return;
+    if (p.burstLeft > 0 && !W.burst) p.burstLeft = 0;
+    // rest of a 3-round burst: fires on its own, one shot every burst.gap seconds
+    if (p.burstLeft > 0) {
+      if (t < p.nextFire || p.reloadEnd) return;
+      if (ws.mag <= 0) { p.burstLeft = 0; p.nextFire = t + W.burst.cool; return; }
+      this.shoot(p, W, ws, 'burst');
+      return;
+    }
+    const burst = !!(W.burst && ws.burst);
+    const want = W.auto && !burst ? (c.fire || newPress) : newPress;
+    if (!want || t < p.nextFire || p.reloadEnd) return;
+    if (ws.mag <= 0) { this.dryFire(p, ws); return; }
+    if (burst) p.burstLeft = W.burst.n;
+    this.shoot(p, W, ws, burst ? 'burst' : null);
+  }
+
+  dryFire(p, ws) {
+    p.nextFire = this.time + 0.25;
+    this.emit({ type: 'empty', id: p.id });
+    if (ws.reserve > 0) this.startReload(p);
+  }
+
+  // R8: LMB (tap or hold) pulls the hammer back, the accurate shot leaves after W.revolver.hammer;
+  // RMB (hold) fans the hammer: fast, inaccurate shots
+  updateRevolver(p, W, ws, newPress, altPress) {
+    const c = p.ctl, t = this.time, R = W.revolver;
+    if (p.hammerAt) {
+      if (t < p.hammerAt) return;
+      p.hammerAt = 0;
+      if (ws.mag > 0 && !p.reloadEnd) this.shoot(p, W, ws, null);
+      return;
+    }
+    if (t < p.nextFire || p.reloadEnd) return;
+    const fan = c.alt || altPress, prime = c.fire || newPress;
+    if (!fan && !prime) return;
+    if (ws.mag <= 0) { this.dryFire(p, ws); return; }
+    if (fan) { this.shoot(p, W, ws, 'fan'); return; }
+    p.hammerAt = t + R.hammer; p.nextFire = p.hammerAt;
+    this.emit({ type: 'hammer', id: p.id });
+  }
+
+  // Hold LMB (long throw), RMB (short lob) or both (medium) to pull the pin; release to throw.
+  updateGrenade(p, wid, newPress) {
+    const c = p.ctl, t = this.time, held = c.fire || c.alt;
+    if (!p.primed) {
+      if (!(held || newPress) || t < p.nextFire) return;
+      p.primed = t; p.primeMode = 0;
+      this.emit({ type: 'pin', id: p.id });
+    }
+    if (held) { p.primeMode |= (c.fire ? 1 : 0) | (c.alt ? 2 : 0); return; }
+    const mode = p.primeMode || 1;
+    this.throwNade(p, wid, mode === 1 ? 1 : mode === 2 ? 0.3 : 0.62);
+  }
+
+  throwNade(p, wid, strength) {
+    const W = WEAPONS[wid], t = this.time;
+    p.nades[wid]--;
+    if (p.nades[wid] <= 0) delete p.nades[wid];
+    p.primed = 0;
+    const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    const f = dirFromAngles(p.yaw, p.pitch);
+    const h = raycast(eye[0], eye[1], eye[2], f[0], f[1], f[2], 0.6);
+    const off = h ? Math.max(0, h.t - 0.15) : 0.45;
+    const v = throwVelocity(p.yaw, p.pitch, strength, p.vel);
+    this.nades.push({
+      id: this.nextNadeId++, w: wid, kind: W.nade, owner: p.id, team: p.team,
+      x: eye[0] + f[0] * off, y: eye[1] + f[1] * off - 0.05, z: eye[2] + f[2] * off,
+      vx: v[0], vy: v[1], vz: v[2], born: t, at: t + W.fuse, rest: false,
+    });
+    p.nextFire = t + 0.45;
+    this.emit({ type: 'throw', id: p.id, w: wid });
+    if (!(p.nades[wid] > 0)) {
+      const next = this.pickNade(p);
+      if (next) p.nadeSel = next;
+      else { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.ctl.slot = p.slot; p.nadeSel = null; }
+    }
+  }
+
+  updateNades(dt) {
+    const t = this.time;
+    for (let i = this.nades.length - 1; i >= 0; i--) {
+      const g = this.nades[i];
+      const hit = stepNade(g, dt);
+      if (hit && hit.spd > 1.2) this.emit({ type: 'bounce', w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z) });
+      let det;
+      if (g.kind === 'smoke') det = (g.rest && t - g.born > WEAPONS[g.w].fuse) || t - g.born > 6;
+      else if (g.kind === 'fire') det = (hit && hit.ny > 0.7) || t >= g.at;
+      else det = t >= g.at;
+      if (g.y < -30) { this.nades.splice(i, 1); continue; }
+      if (det) { this.nades.splice(i, 1); this.detonate(g); }
+    }
+    this.smokes = this.smokes.filter(s => t < s.until);
+    for (let i = this.fires.length - 1; i >= 0; i--) {
+      const f = this.fires[i];
+      if (t >= f.until) { this.fires.splice(i, 1); this.emit({ type: 'fire_out', fid: f.id }); continue; }
+      if (t < f.nextTick) continue;
+      f.nextTick = t + 0.2;
+      const W = WEAPONS[f.w], owner = this.players.get(f.owner) || null;
+      for (const q of this.players.values()) {
+        if (!q.alive || Math.abs(q.pos.y - f.y) > 1.2) continue;
+        if (!f.set.has(Math.floor(q.pos.z) * SIZE + Math.floor(q.pos.x))) continue;
+        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire) continue;
+        this.damage(q, owner, W.damage * 0.2, 'chest', W, null, 'fire');
+      }
+    }
+  }
+
+  // fire cell under a position (bots use this to step out of flames)
+  fireAt(x, y, z) {
+    const k = Math.floor(z) * SIZE + Math.floor(x);
+    for (const f of this.fires) if (Math.abs(y - f.y) < 1.2 && f.set.has(k)) return f;
+    return null;
+  }
+
+  detonate(g) {
+    const t = this.time, W = WEAPONS[g.w], owner = this.players.get(g.owner) || null;
+    const ev = { type: 'det', w: g.w, k: g.kind, x: r2(g.x), y: r2(g.y), z: r2(g.z) };
+    if (g.kind === 'he') {
+      this.emit(ev);
+      for (const q of this.players.values()) {
+        if (!q.alive) continue;
+        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire) continue;
+        const cy = q.pos.y + 1.0, d = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z);
+        if (d > W.radius) continue;
+        const o = [g.x, g.y + 0.15, g.z];
+        if (![q.pos.y + 0.3, cy, q.pos.y + 1.6].some(y => !raycastSeg(o, [q.pos.x, y, q.pos.z]))) continue;
+        const dmg = W.damage * Math.pow(1 - d / W.radius, 1.5);
+        if (dmg < 1) continue;
+        const dir = d > 0.01 ? [(q.pos.x - g.x) / d, (cy - g.y) / d, (q.pos.z - g.z) / d] : null;
+        this.damage(q, owner, dmg, 'chest', W, dir, 'he');
+      }
+      for (const q of this.players.values()) if (q.brain && q.alive) q.brain.hearAt(g, 30);
+    } else if (g.kind === 'flash') {
+      this.emit(ev);
+      for (const q of this.players.values()) {
+        if (!q.alive) continue;
+        const eye = [q.pos.x, q.pos.y + eyeHeight(q.crouch), q.pos.z];
+        const dx = g.x - eye[0], dy = g.y - eye[1], dz = g.z - eye[2], d = Math.hypot(dx, dy, dz);
+        if (d > 45) continue;
+        if (d > 0.3 && raycast(eye[0], eye[1], eye[2], dx / d, dy / d, dz / d, d - 0.1)) continue;
+        const f = dirFromAngles(q.yaw, q.pitch);
+        const dot = d > 0.3 ? (f[0] * dx + f[1] * dy + f[2] * dz) / d : 1;
+        const af = dot > 0.55 ? 1 : dot > -0.3 ? 0.45 : 0.12;
+        const df = Math.max(0.25, Math.min(1, 1 - (d - 4) / 40));
+        const dur = 4.8 * af * df;
+        if (dur < 0.3) continue;
+        q.flashUntil = Math.max(q.flashUntil, t + dur);
+        this.emit({ type: 'flashed', v: q.id, dur: r2(dur), by: g.owner });
+      }
+    } else if (g.kind === 'smoke') {
+      this.emit(ev);
+      const sy = standHeight(g.x, g.z, g.y - NADE.radius);
+      const s = { id: g.id, x: g.x, y: sy, z: g.z, dr: smokeDropAt(g.x, sy, g.z), born: t, until: t + NADE.smokeTime };
+      this.smokes.push(s);
+      for (const f of this.fires) {
+        if (Math.hypot(f.x - s.x, f.z - s.z) < NADE.smokeRadius + NADE.fireRadius * 0.6) f.until = t;
+      }
+    } else if (g.kind === 'fire') {
+      const gy = standHeight(g.x, g.z, g.y - NADE.radius);
+      const smoked = this.smokes.some(s => Math.hypot(s.x - g.x, s.z - g.z) < NADE.smokeRadius && Math.abs(s.y - gy) < 3);
+      if (g.y - gy > 1.5 || smoked) { this.emit({ ...ev, k: 'fizzle' }); return; }
+      const cells = this.fireCells(g.x, gy, g.z);
+      if (!cells.length) { this.emit({ ...ev, k: 'fizzle' }); return; }
+      const f = { id: g.id, w: g.w, owner: g.owner, x: g.x, y: gy, z: g.z, until: t + NADE.fireTime, nextTick: t, cells, set: new Set(cells.map(c => c[1] * SIZE + c[0])) };
+      this.fires.push(f);
+      this.emit({ ...ev, y: r2(gy), fid: f.id, cells });
+    }
+  }
+
+  // flood fill floor cells around a molotov: flames stay on one level and don't pass walls (fire on the CT passage's deck spreads over deck
+  // cells and the ground cells within the step of it, never into the passage under it; fire in the passage never reaches the deck)
+  fireCells(x, y, z) {
+    const R = NADE.fireRadius, out = [], seen = new Set();
+    const cx = Math.floor(x), cz = Math.floor(z);
+    const q = [[cx, cz]];
+    seen.add(cz * SIZE + cx);
+    while (q.length) {
+      const [ix, iz] = q.shift();
+      if (ix < 1 || iz < 1 || ix >= SIZE - 1 || iz >= SIZE - 1) continue;
+      const px = ix + 0.5, pz = iz + 0.5;
+      const floor = groundAt(px, pz, 0.05, y + 0.05);
+      if (Math.abs(floor - y) > 0.6 || blockedAt(px, pz, floor, 0.02, 0.05, 0.32)) continue;
+      out.push([ix, iz]);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = ix + dx, nz = iz + dz, k = nz * SIZE + nx;
+        if (seen.has(k) || Math.hypot(nx + 0.5 - x, nz + 0.5 - z) > R) continue;
+        const wall = raycast(px, floor + 0.35, pz, dx, 0, dz, 1);
+        if (wall && Math.abs(wall.ny) < 0.6) continue;
+        seen.add(k); q.push([nx, nz]);
+      }
+    }
+    return out;
+  }
+
+  // mode: null (normal), 'burst' (a shot of a 3-round burst) or 'fan' (R8 secondary)
+  shoot(p, W, ws, mode = null) {
+    const t = this.time;
+    const scoped = !!((W.scope || W.sight) && p.ctl.scoped);
+    p.nextFire = t + (mode === 'fan' ? W.revolver.fanRof : scoped && W.scopedRof ? W.scopedRof : W.rof);
+    if (mode === 'burst') {
+      p.burstLeft = Math.max(0, p.burstLeft - 1);
+      p.nextFire = t + (p.burstLeft > 0 ? W.burst.gap : W.burst.cool);
+    }
+    ws.mag--;
+    const spd = Math.hypot(p.vel.x, p.vel.z);
+    const spread = computeSpread(W, { crouch: p.crouch, scoped, speed: spd, onGround: p.onGround, shotInacc: p.shotInacc, mode });
+    const yaw = p.yaw - (p.punchY + p.hitY) * DEG, pitch = p.pitch + (p.punchP + p.hitP) * DEG;   // recoil + aim punch from being hit
+    const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    const base = dirFromAngles(yaw, pitch);
+    const right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+    const up = cross(right, base);
+    const ends = [];
+    const pellets = W.pellets || 1;
+    const hitAcc = new Map();
+    const rw = this.rewound(p);   // LAN lag compensation: the others where this shooter saw them (null = as they are now)
+    for (let k = 0; k < pellets; k++) {
+      let sp = spread * Math.random();
+      if (W.pellets) sp = spread + W.pelletSpread * Math.sqrt(Math.random());
+      const th = Math.random() * Math.PI * 2;
+      const a = Math.tan(sp) * Math.cos(th), b = Math.tan(sp) * Math.sin(th);
+      const d = norm([base[0] + right[0] * a + up[0] * b, base[1] + right[1] * a + up[1] * b, base[2] + right[2] * a + up[2] * b]);
+      const end = this.trace(p, eye, d, 400, W, hitAcc, rw);
+      ends.push(end);
+    }
+    if (rw && this.lagComp.debug) for (const vid of hitAcc.keys()) this.lagComp.log(this, p, this.players.get(vid), rw);
+    for (const [vid, h] of hitAcc) this.damage(this.players.get(vid), p, h.dmg, h.part, W, h.dir, h.wb ? 'wb' : undefined, h.sm);
+    const idx = Math.floor(p.recoilIdx);
+    const [rp, ry] = recoilAt(W, idx);
+    // burst shots kick less (FAMAS) / more controllably (Glock); fanning the R8 kicks harder
+    const kick = mode === 'burst' ? W.burst.recoil : mode === 'fan' ? W.revolver.fanRecoil : 1;
+    p.punchP = rp * kick; p.punchY = ry * kick; p.recoilIdx += 1;
+    const fireAdd = W.inacc.fire * (mode === 'burst' ? W.burst.fire : 1) * shotEase(W, idx);
+    p.shotInacc = Math.min(p.shotInacc + fireAdd, W.inacc.fireMax);
+    if (W.settle && p.recoilIdx >= W.settle.after) p.shotInacc = Math.min(p.shotInacc, W.settle.inacc);   // Negev laser
+    p.lastShot = t;
+    const ev = { type: 'shot', id: p.id, w: ws.id, o: eye.map(r2), ends, rp: [r2(p.punchP), r2(p.punchY)], si: r3(p.shotInacc) };
+    if (mode) ev.m = mode;
+    if (W.dual) ev.lh = p.dualSide = p.dualSide ? 0 : 1;   // Dual Berettas alternate hands
+    this.emit(ev);
+    // bots hear gunfire (players' teams too); silenced weapons only carry a short distance
+    for (const q of this.players.values()) {
+      if (!q.alive || q.team === p.team) continue;
+      const d = Math.hypot(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
+      if (W.silenced && d > 14) continue;
+      if (q.brain) { q.brain.hear(p); q.brain.shotNear(p, eye, ends); }   // (shotNear: rounds passing close through a smoke, bot-side only)
+      else if (d < 45) teamIntel(this, q, 'shot', p, 0.6);
+    }
+  }
+
+  // One bullet (or pellet) with wall penetration. It stops at the first player it meets; an obstacle in the way is
+  // shot through while the weapon's budget (wallPen: metres of crate-grade material, PEN_DENSITY per material) covers
+  // the distance travelled inside it, for at most PEN_MAX_SURFACES surfaces, each cutting the damage (penDamageMul).
+  // Returns the end point for the shot event, [x, y, z, nx, ny, nz, kind (0 wall / 1 player / 2 nothing), holes?]
+  // where holes lists the entry and exit points ([x, y, z, nx, ny, nz]) of every surface the bullet went through.
+  // rw (lag compensation): id -> rewound { pos, crouch, yaw }, null = not hittable then (dead / another life), missing = as now
+  trace(p, eye, d, maxT, W, acc, rw = null) {
+    const budget = this.cfg.penetration === false ? 0 : wallPen(W), holes = [];
+    let o = eye, left = maxT, travelled = 0, mul = 1, used = 0;
+    for (let s = 0; ; s++) {
+      const wall = raycast(o[0], o[1], o[2], d[0], d[1], d[2], left);
+      let bestT = wall ? wall.t : left, best = null;
+      for (const q of this.players.values()) {
+        if (q === p || !q.alive) continue;
+        if (q.team === p.team && !this.cfg.friendlyFire) continue;
+        const r = rw ? rw.get(q.id) : undefined;
+        if (r === null) continue;
+        const h = hitPlayer(r || q, o, d, bestT);
+        if (h) { bestT = h.t; best = { q, part: h.part }; }
+      }
+      const end = [o[0] + d[0] * bestT, o[1] + d[1] * bestT, o[2] + d[2] * bestT].map(r2);
+      if (best) {
+        const dmg = W.damage * Math.pow(W.rangeMod || 1, (travelled + bestT) / 12.7) * mul;
+        const prev = acc.get(best.q.id);
+        const sm = this.smokeBlocks(eye, [end[0], end[1], end[2]]);   // (the bullet crossed a smoke cloud on its way to the victim)
+        if (prev) { prev.dmg += dmg; if (best.part === 'head') prev.part = 'head'; if (s) prev.wb = true; if (sm) prev.sm = true; }
+        else acc.set(best.q.id, { dmg, part: best.part, dir: d, wb: s > 0, sm });
+        end.push(0, 0, 0, 1);
+      } else if (!wall) end.push(0, 0, 0, 2);
+      else end.push(wall.nx, wall.ny, wall.nz, 0);
+      if (holes.length) end.push(holes);
+      if (best || !wall || s >= PEN_MAX_SURFACES || used >= budget) return end;
+      const ex = penetrate(wall, d, budget - used);
+      if (!ex) return end;
+      used += ex.cost; mul *= penDamageMul(used, budget);
+      holes.push([wall.x, wall.y, wall.z, wall.nx, wall.ny, wall.nz].map(r2), [ex.x, ex.y, ex.z, ex.nx, ex.ny, ex.nz].map(r2));
+      const step = wall.t + ex.len + 0.02;   // carry on just past the exit hole
+      travelled += step; left -= step;
+      if (left <= 0) return end;
+      o = [ex.x + d[0] * 0.02, ex.y + d[1] * 0.02, ex.z + d[2] * 0.02];
+    }
+  }
+
+  // LAN lag compensation: a human's bullets and knife are judged against the other players where its client drew them
+  // (LagComp below, set by server.js). Bots act on server time and offline play has no lagComp: null = as they are now.
+  rewound(p) { return this.lagComp && !p.bot ? this.lagComp.view(this, p) : null; }
+
+  // primary slashes land at once; the heavy stab lands after its wind-up (knifeAt)
+  knife(p, W, heavy) {
+    const t = this.time;
+    p.nextFire = t + (heavy ? W.heavy.rof : W.rof);
+    const combo = !heavy && t - p.lastSlash < 0.85;
+    if (!heavy) p.lastSlash = t;
+    this.emit({ type: 'knife', id: p.id, heavy, combo });
+    if (heavy) p.knifeAt = t + W.heavy.windup;
+    else this.knifeHit(p, W, false, combo);
+  }
+
+  knifeHit(p, W, heavy, combo = false) {
+    const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    const f = dirFromAngles(p.yaw, p.pitch);
+    const range = heavy ? W.heavy.range : W.range;
+    let best = null, bd = range, bestYaw = 0;
+    const rw = this.rewound(p);   // LAN lag compensation (see shoot)
+    for (const q of this.players.values()) {
+      if (q === p || !q.alive || q.team === p.team) continue;
+      const r = rw ? rw.get(q.id) : undefined;
+      if (r === null) continue;
+      const qp = r ? r.pos : q.pos;
+      const c = [qp.x - eye[0], qp.y + 1.1 - eye[1], qp.z - eye[2]];
+      const dist = Math.hypot(c[0], c[2]);
+      if (dist > bd || Math.abs(c[1]) > 1.4) continue;
+      const dot = (c[0] * f[0] + c[2] * f[2]) / (dist * Math.hypot(f[0], f[2]) + 1e-6);
+      if (dot < (heavy ? 0.85 : 0.75)) continue;
+      if (!this.los(eye, [qp.x, qp.y + 1.1, qp.z])) continue;
+      best = q; bd = dist; bestYaw = r ? r.yaw : q.yaw;
+    }
+    if (best) {
+      if (rw && this.lagComp.debug) this.lagComp.log(this, p, best, rw);
+      const qf = dirFromAngles(bestYaw, 0);
+      const back = (qf[0] * f[0] + qf[2] * f[2]) > 0.5;
+      const dmg = heavy ? (back ? W.heavy.backstab : W.heavy.damage) : back ? W.backstab : combo ? W.comboDamage : W.damage;
+      this.damage(best, p, dmg, 'chest', W, f, 'knife');
+      this.emit({ type: 'knife_hit', id: p.id, heavy, back, flesh: true });
+      return;
+    }
+    const wall = raycast(eye[0], eye[1], eye[2], f[0], f[1], f[2], range);
+    if (wall) this.emit({ type: 'knife_hit', id: p.id, heavy, flesh: false, x: r2(wall.x), y: r2(wall.y), z: r2(wall.z), n: [wall.nx, wall.ny, wall.nz] });
+  }
+
+  // kind: undefined = bullet, 'wb' (bullet through a wall), 'knife', 'he', 'fire'. Bullets, knives and HE blasts tag
+  // (slow) and aim-punch the victim, armour halves the punch; fire ticks only burn.
+  damage(v, a, dmg, part, W, dir, kind, sm = false) {
+    if (!v || !v.alive) return;
+    const mult = part === 'head' ? 4 : part === 'stomach' ? 1.25 : part === 'legs' ? 0.75 : 1;
+    let d = dmg * mult;
+    const armored = v.armor > 0 && (part !== 'head' || v.helmet) && part !== 'legs';
+    if (armored) {
+      const hp = d * W.pen;
+      let ad = (d - hp) * 0.5;
+      if (ad > v.armor) { ad = v.armor; }
+      v.armor = Math.max(0, Math.round(v.armor - ad));
+      d = hp;
+    }
+    d = Math.max(1, Math.round(d));
+    const lost = Math.min(d, v.hp);
+    v.hp -= d;
+    v.lastAttacker = a ? a.id : 0;
+    if (a && a.team !== v.team) { a.dmgRound += lost; a.dmgTotal += lost; }
+    const ev = { type: 'hit', a: a ? a.id : 0, v: v.id, d, ad: lost, part, hp: Math.max(0, v.hp), dir: dir ? dir.map(r2) : null };
+    if (kind) ev.k = kind;
+    if (kind !== 'fire') {
+      const kp = Math.min(9, 0.6 + d * 0.09) * (armored ? 0.5 : 1), ky = (Math.random() - 0.5) * 0.8 * kp;
+      v.hitP = Math.min(25, v.hitP + kp); v.hitY += ky;
+      v.tagUntil = this.time + TAG.time; v.vel.x *= TAG.cut; v.vel.z *= TAG.cut;
+      ev.ap = [r2(kp), r2(ky)]; ev.tg = 1;
+    }
+    this.emit(ev);
+    if (v.brain && a) v.brain.damaged(a, dir, kind);   // (dir / kind: the bullet's direction and type, a real sensor for the bot)
+    else if (a && a.team !== v.team) teamIntel(this, v, 'hit', a, 1);
+    if (v.hp <= 0) this.kill(v, a, W ? (W === WEAPONS.knife ? 'knife' : wid(W)) : 'world', part === 'head', kind === 'wb', sm);
+  }
+
+  // weapon: a WEAPONS id, 'knife', 'c4', 'fall' (fall damage), 'world' (out of the map), 'suicide'; wb = through a wall
+  kill(v, a, weapon, hs, wb = false, sm = false) {
+    v.alive = false; v.hp = 0; v.deaths++;
+    v.planting = 0; v.defusing = 0; v.reloadEnd = 0;
+    v.deathPos = { ...v.pos };
+    if (a && a !== v) {
+      if (a.team !== v.team) { a.kills++; a.killsRound++; if (hs) a.hsKills++; a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); }
+      else { a.kills--; a.money = Math.max(0, a.money - 300); }
+    }
+    if (this.bomb && this.bomb.defuser === v.id) { this.bomb.defuser = 0; }
+    this.dropOnDeath(v);
+    const ev = { type: 'kill', k: a ? a.id : 0, v: v.id, w: weapon, hs: !!hs };
+    if (wb) ev.wb = true;
+    if (sm) ev.sm = true;   // killed through a smoke
+    this.emit(ev);
+    botKillHook(this, v, a, weapon, hs);
+    this.checkRoundEnd();
+  }
+
+  dropOnDeath(p) {
+    if (p.inv[1]) this.dropItem(p, 1, 0);
+    else if (p.inv[2] && p.inv[2].id !== defaultPistol(p.team)) this.dropItem(p, 2, 0);
+    if (p.c4) this.dropItem(p, 5, 0);
+  }
+
+  dropItem(p, slot, throwDist) {
+    let x = p.pos.x, z = p.pos.z;
+    if (throwDist > 0) {
+      const f = dirFromAngles(p.yaw, 0);
+      const eyeY = p.pos.y + eyeHeight(p.crouch);
+      const h = raycast(x, eyeY - 0.3, z, f[0], 0, f[2], throwDist + 0.5);
+      const dist = h ? Math.max(0, h.t - 0.5) : throwDist;
+      x += f[0] * dist; z += f[2] * dist;
+    }
+    const y = standHeight(x, z, p.pos.y);   // (a drop on the CT passage's deck lies on the deck, one in the passage under it on the passage floor)
+    let d;
+    if (slot === 5) {
+      if (!p.c4) return;
+      p.c4 = false; p.planting = 0; d = { id: this.nextDropId++, kind: 'c4', w: 'c4', x, y, z };   // a plant in progress ends with the C4 on the floor
+    } else {
+      const ws = p.inv[slot];
+      if (!ws) return;
+      p.inv[slot] = null; d = { id: this.nextDropId++, kind: 'gun', w: ws.id, ws, x, y, z };
+    }
+    d.noPick = p.id; d.noPickUntil = this.time + 1.0;
+    if (p.passTo) { if (slot === 5) { d.forId = p.passTo; d.forUntil = this.time + 6; } p.passTo = 0; }   // (batch B awpGiveC4: the bot that drops the C4 for a named mate reserves it for him, giftReserve)
+    this.drops.push(d);
+    if (p.slot === slot) { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.nextFire = Math.max(p.nextFire, this.time + 0.5); p.pickupRackUntil = 0; p.reloadEnd = 0; p.burstLeft = 0; p.hammerAt = 0; }
+    if (this.drops.length > 40) this.drops.shift();
+  }
+
+  updatePickups(p) {
+    const usePress = p.ctl.us !== p.done.us;
+    p.done.us = p.ctl.us;
+    // everything within reach, nearest first (two guns can lie within the reach: E takes the closer one)
+    let near = null;
+    for (let i = 0; i < this.drops.length; i++) {
+      const d = this.drops[i];
+      if (Math.hypot(d.x - p.pos.x, d.z - p.pos.z) <= PICKUP_RADIUS && Math.abs(d.y - p.pos.y) <= 1.5) (near || (near = [])).push(i);
+    }
+    if (!near) return;
+    if (near.length > 1) near.sort((a, b) => Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
+    for (const i of near) {
+      const d = this.drops[i];
+      if (d.noPick === p.id && this.time < d.noPickUntil) continue;
+      // (round3_fix, giftReserve: a gun bought for a teammate stays his for 4 s - a bystander with an empty slot walking past took 2 of 7 gifts; Easy bots keep the old rule)
+      if (d.forId && d.forId !== p.id && this.time < d.forUntil && BOT_TUNING.giftReserve && !(p.brain && p.brain.sk.tac < 1)) continue;
+      if (d.kind === 'c4') {
+        if (p.team !== 'T') continue;
+        p.c4 = true;
+      } else {
+        const slot = WEAPONS[d.w].slot;
+        const equip = usePress || p.slot === slot;
+        if (p.inv[slot]) {
+          // humans swap with E; bots swap only for the drop their brain asked for
+          if (p.bot ? !(p.brain && p.brain.wantDrop === d.id) : !usePress) continue;
+          // take it off the floor before dropping ours: dropItem may shift the (capped) list
+          this.drops.splice(i, 1);
+          this.dropItem(p, slot, 0);
+        } else this.drops.splice(i, 1);
+        p.inv[slot] = d.ws;
+        if (equip) {
+          this.switchTo(p, slot, true);
+          p.ctl.slot = slot;
+          p.ctl.scoped = false;
+          if (!p.bot && (p.ctl.fire || p.ctl.alt)) p.fireGuard = true;
+        }
+        this.emit({ type: 'pickup', id: p.id, w: d.w, slot: equip ? slot : 0, ss: p.spawnSeq });
+        return;
+      }
+      this.drops.splice(i, 1);
+      this.emit({ type: 'pickup', id: p.id, w: d.w });
+      return;
+    }
+  }
+
+  // ------------------------------------------------------------- bomb
+  inSite(p) {
+    return siteAt(p.pos.x, p.pos.y, p.pos.z);
+  }
+
+  updatePlant(p, holding) {
+    const site = this.inSite(p);
+    if (holding && this.phase === 'live' && !this.bomb && site && p.onGround) {
+      if (!p.planting) { p.planting = this.time; this.emit({ type: 'plant_start', id: p.id }); }
+      if (BOT_TUNING.plantCrouch) p.crouch = true;   // (the whole plant is done crouched: the stance returns to the input once it ends / is cancelled)
+      if (this.time - p.planting >= this.cfg.plantTime) {
+        p.planting = 0; p.c4 = false;
+        p.slot = p.inv[1] ? 1 : 2; p.ctl.slot = p.slot;
+        this.bomb = { x: p.pos.x, y: p.pos.y, z: p.pos.z, site, explodeAt: this.time + this.cfg.bombTime, defuser: 0, defuseStart: 0, defuseEnd: 0, planter: p.id };
+        p.money = Math.min(this.cfg.maxMoney, p.money + 300);
+        this.emit({ type: 'planted', id: p.id, site, x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z) });
+      }
+    } else p.planting = 0;
+  }
+
+  updateBomb() {
+    const b = this.bomb;
+    if (!b || b.done) return;
+    if (this.time >= b.explodeAt) {
+      b.done = true;
+      this.emit({ type: 'explode', x: b.x, y: b.y, z: b.z });
+      // the round ends "target bombed" ($3500) before the blast damage: a last CT dying in it must not turn this
+      // into an elimination win ($3250) through kill() -> checkRoundEnd()
+      if (this.phase === 'live') this.endRound('T', 'bomb');
+      for (const q of this.players.values()) {
+        if (!q.alive) continue;
+        const d = Math.hypot(q.pos.x - b.x, q.pos.y + 1 - b.y, q.pos.z - b.z);
+        let dmg = 500 * Math.exp(-(d * d) / (2 * 14.5 * 14.5));
+        if (q.armor > 0) dmg *= 0.6;
+        if (dmg >= 1) {
+          q.hp -= Math.round(dmg);
+          this.emit({ type: 'hit', a: 0, v: q.id, d: Math.round(dmg), part: 'chest', hp: Math.max(0, q.hp), dir: null, k: 'c4' });
+          if (q.hp <= 0) this.kill(q, null, 'c4', false);
+        }
+      }
+      return;
+    }
+    // defusing
+    if (this.phase !== 'live') return;
+    if (b.defuser) {
+      const d = this.players.get(b.defuser);
+      if (!d || !d.alive || !d.ctl.use || dist3(d.pos, b) > 2.0) { b.defuser = 0; if (d) d.defusing = 0; }
+      else if (this.time >= b.defuseEnd) {
+        b.done = true; d.defusing = 0;
+        d.money = Math.min(this.cfg.maxMoney, d.money + 300);
+        this.emit({ type: 'defused', id: d.id });
+        this.endRound('CT', 'defuse');
+      }
+    } else {
+      for (const q of this.players.values()) {
+        if (q.alive && q.team === 'CT' && q.ctl.use && q.onGround && dist3(q.pos, b) < 1.8) {
+          b.defuser = q.id; b.defuseStart = this.time;
+          b.defuseEnd = this.time + (q.defuser ? this.cfg.defuseKitTime : this.cfg.defuseTime);
+          q.defusing = this.time;
+          this.emit({ type: 'defuse_start', id: q.id, kit: q.defuser });
+          break;
+        }
+      }
+    }
+  }
+
+  // line of sight for bots: walls and fully formed smoke clouds block it
+  los(a, b) {
+    if (raycastSeg(a, b)) return false;
+    return !this.smokeBlocks(a, b);
+  }
+
+  // smoke volume: physics.js SMOKE (a ground-hugging blanket, the same one the client renders and spots with)
+  smokeBlocks(a, b) {
+    const t = this.time;
+    for (const s of this.smokes) {
+      if (!smokeSolid(t - s.born, s.until - t)) continue;
+      if (smokeSegBlocks(a, b, s)) return true;
+    }
+    return false;
+  }
+
+  // ------------------------------------------------------------- main loop
+  update(dt) {
+    this.time += dt;
+    const t = this.time;
+    if (this.phase === 'warmup') {
+      if (this.players.size) this.startMatch();
+      return;
+    }
+    if (this.phase === 'freeze' && t >= this.phaseEnd) {
+      this.phase = 'live'; this.liveStart = t; this.phaseEnd = t + this.cfg.roundTime;
+      this.emit({ type: 'live' });
+    } else if (this.phase === 'live' && !this.bomb && t >= this.phaseEnd) {
+      this.endRound('CT', 'time');
+    } else if (this.phase === 'post' && t >= this.phaseEnd) {
+      this.nextRoundOrHalf();
+    } else if (this.phase === 'gameover' && t >= this.phaseEnd) {
+      this.startMatch();
+    }
+
+    for (const p of this.players.values()) {
+      if (!p.alive) continue;
+      if (p.brain) {
+        let wish = p.brain.think(dt);
+        const canMove = this.phase !== 'freeze' && !p.planting && !p.defusing;
+        const tm = tagMul(p.tagUntil - t);   // tagged: slowed for a moment after being hit
+        if (tm < 1 && wish.speed > 0) wish = { ...wish, speed: wish.speed * tm };
+        const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch };
+        moveBody(b, canMove ? wish : { x: 0, z: 0, speed: 0, jump: false }, dt);
+        p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam;
+      }
+      if (p.pos.y < -20) { this.kill(p, null, 'world', false); continue; }
+      this.updateFall(p);
+      if (!p.alive) continue;
+      const wasPlanting = p.planting;
+      this.updateWeapon(p, dt);
+      if (p.alive) this.updatePickups(p);
+      // plantFireGuard: the plant ended (completed, or cancelled by a switch / drop / leaving the spot) with the fire button still down: that press was the plant's, it fires nothing
+      if (wasPlanting && !p.planting && p.alive && BOT_TUNING.plantFireGuard && !p.brain && (p.ctl.fire || p.ctl.alt)) p.fireGuard = true;
+    }
+    this.updateNades(dt);
+    this.updateBomb();
+  }
+
+  // Fall damage (bots and humans alike, from the positions the sim holds): the height lost since the feet left the
+  // ground (the apex of a jump counts) gives the landing speed, physics.js fallDamage turns it into damage. Armour
+  // doesn't help and there is no tagging or aim punch, like CS.
+  updateFall(p) {
+    if (!p.onGround) { if (p.pos.y > p.airTop) p.airTop = p.pos.y; p.wasAir = true; return; }
+    if (p.wasAir) {
+      p.wasAir = false;
+      const dmg = fallDamage(fallSpeed(p.airTop - p.pos.y));
+      if (dmg > 0) {
+        const lost = Math.min(dmg, p.hp);
+        p.hp -= dmg;
+        this.emit({ type: 'hit', a: 0, v: p.id, d: dmg, ad: lost, part: 'legs', hp: Math.max(0, p.hp), dir: null, k: 'fall' });
+        if (p.hp <= 0) this.kill(p, null, 'fall', false);
+      }
+    }
+    p.airTop = p.pos.y;
+  }
+
+  // ------------------------------------------------------------- network snapshot
+  snapshot() {
+    const t = this.time;
+    const players = [];
+    for (const p of this.players.values()) {
+      const ws = p.inv[p.slot];
+      players.push({
+        id: p.id, name: p.name, team: p.team, bot: p.bot, alive: p.alive, hp: p.hp, armor: p.armor, helmet: p.helmet,
+        dr: p.dmgRound, adr: Math.round(p.dmgTotal / Math.max(1, p.rounds)), hk: p.hsKills,
+        defuser: p.defuser, money: p.money, kills: p.kills, deaths: p.deaths, ss: p.spawnSeq,
+        x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), vx: r2(p.vel.x), vz: r2(p.vel.z),
+        yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p),
+        mag: ws ? ws.mag : 0, res: ws ? ws.reserve : 0,
+        // [id, mag, reserve, burst mode 0/1]
+        i1: p.inv[1] ? [p.inv[1].id, p.inv[1].mag, p.inv[1].reserve, p.inv[1].burst ? 1 : 0] : null,
+        i2: p.inv[2] ? [p.inv[2].id, p.inv[2].mag, p.inv[2].reserve, p.inv[2].burst ? 1 : 0] : null,
+        fm: ws && ws.burst ? 1 : 0, hm: p.hammerAt ? 1 : 0,   // current gun in burst mode / R8 hammer being pulled
+        c4: p.c4, scoped: !!p.ctl.scoped,
+        g: Object.keys(p.nades).length ? { ...p.nades } : null, ng: p.nadeSel, pr: p.primed ? 1 : 0,
+        rl: p.reloadEnd ? r2((t - p.reloadStart) / (p.reloadEnd - p.reloadStart)) : -1,
+        pl: p.planting ? r2((t - p.planting) / this.cfg.plantTime) : -1,
+      });
+    }
+    let bomb = null;
+    if (this.bomb) {
+      const b = this.bomb;
+      bomb = { st: b.done ? 'done' : 'planted', x: r2(b.x), y: r2(b.y), z: r2(b.z), site: b.site, left: r2(Math.max(0, b.explodeAt - t)),
+        def: b.defuser, dp: b.defuser ? r2((t - b.defuseStart) / (b.defuseEnd - b.defuseStart)) : -1 };
+    }
+    return {
+      t: 'snap', time: r2(t), phase: this.phase, left: r2(Math.max(0, this.phaseEnd - t)), round: this.roundNum,
+      score: this.score, players, bomb, maxRounds: this.cfg.maxRounds, ot: this.ot, otLen: this.cfg.otRounds,
+      buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
+      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z) })),
+      nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
+      smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
+      fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
+      cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty },
+    };
+  }
+}
+
+// ---------------------------------------------------------------- LAN lag compensation
+// The server keeps per player a short history of hitbox states on its own clock (ms): a human at the moment its client
+// sampled the position (the moment the other clients interpolate it at), a bot at the tick time. Every LAN input
+// carries `vt`, the server time the sender's interpolation buffer was showing; that human's bullets and knife are then
+// traced against the others' hitboxes (head sphere + body box, crouch included) at that time, interpolated between
+// samples and clamped to [now - maxRewind, now]. Walls, smoke and the shooter's own (authoritative) position are
+// current; damage, wallbangs and every other rule are unchanged. A death or respawn is a discontinuity: a target that
+// was dead, or not yet in its current life, at that time cannot be hit. Grenades are never rewound.
+const LERP_SLEW = 150, LERP_TOL = 20;   // ms per second / ms (LagComp.setView)
+const TICK_WAIT = 1000 / 60;            // ms an input may wait for the tick that uses it (LagComp.view)
+export class LagComp {
+  constructor({ maxRewind = 200, keep = 400, debug = false } = {}) {
+    this.maxRewind = Math.max(0, maxRewind); this.keep = Math.max(keep, this.maxRewind + 100);
+    this.debug = debug; this.now = 0;   // now: server time (ms) of the tick being simulated (set by the server loop)
+    this.hist = new Map();   // id -> [[t, x, y, z, yaw, crouch, alive, spawnSeq], ...] oldest first
+    this.vt = new Map();     // human id -> { t: render time of its latest input (server ms), at: when that input arrived }
+    this.ref = new Map();    // human id -> { lerp, at }: its slowly following render lag (see setView)
+  }
+  // a client input: vt = server time its view showed the others at; absent / invalid (older clients) = no rewind.
+  // cap = server time the input arrived (not client-supplied). An honest client's lag behind it (cap - vt: link +
+  // interpolation delay) only drifts slowly, so it is held to a reference that follows at most LERP_SLEW ms per
+  // second, +-LERP_TOL (uplink jitter): a forged vt cannot pick a favourable older moment shot by shot (backtracking).
+  setView(id, vt, cap) {
+    const known = typeof cap === 'number' && isFinite(cap);
+    if (typeof vt !== 'number' || !isFinite(vt)) {
+      // once a client has sent render times, leaving one out does not switch compensation off (that would let it
+      // alternate between "now" and its full lag shot by shot): its steady lag is used instead
+      const r0 = this.ref.get(id);
+      if (!r0 || !known) { this.vt.delete(id); return; }
+      vt = cap - r0.lerp;
+    }
+    if (known) {
+      const lerp = Math.max(0, Math.min(this.maxRewind, cap - vt));
+      let r = this.ref.get(id);
+      if (!r) this.ref.set(id, r = { lerp, at: cap });
+      const step = LERP_SLEW * Math.max(0, Math.min(1, (cap - r.at) / 1000));
+      r.lerp += Math.max(-step, Math.min(step, lerp - r.lerp)); r.at = Math.max(r.at, cap);
+      vt = cap - Math.max(r.lerp - LERP_TOL, Math.min(r.lerp + LERP_TOL, lerp));
+    }
+    this.vt.set(id, { t: vt, at: known ? cap : this.now });
+  }
+  forget(id) { this.vt.delete(id); this.hist.delete(id); this.ref.delete(id); }
+  // after every tick: tickT = its server time (ms), sampled(id) = when a human's current position was sampled
+  record(sim, tickT, sampled) {
+    for (const p of sim.players.values()) {
+      let h = this.hist.get(p.id);
+      if (!h) this.hist.set(p.id, h = []);
+      const last = h[h.length - 1];
+      let t = p.bot ? tickT : sampled(p.id) ?? tickT;
+      if (last && (last[6] !== p.alive || last[7] !== p.spawnSeq)) t = Math.max(tickT, last[0] + 0.01);   // died / respawned on this tick
+      else if (last && t <= last[0]) continue;   // no newer sample
+      h.push([t, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.crouch, p.alive, p.spawnSeq]);
+      while (h.length > 2 && h[1][0] < tickT - this.keep) h.shift();
+    }
+    if (this.hist.size > sim.players.size) for (const id of this.hist.keys()) if (!sim.players.has(id)) this.forget(id);
+  }
+  // id -> rewound state of every other living player for shooter p (see Sim.trace), or null (no rewind)
+  view(sim, p) {
+    const v = this.vt.get(p.id);
+    if (!v || !this.maxRewind) return null;
+    // a shot more than a tick after its input arrived (held fire, cooldowns, wind-ups, a stalled or withheld uplink):
+    // that input's view moves on with the server clock, so the rewind never exceeds the lag validated at arrival
+    // (+ one tick of waiting for the simulation step)
+    const vt = v.t + Math.max(0, this.now - v.at - TICK_WAIT);
+    const at = Math.min(this.now, Math.max(this.now - this.maxRewind, vt));   // never in the future, never past the clamp
+    const m = new Map();
+    m.ms = this.now - at;
+    for (const q of sim.players.values()) if (q !== p && q.alive) m.set(q.id, this.stateAt(q, at));
+    return m;
+  }
+  // { pos, crouch, yaw } of q at server time t; undefined = as now (t is not older than its newest sample);
+  // null = dead or in an earlier life then
+  stateAt(q, t) {
+    const h = this.hist.get(q.id);
+    if (!h || !h.length || t >= h[h.length - 1][0]) return undefined;
+    let i = h.length - 1;
+    while (i > 0 && h[i][0] > t) i--;
+    const A = h[i], B = h[i + 1];   // A at or before t (or the oldest sample), B after it
+    if (!A[6] || A[7] !== q.spawnSeq) return null;
+    if (t <= A[0] || B[7] !== A[7]) return { pos: { x: A[1], y: A[2], z: A[3] }, crouch: A[5], yaw: A[4] };
+    // a jump of more than 6 m between samples is a teleport: like the clients, show the newer place
+    if (Math.abs(B[1] - A[1]) + Math.abs(B[3] - A[3]) > 6) return { pos: { x: B[1], y: B[2], z: B[3] }, crouch: B[5], yaw: B[4] };
+    const k = (t - A[0]) / (B[0] - A[0]);
+    let dy = B[4] - A[4];
+    dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+    return { pos: { x: A[1] + (B[1] - A[1]) * k, y: A[2] + (B[2] - A[2]) * k, z: A[3] + (B[3] - A[3]) * k }, crouch: A[5], yaw: A[4] + dy * k };
+  }
+  // --lagcomp-debug: one line per rewound hit (rewound vs current hitbox) and a 'lagcomp' event for the clients
+  log(sim, p, q, rw) {
+    const r = rw.get(q.id), f = (v) => v.toFixed(2), cur = [q.pos.x, q.pos.y, q.pos.z];
+    const was = r ? [r.pos.x, r.pos.y, r.pos.z] : cur;
+    console.log(`[lagcomp] ${p.name} hit ${q.name}: rewound ${rw.ms.toFixed(1)} ms, hitbox at ${was.map(f).join(',')}${r && r.crouch ? ' (crouched)' : ''}` +
+      `, now at ${cur.map(f).join(',')}${q.crouch ? ' (crouched)' : ''}, ${Math.hypot(was[0] - cur[0], was[1] - cur[1], was[2] - cur[2]).toFixed(2)} m apart`);
+    sim.emit({ type: 'lagcomp', id: p.id, v: q.id, ms: r2(rw.ms), was: was.map(r2), now: cur.map(r2), cr: !!(r && r.crouch) });
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+function wid(W) { for (const k in WEAPONS) if (WEAPONS[k] === W) return k; return 'world'; }
+
+// tunnel roof slab height per cell (0 = none) for the penetration march (map.js keeps its own copy for raycast)
+function r2(v) { return Math.round(v * 100) / 100; }
+function r3(v) { return Math.round(v * 1000) / 1000; }
+function norm(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function dist3(a, b) { return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
+function raycastSeg(a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz);
+  if (d < 1e-3) return null;
+  return raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d - 0.05);
+}
+export function segSphere(a, b, c, r) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const fx = a[0] - c[0], fy = a[1] - c[1], fz = a[2] - c[2];
+  const L = dx * dx + dy * dy + dz * dz || 1e-9;
+  const k = Math.max(0, Math.min(1, -(fx * dx + fy * dy + fz * dz) / L));
+  const px = fx + dx * k, py = fy + dy * k, pz = fz + dz * k;
+  return px * px + py * py + pz * pz < r * r;
+}
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+export { PHYS };
