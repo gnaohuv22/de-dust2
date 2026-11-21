@@ -1,7 +1,7 @@
 // Authoritative game simulation: rounds, economy, weapons, damage, C4 and bots.
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { Bot, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
@@ -499,7 +499,7 @@ export class Sim {
       if (p.recoilIdx < 0.15) p.recoilIdx = 0;
     }
     if (W.inacc) p.shotInacc *= Math.exp(-dt / W.inacc.recover);
-    if (p.hitP || p.hitY) { const k = Math.exp(-dt * 6); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
+    if (p.hitP || p.hitY) { const k = Math.exp(-dt * HIT_PUNCH_RECOVERY); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
     if (wid !== 'c4') p.planting = 0;   // the C4 left the hands mid-plant (dropped with G): no stuck "planting" state
 
     if (p.reloadEnd && t >= p.reloadEnd) {

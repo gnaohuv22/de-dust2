@@ -3,7 +3,7 @@
 import { findPath, distField, JUMPS, SITES, SPOTS, TACTICS, SPAWNS, BUYZONES, randomWalkableIn, nearestWalkable,
   lineWalkable, heightAt, standHeight, raycast, rayBlocked, WALK, SIZE, mapTacticPoint, SITE_LABEL, inRect,
   scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE } from './map.js';
-import { WEAPONS, EQUIPMENT, NADE, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_RECOVERY, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 
 const DEG = Math.PI / 180;
@@ -5593,7 +5593,16 @@ export class Bot {
   combat(dt) {
     const p = this.p, e = this.enemy, sim = this.sim, t = sim.time, c = p.ctl, sk = this.sk;
     const wid = sim.curWeaponId(p), W = WEAPONS[wid], ws = p.inv[p.slot];
-    const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    const ctHardAim = p.team === 'CT' && sim.cfg.difficulty === 'hard';
+    // Track a moving target with the selected difficulty's aiming lag.
+    const dx = e.pos.x - e.vel.x * sk.lag - p.pos.x, dz = e.pos.z - e.vel.z * sk.lag - p.pos.z;
+    const dist = Math.hypot(dx, dz), speed = Math.hypot(p.vel.x, p.vel.z);
+    const ranged = W.type === 'rifle' || W.type === 'mg' || W.type === 'sniper';
+    const crouchToShoot = this.holding && ((!this.strafes && ranged && dist > 10 && speed < 1.5) ||
+      (!!this.ppSpot?.crouch && !!sim.bomb));
+    // If this tick can fire, calculate the aim from the same stance the shot will use.
+    const stance = ctHardAim && !p.reloadEnd && ws?.mag > 0 ? crouchToShoot : p.crouch;
+    const eye = [p.pos.x, p.pos.y + eyeHeight(stance), p.pos.z];
     const hb = hitboxes(e);
     // Deagle head priority (deagleHead, Normal / Hard): the Deagle is the primary-equivalent (eco / force round, or an overtime buy without a primary): head first
     // while the enemy is within 45 m and not moving faster than the tracking lag lets the head be hit (speed x lag <= 0.10 m, 0.14 once on it), else the chest as
@@ -5630,23 +5639,24 @@ export class Bot {
       }
       legMode = la && ty - e.pos.y < LEG_TOP;
     }
-    // tracking lags behind a strafing target (less on higher difficulties)
-    const dx = e.pos.x - e.vel.x * sk.lag - eye[0], dy = ty - eye[1], dz = e.pos.z - e.vel.z * sk.lag - eye[2];
-    const dist = Math.hypot(dx, dz), dist3 = Math.hypot(dx, dy, dz);
+    const dy = ty - eye[1], dist3 = Math.hypot(dx, dy, dz);
     const [tyaw, tpitch] = anglesFromDir(dx, dy, dz);
     const k = Math.exp(-dt / sk.errDecay);
     this.errYaw *= k; this.errPitch *= k;
     const wob = Math.sin(t * 3.1 + p.id) * 0.004;
-    const yaw = tyaw + this.errYaw + wob + p.punchY * DEG * sk.comp;
-    const pitch = tpitch + this.errPitch - p.punchP * DEG * sk.comp;
+    // updateWeapon damps the hit punch once before it fires this tick.
+    const hitDecay = ctHardAim && (p.hitY || p.hitP) ? Math.exp(-dt * HIT_PUNCH_RECOVERY) : 0;
+    const kickYaw = (p.punchY + p.hitY * hitDecay) * DEG;
+    const kickPitch = (p.punchP + p.hitP * hitDecay) * DEG;
+    const yaw = tyaw + this.errYaw + wob + kickYaw * sk.comp;
+    const pitch = tpitch + this.errPitch - kickPitch * sk.comp;
     this.turnTo(yaw, pitch, dt, sk.turn, sk.maxTurn);
 
-    const aimYaw = p.yaw - p.punchY * DEG, aimPitch = p.pitch + p.punchP * DEG;
+    const aimYaw = p.yaw - kickYaw, aimPitch = p.pitch + kickPitch;
     const err = Math.hypot(wrapAngle(aimYaw - tyaw) * Math.cos(tpitch), aimPitch - tpitch);
     const tol = Math.atan2(dgHead ? 0.11 : useHead || (this.aimAlt && ty === this.aimAlt && ty === hb.headY) ? 0.14 : legMode ? (ty - e.pos.y < 0.3 ? 0.1 : 0.2) : 0.26, dist3) + 0.003;   // (the Deagle head tap waits for a tighter aim than a rifle head: 0.11 m of the 0.17 m head; legAim: the feet are a thin slit, the legs a short box)
     const dgLim = dgHead ? Math.min(0.15, Math.max(0.006, Math.atan2(0.17, dist3) * sk.dgGate - 0.006)) : Infinity;   // (the head's angular radius x discipline, minus the standing cone)
     const ready = t - this.seenAt > this.reactT;
-    const speed = Math.hypot(p.vel.x, p.vel.z);
 
     const BS = this.blastState(), out = !!(BS && BS.retreat);   // backing out of the C4 blast (retreatFight)
     if (W.melee && BS && BS.go) {   // (a knife fight can't wait for the blast: out first / stay out, a stab only if it is right there)
@@ -5680,8 +5690,7 @@ export class Bot {
     // snipers scope; sight rifles (AUG / SG 553) zoom for long shots
     const zoom = W.scope || (W.sight && dist > 18);
     if (zoom) { if (!c.scoped) { c.scoped = true; this.scopeAt = t; } } else c.scoped = false;
-    const ranged = W.type === 'rifle' || W.type === 'mg' || W.type === 'sniper';
-    p.crouch = (this.holding && !this.strafes && ranged && dist > 10 && speed < 1.5) || (this.holding && !!this.ppSpot && this.ppSpot.crouch && !!sim.bomb);   // (a post-plant spot behind cover: stay down)
+    p.crouch = crouchToShoot;
     const steady = (W.type === 'pistol' && !dgf) || W.type === 'smg' || W.type === 'shotgun' || speed < W.speed * 0.36;   // (the Deagle holder counter-strafes: it shoots standing, like a rifle)
     const scopedOk = !zoom || t - this.scopeAt > 0.3;
     // legAim: only the legs / feet are exposed (head and torso behind cover). A bolt-action gun takes the leg shot at once when it kills (an AWP leg shot = 86 hp, armour does not count on legs)

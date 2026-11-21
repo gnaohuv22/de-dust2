@@ -268,6 +268,8 @@ export function computeSpread(W, s) {
 // shot (bolt cycled / next DMR shot) isn't thrown high by the previous one's kick.
 export function punchRecoverAfter(W) { return W.type === 'sniper' ? 0.15 : (W.rof || 0.2) + 0.06; }
 
+export const HIT_PUNCH_RECOVERY = 6;
+
 export function moveSpeed(W, scoped) {
   return scoped && W.scopedSpeed ? W.scopedSpeed : W.speed;
 }
