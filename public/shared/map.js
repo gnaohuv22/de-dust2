@@ -521,14 +521,11 @@ referenceTactics.rush = {
     { name: 'Mid fight', kind: 'mid', site: null, w: 3.5, routes: [[[45.5, 52.5], [44.5, 40.5], [49.5, 44.5], [52.5, 33.5]], [[45.5, 52.5], [44.5, 40.5], [43.5, 26.5], [36.5, 20.5]]] },
   ],
 };
-// Pistol rounds (bot rework run 3, pistolMid; Normal / Hard): BOTH teams send all five to Mid for a 5v5 to take picks. Stage 1 = the hold
-// spots (T: the Top Mid exit, CT: the ground level around Mid Doors), stage 2 = the push spots down / up Mid once the group is in place
-// (or after goAfter s), so a stalemate cannot last. via = the T approach (the Top Mid entry every Short / Mid route starts with); zones =
-// where a contact counts as the Mid fight. Walkable cells (checked by maprework/bots/pmcheck.mjs).
+// Both teams contest Mid in pistol rounds. These are the T positions at Top Mid;
+// the CT positions use the actual door geometry and are defined below.
 referenceTactics.pistolMid = {
   zones: ['mid', 'topmid', 'doors', 'cat', 'suicide', 'lower'],
   T: { via: [[45.5, 52.5]], hold: [[49.5, 52.5], [50.5, 53.5], [48.5, 51.5], [51.5, 52.5], [52.5, 53.5]], push: [[44.5, 44.5], [43.5, 42.5], [45.5, 40.5], [49.5, 44.5], [44.5, 38.5]], watch: [[44, 36], [43.5, 29]], goAfter: 16 },
-  CT: { hold: [[43.5, 27.5], [42.5, 31.5], [44.5, 30.5], [45.5, 29.5], [45.5, 34.5]], push: [[44.5, 38.5], [43.5, 40.5], [45.5, 36.5], [45.5, 39.5], [42.5, 36.5]], watch: [[44.5, 45], [46, 52], [44.5, 47.5]], goAfter: 11 },
 };
 // CT roam (bot rework run 3, ctRoam; Normal / Hard): sweeps of legs a group of CTs walks, ping-pong, with a short check (watch points) at each leg;
 // pos / alt = two walkable cells so the second bot of a pair does not stand on the first one's cell.
@@ -563,6 +560,14 @@ referenceTactics.laneHolds = {
 
 export const SPOTS = translateTactics(referenceSpots);
 export const TACTICS = translateTactics(referenceTactics);
+// Set a crossfire from the CT side. Even the forward positions keep the
+// squad on this side of the narrow gap between the Mid door leaves.
+TACTICS.pistolMid.CT = {
+  hold: [[45.75, 36.25], [46.75, 37.25], [48.25, 35.75], [46.25, 33.75], [47.75, 33.75]],
+  push: [[45.75, 37.75], [46.75, 37.25], [48.25, 36.75], [46.25, 34.75], [48.25, 33.75]],
+  watch: [[46.6, 38.65], [47.2, 39.2]],
+  goAfter: 18,
+};
 TACTICS.zones = referenceTactics.zones.map(([name, x0, z0, x1, z1, weights]) =>
   [name, ...translateRect(x0, z0, x1, z1), weights]);
 export const REGIONS = TACTICS.zones.map(([name, x0, z0, x1, z1]) => ({ kind: 'floor', name, x0, z0, x1, z1 }));
