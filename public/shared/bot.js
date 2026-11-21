@@ -212,6 +212,16 @@ export function zoneOf(x, z) {
 }
 const walkable = (x, z) => WALK[Math.floor(z) * SIZE + Math.floor(x)] === 1;
 const center = (r) => [(r.x0 + r.x1) / 2, (r.z0 + r.z1) / 2];
+const COVER_INTEL_TIME = 5;
+const COVER_ASSIGN_TIME = 12;
+
+function coverSiteAt(x, z) {
+  const zone = zoneOf(x, z);
+  const site = zone?.w.A >= 0.7 || zone?.name === 'ctroad' ? 'A' : zone?.w.B >= 0.7 ? 'B' : null;
+  if (!site) return null;
+  const p = PLANT_ZONES[site];
+  return dist2(x, z, p.x, p.z) < (zone.name === 'ctmid' ? 15 : 25) ? site : null;
+}
 
 // Bot-side wallbang prediction: the sim's bullet march (sim.js trace, with the shared physics.js penetrate) over the
 // map only, no players, so it can be asked "would a bullet from here reach that spot through the cover, and with what
@@ -785,11 +795,11 @@ export function teamBrain(sim, team) {
 
 // Intel from a human teammate (bots report their own): being shot, hearing nearby gunfire. Feeds the
 // same team picture the bots use, so CT rotations also react to fights the player is in.
-export function teamIntel(sim, p, kind, src, w) {
+export function teamIntel(sim, p, kind, src, w, damageKind) {
   if (p.brain || !BOT_TUNING.humanIntel) return;
   const tb = teamBrain(sim, p.team);
   tb.report(kind, src.pos.x, src.pos.z, src.id, w, 0, 0, src.pos.y);
-  if (kind === 'hit' && p.team === 'CT' && sim.phase === 'live') { tb.mateEngaged(p, src); if (p.hp > 0) tb.supportEvent(p, src, 'att'); }   // the nearest bots swing to trade for the player
+  if (kind === 'hit' && p.team === 'CT' && sim.phase === 'live') { tb.mateEngaged(p, src); if (p.hp > 0) tb.supportEvent(p, src, 'att', damageKind); }   // the nearest bots swing to trade for the player
 }
 
 // Called by the sim on every kill: the victim's team learns where the killer is, nearby teammates
@@ -878,6 +888,7 @@ class TeamBrain {
     this.lng = null;   // Long control state of the round (setupCT; null = no Long plan this round)
     this.tmem = null; this.marksAt = -1; this.marksAll = []; this.memRev = 0;   // T memory marks (memNote); memRev counts the changes (a bot re-picks its angle on news)
     this.supN = 0; this.supAt = {}; this.lurkAt = -1; this.lurkDone = false; this.msAt = -9; this.msList = []; this.awpT = null; this.c4Pass = null;   // batch B: support rotates, the lurk roll, mid smokes, the T AWP plan, the C4 pass
+    this.coverIntel = { A: [], B: [] }; this.coverUntil = 0;
     this.sfLast = -99; this.sfDone = false; this.sfSupT = -99; this.sfT = null;   // smoke-on-fire: the last event (CT), the T team's one roll per round, the last support request, the T branch in progress
     this.hk = {}; this.rkPlan = null; this.ctbAt = {}; this.rotLog = [];   // batch C: ctHoldSites bump gate, the split retake plan, the anti-bait return gate, the rotation log
   }
@@ -898,7 +909,8 @@ class TeamBrain {
       const r = this.roles.get(q.id);
       if (!r || r.fall || r.rotated || r.flank || r.support || (r.lockUntil && t < r.lockUntil)) continue;
       const k = r.job && r.job.kind;
-      if ((r.home === 'mid' && (k === 'take' || k === 'jiggle' || k === 'info')) || (r.peek && r.peek.name === 'Mid Doors' && t < r.peekUntil) || (r.rush && r.rush.area === 'mid') || r.roam?.g.legs === TACTICS.roam.mid.legs) { this.mpVal = true; break; }
+      if ((r.home === 'mid' && (k === 'take' || k === 'jiggle' || k === 'info')) || (r.peek && r.peek.name === 'Mid Doors' && t < r.peekUntil) || (r.rush && r.rush.area === 'mid') ||
+          (r.roam?.g.legs === TACTICS.roam.mid.legs && !r.roam.g.cover)) { this.mpVal = true; break; }
     }
     return this.mpVal;
   }
@@ -1687,7 +1699,10 @@ class TeamBrain {
     const sim = this.sim, t = sim.time, el = t - sim.liveStart;
     if (sim.bomb) return this.roamEnd('plant');
     if (el > 70) return this.roamEnd('time');
-    for (const g of R.groups) g.ids = g.ids.filter(id => sim.players.get(id)?.alive && this.roles.get(id)?.roam?.g === g);
+    for (const g of R.groups) {
+      g.ids = g.ids.filter(id => sim.players.get(id)?.alive && this.roles.get(id)?.roam?.g === g);
+      if (g.cover && t >= g.cover.until) { g.cover = null; g.at = 0; }
+    }
     R.groups = R.groups.filter(g => g.ids.length);
     if (R.groups.reduce((count, g) => count + g.ids.length, 0) < 2) return this.roamEnd('alive');
     // A survivor joins the other squad after losing their partner.
@@ -1707,7 +1722,7 @@ class TeamBrain {
         zones.includes(c.zone?.name)).map(c => c.id));
       if (seen.size < 2) continue;
       R.site = s;
-      R.groups.forEach((g, i) => { g.legs = [TACTICS.roam.defend[s][i]]; g.i = 0; g.at = 0; });
+      R.groups.forEach((g, i) => { g.legs = [TACTICS.roam.defend[s][i]]; g.i = 0; g.at = 0; g.cover = null; });
       bump('ctRoam.respond.' + s);
       break;
     }
@@ -1809,6 +1824,7 @@ class TeamBrain {
     const bomb = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     this.pmEval(); this.roamEval(); this.scanFires();
     if (bomb) return this.evaluateRetake(bomb);
+    this.coverEval();
     if (this.roam && !this.roam.ended) return;
     if (BOT_TUNING.ctStopPlant && this.tac() >= 1) this.stopPlantEval();
     // a site being taken by several Ts: its defenders (and anyone rotating in) regroup out of sight
@@ -1979,12 +1995,90 @@ class TeamBrain {
     }
     return false;
   }
+  // Reports come from a teammate near the site. A single detonation counts once even if several CTs notice it.
+  noteSiteUtility(g, y) {
+    if (this.tac() < 1) return;
+    const site = coverSiteAt(g.x, g.z);
+    if (!site) return;
+    const ct = this.members(!BOT_TUNING.humanIntel).find(q => {
+      if (coverSiteAt(q.pos.x, q.pos.z) !== site || Math.abs(q.pos.y - y) > 5 || dist2(q.pos.x, q.pos.z, g.x, g.z) > 18) return false;
+      const eye = [q.pos.x, q.pos.y + eyeHeight(q.crouch), q.pos.z];
+      const effect = [g.x, y + (g.kind === 'smoke' || g.kind === 'fire' ? 0.8 : 0.15), g.z];
+      return !wallBlocked(eye, effect);
+    });
+    if (ct) this.noteCoverIntel(site, { t: this.sim.time, id: ct.id, nade: g.id });
+  }
+  noteCoverIntel(site, signal) {
+    const list = this.coverIntel[site];
+    while (list.length && signal.t - list[0].t >= COVER_INTEL_TIME) list.shift();
+    if (list.some(c => signal.nade !== undefined ? c.nade === signal.nade :
+      c.attacker === signal.attacker && c.id === signal.id && signal.t - c.t < 0.35 && (!signal.urgent || c.urgent))) return;
+    list.push(signal);
+  }
+  coverEval() {
+    const sim = this.sim, t = sim.time;
+    if (!BOT_TUNING.supportRotate || this.tac() < 1 || t < this.coverUntil || t - sim.liveStart < 1.5 || this.rotation) return;
+    const bots = this.members();
+    if (bots.length < 2 || this.pm && !this.pm.done) return;
+    const roam = this.roam && !this.roam.ended ? this.roam : null;
+    if (roam?.site) return;
+    const busy = q => q.brain.visible || q.brain.saving || q.brain.throwing || q.defusing || t - q.brain.lastDamaged < 2;
+    const calls = [];
+    for (const site of ['A', 'B']) {
+      if (this.lost[site] || bots.some(q => this.roles.get(q.id)?.support === site)) continue;
+      const fresh = this.coverIntel[site].filter(c => t - c.t < COVER_INTEL_TIME);
+      if (fresh.length < 2 && !fresh.some(c => c.urgent)) continue;
+      const caller = fresh.findLast(c => {
+        const q = sim.players.get(c.id);
+        return q?.alive && coverSiteAt(q.pos.x, q.pos.z) === site;
+      });
+      if (caller) calls.push({ site, caller, score: fresh.reduce((n, c) => n + (c.urgent ? 3 : c.attacker ? 2 : 1), 0) });
+    }
+    calls.sort((a, b) => b.score - a.score || b.caller.t - a.caller.t);
+    for (const { site, caller } of calls) {
+      const mate = sim.players.get(caller.id), m = mate.pos;
+      if (roam) {
+        let nearest = null, best = Infinity;
+        for (const g of roam.groups) {
+          const squad = g.ids.map(id => sim.players.get(id));
+          if (squad.some(q => busy(q) || coverSiteAt(q.pos.x, q.pos.z) === site)) continue;
+          const d = squad.reduce((sum, q) => sum + dist2(q.pos.x, q.pos.z, m.x, m.z), 0) / squad.length;
+          if (d < best) { nearest = g; best = d; }
+        }
+        if (!nearest) continue;
+        nearest.cover = { leg: TACTICS.roam.defend[site][0], until: t + COVER_ASSIGN_TIME };
+      } else {
+        let nearest = null, best = Infinity;
+        const other = site === 'A' ? 'B' : 'A';
+        const contested = this.pressure(other, 4).n > 0 || this.coverIntel[other].some(c => c.attacker && t - c.t < COVER_INTEL_TIME);
+        for (const q of bots) {
+          const r = this.roles.get(q.id);
+          if (!r || q === mate || r.area === site || r.rotated || r.support || r.flank || r.fall || r.rush || r.roam || r.lockUntil > t || (r.block && !r.block.done) || busy(q)) continue;
+          // Take a free Mid player first or a quiet site's spare defender, while keeping its anchor.
+          if (r.area === other && (contested || r.anchor || !this.otherOnSite(other, q, mate))) continue;
+          const d = dist2(q.pos.x, q.pos.z, m.x, m.z) - (r.area === 'mid' ? 12 : 0);
+          if (d < best) { nearest = q; best = d; }
+        }
+        if (!nearest || !this.supportTo(nearest, site, 'coverRotate')) continue;
+        this.roles.get(nearest.id).lockUntil = t + COVER_ASSIGN_TIME;
+        if (nearest.brain.utilGoal?.eu) nearest.brain.utilGoal = null;
+        this.supAt[site] = t;
+      }
+      this.coverUntil = t + COVER_ASSIGN_TIME;
+      bump('coverRotate.' + (roam ? 'squad.' : 'bot.') + site);
+      return;
+    }
+  }
   // supportRotate: a CT mate (bot or human) was killed (kill feed / radar) or hit (the damage call) by a T on a site's approaches before the plant, and few CTs are left (3 or fewer, or two behind the Ts):
   // the nearest free bot of another area goes to that site NOW (called from the kill / damage hook, not the next 0.25-0.75 s evaluation); the Mid player is preferred (it has nothing to hold).
   // Information used: the victim's own position (kill feed / the teammate's damage event) and who is alive, nothing else.
-  supportEvent(v, a, kind) {
+  supportEvent(v, a, kind, damageKind) {
     const sim = this.sim, t = sim.time;
     if (!BOT_TUNING.supportRotate || this.team !== 'CT' || this.tac() < 1 || sim.phase !== 'live' || sim.bomb || t - sim.liveStart < 1.5 || this.supN >= 4) return;
+    if (kind === 'att' && damageKind !== 'he' && damageKind !== 'fire') {
+      const site = coverSiteAt(v.pos.x, v.pos.z);
+      if (site) this.noteCoverIntel(site, { t, id: v.id, attacker: a.id, urgent: v.hp <= 50 });
+    }
     const zn = zoneOf(v.pos.x, v.pos.z), S = zn ? (zn.w.A >= 0.7 ? 'A' : zn.w.B >= 0.7 ? 'B' : null) : null;
     if (!S || t - (this.supAt[S] || -99) < 3) return;
     const left = this.members(false).length, aliveT = this.aliveEnemies();   // (an attacked mate is still alive and counts)
@@ -3577,7 +3671,7 @@ export class Bot {
   damaged(a, dir, kind) {
     if (a.team === this.p.team) return;   // friendly fire: no threat to turn to (and no intel)
     this.smokeDmg(a, dir, kind);   // (Normal / Hard: shot through a smoke -> smokeRetreatAct)
-    if (this.team) { this.team.report('hit', a.pos.x, a.pos.z, a.id, 1, a.vel.x, a.vel.z, a.pos.y); this.team.mateEngaged(this.p, a); if (this.p.team === 'CT' && this.p.hp > 0) this.team.supportEvent(this.p, a, 'att'); }
+    if (this.team) { this.team.report('hit', a.pos.x, a.pos.z, a.id, 1, a.vel.x, a.vel.z, a.pos.y); this.team.mateEngaged(this.p, a); if (this.p.team === 'CT' && this.p.hp > 0) this.team.supportEvent(this.p, a, 'att', kind); }
     this.lastDamaged = this.sim.time; this.dmgBy = a.id;
     if (BOT_TUNING.weaponSwitch && this.sk.wsw) {   // (weaponSwitch counters: hit with the item still in hand, or the gun still deploying after a switch back)
       const p = this.p, t = this.sim.time, off = this.fsItem || (t - this.fsOffT < 1.2 ? 'deploy' : null);
@@ -3592,7 +3686,7 @@ export class Bot {
   }
   hearAt(pt, range) {
     if (Math.hypot(pt.x - this.p.pos.x, pt.z - this.p.pos.z) > range) return;
-    if (this.team) this.team.report('nade', pt.x, pt.z, 0, 0.5);
+    if (this.team && !(pt.team && this.p.team === 'CT' && this.team.tac() >= 1 && BOT_TUNING.supportRotate)) this.team.report('nade', pt.x, pt.z, 0, 0.5);
     if (this.visible) return;
     this.alert = { x: pt.x, y: pt.y + 0.5, z: pt.z };
     this.alertUntil = this.sim.time + 1.5;
@@ -6692,9 +6786,9 @@ export class Bot {
     if (R.gv >= 0 && gv > R.gv + 0.25) bump('ctRoam.pick');
     R.gv = gv;
     const live = G.ids.map(id => sim.players.get(id)).filter(q => q?.alive);
-    const legs = G.legs, n = legs.length, L = legs[G.i], pos = R.slot % 2 === 0 ? L.pos : L.alt;
+    const legs = G.legs, n = legs.length, L = G.cover?.leg || legs[G.i], pos = R.slot % 2 === 0 ? L.pos : L.alt;
     const distance = dist2(p.pos.x, p.pos.z, pos[0], pos[1]);
-    if (n > 1 && p === live[0]) {
+    if (!G.cover && n > 1 && p === live[0]) {
       if (distance < 2.4 && !G.at) { G.at = t; G.dwell = rnd(1.5, 3.5) / (pace(this.sk).peekRate >= 1.4 ? 1.3 : 1); }
       if (G.at && t - G.at > G.dwell) {
         const lag = live.some(q => {

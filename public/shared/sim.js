@@ -3,7 +3,7 @@
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
-import { Bot, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
+import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
 const DEG = Math.PI / 180;
 const BOT_NAMES = ['Albert', 'Crusher', 'Dusty', 'Elvis', 'Finn', 'Gunner', 'Hank', 'Ivan', 'Jojo', 'Kurt', 'Lazlo', 'Moe',
@@ -659,6 +659,7 @@ export class Sim {
   detonate(g) {
     const t = this.time, W = WEAPONS[g.w], owner = this.players.get(g.owner) || null;
     const ev = { type: 'det', w: g.w, k: g.kind, x: r2(g.x), y: r2(g.y), z: r2(g.z) };
+    let effectY = g.y;
     if (g.kind === 'he') {
       this.emit(ev);
       for (const q of this.players.values()) {
@@ -694,6 +695,7 @@ export class Sim {
     } else if (g.kind === 'smoke') {
       this.emit(ev);
       const sy = standHeight(g.x, g.z, g.y - NADE.radius);
+      effectY = sy;
       const s = { id: g.id, x: g.x, y: sy, z: g.z, dr: smokeDropAt(g.x, sy, g.z), born: t, until: t + NADE.smokeTime };
       this.smokes.push(s);
       for (const f of this.fires) {
@@ -705,10 +707,12 @@ export class Sim {
       if (g.y - gy > 1.5 || smoked) { this.emit({ ...ev, k: 'fizzle' }); return; }
       const cells = this.fireCells(g.x, gy, g.z);
       if (!cells.length) { this.emit({ ...ev, k: 'fizzle' }); return; }
+      effectY = gy;
       const f = { id: g.id, w: g.w, owner: g.owner, x: g.x, y: gy, z: g.z, until: t + NADE.fireTime, nextTick: t, cells, set: new Set(cells.map(c => c[1] * SIZE + c[0])) };
       this.fires.push(f);
       this.emit({ ...ev, y: r2(gy), fid: f.id, cells });
     }
+    if (g.team === 'T' && this.phase === 'live' && !this.bomb && BOT_TUNING.supportRotate) teamBrain(this, 'CT').noteSiteUtility(g, effectY);
   }
 
   // flood fill floor cells around a molotov: flames stay on one level and don't pass walls (fire on the CT passage's deck spreads over deck
@@ -910,7 +914,7 @@ export class Sim {
     }
     this.emit(ev);
     if (v.brain && a) v.brain.damaged(a, dir, kind);   // (dir / kind: the bullet's direction and type, a real sensor for the bot)
-    else if (a && a.team !== v.team) teamIntel(this, v, 'hit', a, 1);
+    else if (a && a.team !== v.team) teamIntel(this, v, 'hit', a, 1, kind);
     if (v.hp <= 0) this.kill(v, a, W ? (W === WEAPONS.knife ? 'knife' : wid(W)) : 'world', part === 'head', kind === 'wb', sm);
   }
 
