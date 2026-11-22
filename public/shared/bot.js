@@ -861,6 +861,7 @@ class TeamBrain {
   constructor(sim, team) { this.sim = sim; this.team = team; this.reset(); }
   reset() {
     this.round = this.sim.roundNum; this.live = null;
+    if (this.team === 'T' && (this.round === 1 || this.round === this.sim.swapRound || this.round === this.sim.periodStart() + 1)) this.lastLongOpening = 0;
     this.claims = new Map(); this.deaths = [];
     this.contacts = []; this.known = new Map();
     this.roles = new Map(); this.rotation = null; this.nextEval = 0;
@@ -1487,7 +1488,7 @@ class TeamBrain {
   }
   // T eco / pistol (and some force buys): a grouped rush down one route, or Mid control first then a split to both sites
   rushT(bots) {
-    const kind = this.roundKind(), plays = (TACTICS.rush || {}).T, P = this.plan;
+    const kind = this.roundKind(), plays = (TACTICS.rush || {}).T;
     const nh = this.tac() >= 1;
     if (nh && BOT_TUNING.pistolMid && kind === 'pistol' && bots.length >= 2 && this.setupPistolMid(bots)) return;   // (run 3: the whole team to Mid)
     const eco = nh && BOT_TUNING.ecoGroup && kind === 'eco';   // (run 3: always, one route / one site, no lurker / fake / split)
@@ -1495,6 +1496,11 @@ class TeamBrain {
     if (!plays || bots.length < 2 || Math.random() >= pr) return;
     const pool = eco ? plays.filter(pl => pl.routes.length === 1) : plays;
     const play = this.weighted(pool, pool.map(pl => pl.w));
+    this.assignRushT(bots, play, kind);
+  }
+  assignRushT(bots, play, kind) {
+    const P = this.plan;
+    const eco = this.tac() >= 1 && BOT_TUNING.ecoGroup && kind === 'eco';
     P.site = P.cur = play.site || pick(['A', 'B']); P.style = 'rush'; P.switchAt = Infinity; P.rush = play.name;
     const c4 = bots.find(q => q.c4), split = play.routes.length > 1;
     let k = 0;
@@ -2895,10 +2901,18 @@ class TeamBrain {
       if (style === 'split' && i === lurkI && bots.length >= 3) { role.lurk = pick(TACTICS.lurk[real]); role.route = []; }
       this.roles.set(q.id, role);
     });
-    if (BOT_TUNING.rushPlays) this.rushT(bots);
+    if (BOT_TUNING.rushPlays) {
+      // Give Long a coordinated opening by round two of a half, and after two openings without a Long group.
+      const longDue = this.lastLongOpening ? sim.roundNum - this.lastLongOpening >= 3 : !sim.pistolRound() || Math.random() < 0.4;
+      const longPlay = TACTICS.rush.T.find(play => play.name === 'Long rush');
+      if (bots.length >= 2 && this.tac() >= 1 && longDue && longPlay) this.assignRushT(bots, longPlay, this.roundKind());
+      else this.rushT(bots);
+    }
     const P0 = this.plan;
     if (antiT && !P0.rush) { for (const q of bots) { const rl = this.roles.get(q.id); rl.eco = true; rl.grp = 0; rl.route = main.via.slice(); rl.lurk = null; } bump('econ.antiEcoT'); }   // (run 4: play together, regroup at every via-point; fix 4: one route for all, nAlt ignored, no RNG change)
     else if (BOT_TUNING.tBait && this.tac() >= 1) this.planBait(bots, style);
+    const longEntry = TACTICS.routes.A.find(route => route.name === 'long').via[0];
+    if (bots.filter(q => this.roles.get(q.id).route[0] === longEntry).length >= 2 || P0.rush === 'Long rush') this.lastLongOpening = sim.roundNum;
   }
   evaluateT() {
     const P = this.plan, sim = this.sim, t = sim.time;
