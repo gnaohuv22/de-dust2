@@ -2902,11 +2902,15 @@ class TeamBrain {
       this.roles.set(q.id, role);
     });
     if (BOT_TUNING.rushPlays) {
-      // Give Long a coordinated opening by round two of a half, and after two openings without a Long group.
-      const longDue = this.lastLongOpening ? sim.roundNum - this.lastLongOpening >= 3 : !sim.pistolRound() || Math.random() < 0.4;
+      // Open Long on the first buy round of a half, then after two openings without a Long group.
+      const longDue = !sim.pistolRound() && (!this.lastLongOpening || sim.roundNum - this.lastLongOpening >= 3);
       const longPlay = TACTICS.rush.T.find(play => play.name === 'Long rush');
-      if (bots.length >= 2 && this.tac() >= 1 && longDue && longPlay) this.assignRushT(bots, longPlay, this.roundKind());
-      else this.rushT(bots);
+      if (bots.length >= 2 && this.tac() >= 1 && longDue && longPlay) {
+        const kind = this.roundKind();
+        const short = TACTICS.routes.A.find(route => route.name === 'short');
+        const play = bots.length >= 4 && kind === 'full' ? { ...longPlay, routes: [longPlay.routes[0], short.via] } : longPlay;
+        this.assignRushT(bots, play, kind);
+      } else this.rushT(bots);
     }
     const P0 = this.plan;
     if (antiT && !P0.rush) { for (const q of bots) { const rl = this.roles.get(q.id); rl.eco = true; rl.grp = 0; rl.route = main.via.slice(); rl.lurk = null; } bump('econ.antiEcoT'); }   // (run 4: play together, regroup at every via-point; fix 4: one route for all, nAlt ignored, no RNG change)
