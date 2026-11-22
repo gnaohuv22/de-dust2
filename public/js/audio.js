@@ -303,7 +303,6 @@ export class Sfx {
   land(pos) { this.noiseBurst(this.out(pos, 0.5), { dur: 0.12, f: 300, type: 'lowpass', vol: 1 }); }
   hitFlesh(pos) { this.noiseBurst(this.out(pos, 0.6), { dur: 0.08, f: 700, q: 1.5, vol: 1 }); }
   headshot(pos) { const o = this.out(pos, 0.5); this.tone(o, { dur: 0.25, f: 2600, vol: 0.5, type: 'triangle' }); this.tone(o, { dur: 0.18, f: 3900, vol: 0.3 }); }
-  hitmark() { this.tone(this.out(null, 0.25), { dur: 0.05, f: 1400, vol: 0.5, type: 'square' }); }
   killDing() { const o = this.out(null, 0.25); this.tone(o, { dur: 0.15, f: 880, vol: 0.5, type: 'triangle' }); this.tone(o, { t: 0.08, dur: 0.2, f: 1320, vol: 0.5, type: 'triangle' }); }
   buy() { this.noiseBurst(this.out(null, 0.4), { dur: 0.05, f: 1600, q: 2, vol: 0.7 }); this.noiseBurst(this.out(null, 0.3), { t: 0.08, dur: 0.05, f: 2200, q: 2, vol: 0.7 }); }
   pickup(pos) { this.noiseBurst(this.out(pos, 0.4), { dur: 0.08, f: 1800, q: 2, vol: 0.7 }); }

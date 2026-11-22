@@ -1,6 +1,4 @@
-// Knife = the karambit of the user's template (ref/OneDrive_1_11-6-2026/karambit.js) in our conventions. ~0.22 m overall
-// (SCALE 0.19 m per template unit; the template blade is long for a karambit). The origin is the middle of the vertical
-// handle, the blade curves forward (-Z) and down from the handle's lower end, the finger ring is on top.
+// The imported karambit aligns to the existing hand and finger-ring anchors. The procedural model is a load fallback.
 //
 // A karambit is held like a pistol grip (the handle is vertical, the fist wraps it), not like a straight knife:
 //   * userData.grip     = the handle block: viewmodel.js puts the right hand there and bends the fingers round it
@@ -10,11 +8,42 @@
 //                         the signature karambit twirl, instead of about the handle;
 //   * view.tracks       = the slash / stab / inspectKnife arm keyframes of a hooked blade (viewmodel.js TRACKS format).
 import * as THREE from 'three';
+import { GLTFLoader } from '../../vendor/loaders/GLTFLoader.js';
 import { makeKit, palette, material } from './geom.js';
 
 const SCALE = 0.19;
 const GRIP = [0, 0.043, 0.181];
 const RING = [0, 0.214, 0.171];
+const ringPivot = new THREE.Vector3(...RING).sub(new THREE.Vector3(...GRIP)).multiplyScalar(SCALE);
+
+// KARAMBIT by AvnisT, CC BY 4.0. See public/licenses/karambit.txt.
+const modelUrl = new URL('../../assets/weapons/karambit.glb', import.meta.url);
+const karambit = typeof document === 'undefined' ? null : await new GLTFLoader().loadAsync(modelUrl.href).catch(error => {
+  console.warn('Using the fallback karambit because the GLB could not load.', error);
+  return null;
+});
+const assetGrip = new THREE.Vector3(0.287, 1.55, 5.29);
+const assetRing = new THREE.Vector3(0.287, 0.55, 6.85);
+const assetTip = new THREE.Vector3(0.287, -0.04, -3.52);
+const gripToRing = assetRing.clone().sub(assetGrip);
+const modelScale = ringPivot.length() / gripToRing.length();
+function knifeBasis(normal, up) {
+  return new THREE.Matrix4().makeBasis(normal, up, normal.clone().cross(up));
+}
+const sourceBasis = knifeBasis(new THREE.Vector3(-1, 0, 0), gripToRing.normalize());
+const gripBasis = knifeBasis(new THREE.Vector3(1, 0, 0), ringPivot.clone().normalize());
+const alignment = new THREE.Quaternion().setFromRotationMatrix(gripBasis.multiply(sourceBasis.transpose()));
+const modelOffset = assetGrip.clone().applyQuaternion(alignment).multiplyScalar(-modelScale);
+
+function knifeParts(blade, tip) {
+  return {
+    blade, muzzle: tip, eject: [0.03, 0.03, 0], fore: [-0.02, -0.06, 0.03],
+    ud: {
+      grip: { y: 0, z: 0, rx: -0.1, w: 0.04, h: 0.084, d: 0.047 },
+      pivot: ringPivot.toArray(),
+    },
+  };
+}
 
 const Z = [0, 0, 0, 0, 0, 0];
 export const view = {
@@ -72,7 +101,7 @@ function anodized() {
   return anodizedMat;
 }
 
-export function build(g, hq) {
+function buildFallback(g, hq) {
   const K = makeKit(g, { hq, k: SCALE, origin: GRIP });
   const P = palette(hq), { graphite, rubber, inset } = P;
   const steel = hq ? anodized() : P.M('#6a5ee0'), edge = P.M('#98e0e4', 'steel');
@@ -116,13 +145,26 @@ export function build(g, hq) {
   }
   B.torus(steel, 0.083, 0.026, ...RING, 12, 36).rotation.y = Math.PI / 2;
 
-  const tip = K.pt(0, -0.604, -0.635), ring = K.pt(...RING);
-  return {
-    blade: B.obj,
-    muzzle: tip, eject: [0.03, 0.03, 0], fore: [-0.02, -0.06, 0.03],
-    ud: {
-      grip: { y: 0, z: 0, rx: -0.1, w: 0.04, h: 0.084, d: 0.047 },
-      pivot: ring,   // y / z of the finger ring relative to the grip: the knife flips about it
-    },
-  };
+  return knifeParts(B.obj, K.pt(0, -0.604, -0.635));
+}
+
+export function build(g, hq) {
+  if (!karambit) return buildFallback(g, hq);
+  const blade = new THREE.Group();
+  const model = karambit.scene.clone(true);
+  model.name = 'Karambit GLB';
+  model.quaternion.copy(alignment);
+  model.scale.setScalar(modelScale);
+  model.position.copy(modelOffset);
+  if (!hq) model.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    // World lighting has no viewmodel reflection map. Keep the textured blade readable there.
+    mesh.material = mesh.material.clone();
+    mesh.material.metalness = Math.min(mesh.material.metalness, 0.35);
+    mesh.material.roughness = Math.max(mesh.material.roughness, 0.35);
+  });
+  blade.add(model);
+  g.add(blade);
+  const tip = assetTip.clone().applyQuaternion(alignment).multiplyScalar(modelScale).add(modelOffset);
+  return knifeParts(blade, tip.toArray());
 }

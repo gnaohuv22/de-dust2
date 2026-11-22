@@ -1,0 +1,8 @@
+KARAMBIT
+Author: AvnisT (https://sketchfab.com/AvnisT)
+Source: https://sketchfab.com/3d-models/karambit-bd5b24edd9c54f6a908490f246cb45ff
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+The supplied GLB is retained. In-game transforms adjust its scale, orientation,
+grip anchor and animations for the first-person view. No endorsement is implied.

@@ -1117,7 +1117,6 @@ export class Game {
           if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
         } else if (e.a === this.myId) {
           hud.hitmarker(e.part === 'head', t);
-          e.part === 'head' ? this.sfx.headshot(null) : this.sfx.hitmark();
         } else if (e.part === 'head') this.sfx.headshot(this.posOf(e.v));
         break;
       }
