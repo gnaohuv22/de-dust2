@@ -11,8 +11,8 @@ import { Hud, XH_DEFAULT, gearText } from './hud.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
-import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid } from '../shared/physics.js';
-import { raycast, siteAt, inBuyZone } from '../shared/map.js';
+import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
+import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
 import { PICKUP_RADIUS } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
 
@@ -22,6 +22,35 @@ const BASE_VFOV = 73.74;
 const ESC_DEBOUNCE = 350;
 const KILLCAM = 4;   // seconds of the killer's first-person view after dying
 const zoomVFov = (h) => 2 * Math.atan(Math.tan(h / 2 * DEG) / (4 / 3)) / DEG;
+
+// Sound occlusion 0..1 between the listener's ear and a source: three rays, to the source and to points 1.2 m
+// either side of it, so a sound just round a corner is only partly muffled; a thin door blocks half as much.
+function soundOcclusion(ear, pos) {
+  const tx = pos[0] - ear[0], tz = pos[2] - ear[2], h = Math.hypot(tx, tz) || 1;
+  const sx = -tz / h * 1.2, sz = tx / h * 1.2, ty = pos[1] + 0.4;
+  let k = 0;
+  for (const s of [0, 1, -1]) {
+    const dx = tx + sx * s, dy = ty - ear[1], dz = tz + sz * s, d = Math.hypot(dx, dy, dz);
+    if (d < 0.5) continue;
+    const hit = raycast(ear[0], ear[1], ear[2], dx / d, dy / d, dz / d, d - 0.3);
+    if (hit) k += hit.density < 0.5 ? 0.5 : 1;
+  }
+  return k / 3;
+}
+
+// Reverb send for a sound made at pos: under a roof (the tunnels, Mid Doors, the B building) it rings, out in
+// the open streets only a short tail is left. Cached per half-metre cell and height band.
+const ROOM = new Map();
+function roomReverb(pos) {
+  const key = Math.floor(pos[0] * 2) + ',' + Math.floor(pos[2] * 2) + ',' + Math.floor(pos[1]);
+  let v = ROOM.get(key);
+  if (v === undefined) {
+    const roof = ceilingAt(pos[0], pos[2], pos[1], 0.2);
+    v = Number.isFinite(roof) && roof - pos[1] < 8 ? 0.42 : 0.07;
+    ROOM.set(key, v);
+  }
+  return v;
+}
 
 export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, vmFov: 62, vol: 0.5, voice: true, name: '',
   quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, fpsCap: '60' },
@@ -73,6 +102,8 @@ export class Game {
     this.vm = new ViewModel(r);
     this.fx = new Effects(this.scene, { lights: quality().lights });
     this.sfx = new Sfx(); this.sfx.setVolume(settings.vol);
+    this.sfx.occluder = (pos) => soundOcclusion(this.sfx.listenerPos, pos);
+    this.sfx.roomAt = roomReverb;
     this.vm.onSound = (name) => this.sfx.reloadPart(name);
     this.hud = new Hud(); this.hud.setCrosshair(settings.xh);
     this.models = new Map(); this.dropMeshes = new Map(); this.nadeMeshes = new Map(); this.bombMesh = null;
@@ -88,7 +119,7 @@ export class Game {
     this.body = { x: 64, y: 2, z: 110, vx: 0, vy: 0, vz: 0, onGround: true };
     this.yaw = 0; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.lastShotT = -9; this.shotInacc = 0;
     // being hit (mirrors the sim): aim punch shown in full on the view, tagging slows the local movement
-    this.hitP = 0; this.hitY = 0; this.tagUntil = 0; this.nextBeat = 0; this.lastAliveRound = 0;
+    this.hitP = 0; this.hitY = 0; this.tagUntil = 0; this.lastAliveRound = 0;
     this.deadNow = new Set();   // kills seen since the last snapshot (events run ahead of it)
     this.eye = PHYS.eyeStand; this.viewY = 0; this.landDip = 0;   // camera dip after a landing that hurt
     this.bannerUntil = 0;   // a halftime / overtime banner holds the centre text over the next round's banner
@@ -104,7 +135,7 @@ export class Game {
     // hidden because the camera sits in its head, smoothed view state
     this.killerId = 0; this.killWeapon = null; this.specChase = false; this.specViewId = 0; this.specJoin = false; this.specShot = null; this.specPitch = 0; this.specEye = PHYS.eyeStand;
     this.specYawPrev = 0; this.specPitchPrev = 0; this.specVM = false; this.specScope = null;
-    this.visibleEnemies = new Set(); this.nextVis = 0; this.nextBeep = 0; this.lastSend = 0;
+    this.visibleEnemies = new Set(); this.nextVis = 0; this.lastBombBeep = Infinity; this.lastSend = 0;
     this.time = 0; this.fpsAcc = 0; this.fpsN = 0; this.myTeam = null;
     this.tmpV = new THREE.Vector3(); this.tmpV2 = new THREE.Vector3();
 
@@ -658,9 +689,9 @@ export class Game {
     if (me.alive) {
       // fixed sub-steps for consistent physics
       let rem = dt;
-      while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); rem -= st; if (b.landed > 6) this.sfx.land(null); }
+      while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); rem -= st; if (b.landed > 6) this.sfx.land(null, floorSurfaceAt(b.x, b.z, b.y)); }
       const hs = Math.hypot(b.vx, b.vz);
-      if (b.onGround && hs > 3.2 && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc = 0; this.sfx.step(null, 0.18); } }
+      if (b.onGround && hs > 3.2 && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc = 0; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
     }
     // eye height & step smoothing
     this.eye += (eyeHeight(crouch) - this.eye) * Math.min(1, dt * 12);
@@ -730,7 +761,7 @@ export class Game {
       if (m.label && p.team === me.team) m.setInfo(gearText(p), p.alive ? p.hp : 0);
       if (!isMe && p.alive && speed > 3.3 && !p.crouch) {
         m.stepAcc += speed * dt;
-        if (m.stepAcc > 2.4) { m.stepAcc = 0; this.sfx.step([p.x, p.y, p.z], 0.55); }
+        if (m.stepAcc > 2.4) { m.stepAcc = 0; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
       }
     }
     for (const [id, m] of this.models) if (!seen.has(id)) { this.scene.remove(m.root); m.dispose(); this.models.delete(id); }
@@ -796,10 +827,13 @@ export class Game {
         this.scene.add(this.bombMesh);
       }
       this.bombMesh.position.set(b.x, b.y + 0.04, b.z);
-      const interval = 0.1 + 0.9 * Math.pow(Math.max(0, b.left) / 40, 1.3);
-      if (s.phase !== 'freeze' && this.time >= this.nextBeep) {
-        this.nextBeep = this.time + interval;
-        this.sfx.beep([b.x, b.y + 0.3, b.z], b.left < 10);
+      const urgent = b.left <= 10;
+      const interval = urgent ? 0.25 : b.left <= 20 ? 0.5 : 1;
+      // Align the beats to the fuse so the pace changes on 20 and 10 and late frames never pile up beeps.
+      const beatAt = Math.ceil(b.left / interval) * interval;
+      if (s.phase === 'live' && b.left > 0 && beatAt < this.lastBombBeep) {
+        this.lastBombBeep = beatAt;
+        this.sfx.beep([b.x, b.y + 0.3, b.z], urgent);
         this.bombLed.visible = true; this.ledOff = this.time + 0.08;
       }
       if (this.time > this.ledOff) this.bombLed.visible = false;
@@ -977,14 +1011,9 @@ export class Game {
     // the view only shows half of the recoil punch; optionally move the crosshair to where bullets land
     let ox = 0, oy = 0;
     if (settings.xh.recoil && W.recoil) { ox = Math.tan(this.punchY * 0.5 * DEG) * focal; oy = -Math.tan(this.punchP * 0.5 * DEG) * focal; }
-    // low health: red vignette and a heartbeat (the sim has no separate sound cue, so two low tones)
+    // Low health is indicated by the red vignette.
     const lowHp = me.alive && me.hp <= 25;
     hud.lowHealth(lowHp ? 1 - me.hp / 30 : 0);
-    if (lowHp && t > this.nextBeat && !this.ui) {
-      this.nextBeat = t + 0.7 + me.hp * 0.02;
-      const o = this.sfx.out(null, 0.35);
-      this.sfx.tone(o, { dur: 0.09, f: 52, vol: 0.8, type: 'sine' }); this.sfx.tone(o, { t: 0.16, dur: 0.08, f: 46, vol: 0.6, type: 'sine' });
-    }
     hud.crosshair(spreadPx, me.alive && W.type !== 'sniper' && !(W.sight && scoped) && !this.ui, ox, oy);
     // flashbang: full white for the first part, then the white and the afterimage fade out
     const fe = t - this.flashStart, fd = this.flashDur;
@@ -1215,7 +1244,7 @@ export class Game {
         break;
       }
       case 'plant_start': this.sfx.keypad(mine ? null : this.posOf(e.id)); break;
-      case 'planted': this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.nextBeep = 0; break;
+      case 'planted': this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.lastBombBeep = Infinity; break;
       case 'defuse_start': this.sfx.defuse(mine ? null : this.posOf(e.id)); if (!mine && me && me.team === 'T') hud.center('<small>The bomb is being defused!</small>', 1.5, t); break;
       case 'defused': this.defuser = e.id; hud.center('<span style="color:#7fb8ff">THE BOMB HAS BEEN DEFUSED</span>', 3, t); if (voice) say('The bomb has been defused'); break;
       case 'explode': {

@@ -3,7 +3,7 @@
 import { findPath, distField, JUMPS, SITES, SPOTS, TACTICS, SPAWNS, BUYZONES, randomWalkableIn, nearestWalkable,
   lineWalkable, heightAt, standHeight, raycast, rayBlocked, WALK, SIZE, mapTacticPoint, SITE_LABEL, inRect,
   scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE } from './map.js';
-import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_RECOVERY, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_RECOVERY, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 
 const DEG = Math.PI / 180;
@@ -45,8 +45,14 @@ const SKILLS = {
     probe: 0.45, probeCd: [5, 9], sret: 0.9, srelo: 0.7, rail: 0.9, dgGate: 2.0, wsw: [5, 7] },
 };
 const SOUND_ZONES = { A: ['longA', 'longside', 'ldoors', 'short', 'stairs', 'ashort'], B: ['upper', 'tunent', 'btun'] };   // (fix 4, soundRot: the TACTICS.zones a site is approached through)
+const SHORT_ZONES = new Set(['cat', 'short', 'stairs', 'ashort']);
+const B_TUNNEL = TACTICS.entries.find(entry => entry.name === 'B Tunnel');
+const MID_HOLD_TIME = 35;
+const DEFSOUND_RANGE = 18;
 const LONG_AREAS = [scaleMapRect(61, 43, 78, 60), scaleMapRect(70, 26, 78, 43)];
 const inLongArea = (x, z) => LONG_AREAS.some(area => inRect(area, x, z));
+const LONG_ENTRY = TACTICS.routes.A.find(route => route.name === 'long').via[0];
+const isLongEntry = point => point?.[0] === LONG_ENTRY[0] && point[1] === LONG_ENTRY[1];
 const TUNNEL_MOUTH = scaleMapRect(41, 56, 56, 71);
 const TUNNEL_PICK ={ pos: mapTacticPoint(43.5, 67.5), watch: [mapTacticPoint(44, 29), mapTacticPoint(43.5, 50)], wait: [mapTacticPoint(45.5, 69.5), mapTacticPoint(47.5, 69.5), mapTacticPoint(49.5, 69.5)], waitWatch: [mapTacticPoint(43.5, 62)], zones: ['doors', 'mid', 'topmid', 'suicide'] };   // (tunnelPick: the lane's first cell, the flat way behind it)
 const RAIL_OPTS = { jumps: true };                  // findPath option: take the T Spawn railing jump link (map.js JUMPS)
@@ -187,9 +193,9 @@ const CT_AWP = {
   mid: [{ name: 'Mid Doors AWP', pos: mapTacticPoint(43.5, 26.5), watch: [mapTacticPoint(44.5, 45), mapTacticPoint(46, 52), mapTacticPoint(44.5, 40), mapTacticPoint(44, 33)], awp: true, awpOnly: true }],
 };
 const MID_ALT = mapTacticPoint(52.5, 22.5);   // smokeMidHold: the CT Tunnel forecourt, the way from the CT side to both sites that does not touch Mid
-const MID_RECT = [38, 24, 50, 52];   // a smoke centred here is "a smoke in Mid" (the Mid Doors foyer, the Mid street, Catwalk's foot)
+const MID_RECT = [42, 33, 52, 55];   // Loaded-map coordinates, from the Mid Doors foyer to the foot of Catwalk.
 const inMidRect = (x, z) => x >= MID_RECT[0] && x <= MID_RECT[2] && z >= MID_RECT[1] && z <= MID_RECT[3];
-const fwdMid = (x, z) => x >= 40 && x <= 50.5 && z >= 29.5 && z <= 52;   // forward Mid: the T side of the Mid Doors gap
+const fwdMid = (x, z) => x >= 43 && x <= 53 && z >= 38.5 && z <= 62.75;
 const sniperOf = (q) => { const W = q.inv && q.inv[1] && WEAPONS[q.inv[1].id]; return !!(W && W.type === 'sniper'); };
 const otOn =(sim) => BOT_TUNING.otCommit && sim.ot > 0;   // overtime and the flag on: every save / eco rule below is off
 // (batch D, paceUp: Normal / Hard act sooner - the freeze-end start delay of the Ts halved (a T stood 0.8 s on average at the spawn: 3 bot-seconds a round on Normal), the passivity windows x 0.75, the
@@ -203,6 +209,7 @@ const pace = (sk) => {   // the pace fields in use (flag off: everyone plays at 
   return u;
 };
 const stat = (k, n = 1) => { BOT_STATS.util[k] = (BOT_STATS.util[k] || 0) + n; };
+const footstepRange = () => BOT_TUNING.footstep + 7;
 
 // ---------------------------------------------------------------- map helpers
 const ZONES = TACTICS.zones.map(([name, x0, z0, x1, z1, w]) => ({ name, r: [x0, z0, x1, z1], w }));
@@ -866,6 +873,7 @@ class TeamBrain {
     this.contacts = []; this.known = new Map();
     this.roles = new Map(); this.rotation = null; this.nextEval = 0;
     this.util = {}; this.ownNades = []; this.lost = {}; this.retake = null; this.plan = null; this.buyInfo = null; this.msKnown = new Set(); this.msAt = -1;
+    this.defuseHeard = null; this.shortCallAt = -Infinity; this.longBurn = null;
     this.defaultSmoke = Math.random() < 0.55;
     if (this.team === 'CT') {
       const m = memOf(this.sim), rn = this.sim.roundNum;
@@ -899,8 +907,7 @@ class TeamBrain {
     if (!BOT_TUNING.econ || this.tac() < 1 || this.roundKind() !== 'full' || otOn(this.sim)) return false;   // (overtime: nobody is on an eco, whatever the score)
     return (this.sim.lossStreak[this.team === 'CT' ? 'T' : 'CT'] || 0) >= 2;
   }
-  // CT: a teammate is playing Mid forward (a Mid job that takes / jiggles / peeks the doors, a Mid Doors peek, a Mid rush): the Mid
-  // Doors smoke is not thrown (he is the cover; the crossers go at once). Off once he is dead, falling back, rotated or flanking.
+  // A CT already holding the forward side can cover a teammate's crossing.
   midPlay() {
     if (!BOT_TUNING.midNoSmoke || this.team !== 'CT' || this.tac() < 1) return false;
     const t = this.sim.time;
@@ -908,10 +915,8 @@ class TeamBrain {
     this.mpAt = t; this.mpVal = false;
     for (const q of this.members()) {
       const r = this.roles.get(q.id);
-      if (!r || r.fall || r.rotated || r.flank || r.support || (r.lockUntil && t < r.lockUntil)) continue;
-      const k = r.job && r.job.kind;
-      if ((r.home === 'mid' && (k === 'take' || k === 'jiggle' || k === 'info')) || (r.peek && r.peek.name === 'Mid Doors' && t < r.peekUntil) || (r.rush && r.rush.area === 'mid') ||
-          (r.roam?.g.legs === TACTICS.roam.mid.legs && !r.roam.g.cover)) { this.mpVal = true; break; }
+      if (!r || r.fall || r.rotated || r.flank || r.support || !fwdMid(q.pos.x, q.pos.z)) continue;
+      if (!q.reloadEnd && !q.brain.blind() && q.inv[q.slot]?.mag > 0) { this.mpVal = true; break; }
     }
     return this.mpVal;
   }
@@ -926,15 +931,17 @@ class TeamBrain {
     for (const site of ['A', 'B']) {
       const D = E[site];
       const lcA = site === 'A' && !!this.lng;   // Long control: the Long holders (always, no roll) throw the Long Doors molotov + smoke, then hold Long
-      if (!lcA && Math.random() >= (site === 'A' ? 0.85 : 0.75)) continue;
+      if (site === 'A' && !lcA && Math.random() >= 0.85) continue;
       if (site === 'A' && !lcA && bots.some(q => (this.roles.get(q.id) || {}).block)) continue;   // the long blocker already burns that corner
-      const cand = bots.filter(q => { const r = this.roles.get(q.id); return lcA ? (r && r.block && r.block.long && !awp(q)) : r && r.home === site && r.area === site && !r.block && !r.rush && !r.peek && !r.fake && !r.job && !awp(q); });
+      const cand = bots.filter(q => { const r = this.roles.get(q.id); return lcA ? (r && r.block && r.block.long && !awp(q)) : r && r.home === site && r.area === site && !r.block && !r.rush && (site === 'B' || !r.peek) && !r.fake && !r.job && !awp(q); });
       if (cand.length < 1 || (!lcA && bots.filter(q => (this.roles.get(q.id) || {}).home === site).length < 2)) continue;   // never strip a lone holder
       const has = (q, id) => q.nades[id] > 0, score = (q) => (has(q, 'smokegrenade') ? 2 : 0) + (has(q, 'incgrenade') ? 2 : 0) + Math.random();
       const sm = cand.filter(q => has(q, 'smokegrenade')), fi = cand.filter(q => has(q, 'incgrenade'));
       if (!sm.length && !fi.length) continue;
       const best = cand.slice().sort((a, b) => score(b) - score(a))[0];
-      const smoker = has(best, 'smokegrenade') ? best : sm[0], fire = has(best, 'incgrenade') ? best : fi[0];
+      const fire = has(best, 'incgrenade') ? best : fi[0];
+      // Burn the choke when possible. Smoke is the fallback at B and at the Long Doors hold.
+      const smoker = (lcA || site === 'B') && fire ? null : has(best, 'smokegrenade') ? best : sm[0];
       const ctr = site === 'A' ? 'long' : 'b';
       // the molotov first, the smoke 1.5-3 s behind it, on both sites: a molotov that bursts inside a cloud (3.7 m) fizzles (and the fire denies the early push while the smoke is on its way).
       // NOTE (round1_fix): a cloud that lands within 5.6 m of burning flames DOES put them out (sim.js, smoke case of the grenade landing: smokeRadius + 0.6 x fireRadius); the two targets are only
@@ -948,11 +955,24 @@ class TeamBrain {
         if (q === fire) l.push(mk('fire', q));
         if (l.length === 2 && l[0].kind !== firstKind) l.reverse();
         if (l.length === 2) l[1].prev = l[0];
-        this.roles.get(q.id).eu = l;
+        const role = this.roles.get(q.id);
+        role.eu = l;
+        if (site === 'B') role.peek = null;
         (out[site] = out[site] || []).push(q.id);
       }
     }
     if (Object.keys(out).length) { this.early = out; bump('ctUtil.plans'); }
+  }
+
+  noteLongBurn(fire, enemy) {
+    if (this.tac() < 1 || this.fireLane(fire.x, fire.z) !== 'Long Doors' || this.usedUtil('longHE:' + fire.id, 10)) return;
+    let burn = this.longBurn;
+    if (!burn || burn.fireId !== fire.id) burn = this.longBurn = { fireId: fire.id, used: false };
+    if (burn.used) return;
+    burn.contact = {
+      id: enemy.id, spawnSeq: enemy.spawnSeq, x: enemy.pos.x, y: enemy.pos.y, z: enemy.pos.z
+    };
+    burn.at = this.sim.time;
   }
   aggrOf(r) {
     let a = r && r.aggr !== undefined ? r.aggr : 0.5;
@@ -1037,12 +1057,12 @@ class TeamBrain {
 
   // --- intel
   // vx/vz: the enemy's heading when it was seen / shot at us (0 when unknown): the suspects extrapolate along it
-  report(kind, x, z, id, w, vx = 0, vz = 0, y) {
+  report(kind, x, z, id, w, vx = 0, vz = 0, y, heardZone = null) {
     const t = this.sim.time;
     if (kind === 'nade' && this.ownNades.some(n => t - n.t < 5 && dist2(n.x, n.z, x, z) < 7)) return;
+    const zone = heardZone || zoneOf(x, z);
     const last = id ? this.known.get(id) : null;
-    if (last && last.kind === kind && t - last.t < 0.4) { last.x = x; last.z = z; last.vx = vx; last.vz = vz; if (y !== undefined) last.y = y; return; }
-    const zone = zoneOf(x, z);
+    if (last && last.kind === kind && t - last.t < 0.4 && (this.tac() < 1 || last.zone === zone)) { last.x = x; last.z = z; last.vx = vx; last.vz = vz; if (y !== undefined) last.y = y; return; }
     const c = { kind, x, z, id, w, t, zone, vx, vz, y };
     if (this.team === 'CT' && id && (kind === 'see' || kind === 'hit') && !(last && last.kind === kind && t - last.t < 3)) memAdd(this.sim, zone, 0.4);
     this.contacts.push(c);
@@ -1102,11 +1122,58 @@ class TeamBrain {
     return nT <= 2 ? 'few' : 'tight';
   }
   recent(maxAge) { const t = this.sim.time; return this.contacts.filter(c => t - c.t < maxAge); }
+
+  recentEnemies(win) {
+    const t = this.sim.time, latest = new Map();
+    for (let i = this.contacts.length - 1; i >= 0; i--) {
+      const c = this.contacts[i];
+      if (t - c.t >= win) break;
+      if (c.id && this.sim.players.get(c.id)?.alive && !latest.has(c.id)) latest.set(c.id, c);
+    }
+    return latest.values();
+  }
+
+  enemyInFootstepRange(pos) {
+    const range = footstepRange();
+    const t = this.sim.time;
+    // Use the team's last reports and the same range as footstep hearing, including through walls.
+    for (const c of this.known.values()) {
+      if (t - c.t >= 5 || dist2(c.x, c.z, pos.x, pos.z) > range) continue;
+      if (this.sim.players.get(c.id)?.alive) return true;
+    }
+    return false;
+  }
+
+  bTunnelContact() {
+    for (const c of this.recentEnemies(3)) {
+      if (!B_TUNNEL.feed.includes(c.zone?.name) || dist2(c.x, c.z, ...B_TUNNEL.pt) > 23) continue;
+      if (c.kind === 'see' || c.kind === 'hit' || c.kind === 'shot') return c;
+      if (c.kind === 'step' && (B_TUNNEL.pt[0] - c.x) * c.vx + (B_TUNNEL.pt[1] - c.z) * c.vz > 0) return c;
+    }
+    return null;
+  }
+
+  hearDefuse(bomb) {
+    if (this.tac() < 1) return;
+    const at = [bomb.x, bomb.y + 0.6, bomb.z];
+    for (const q of this.members(false)) {
+      const d = Math.hypot(q.pos.x - bomb.x, q.pos.y - bomb.y, q.pos.z - bomb.z);
+      if (d > DEFSOUND_RANGE) continue;
+      const eye = [q.pos.x, q.pos.y + eyeHeight(q.crouch), q.pos.z];
+      if (d > DEFSOUND_RANGE / 2 && wallBlocked(eye, at)) continue;
+      this.defuseHeard = { bomb, at: this.sim.time };
+      return;
+    }
+  }
   // decayed pressure and distinct enemies on the approaches to a site / mid
   pressure(area, win = 8, skipStep = null, skipZones = null) {
     const t = this.sim.time, ids = new Set();
     let p = 0;
-    for (const c of this.contacts) {
+    const liveIntel = this.tac() >= 1;
+    const contacts = liveIntel
+      ? [...this.recentEnemies(win), ...this.recent(win).filter(c => !c.id)]
+      : this.contacts;
+    for (const c of contacts) {
       const age = t - c.t;
       if (age > win || !c.zone) continue;
       if (skipStep && c.kind === 'step' && skipStep.includes(c.zone.name)) continue;
@@ -1117,13 +1184,18 @@ class TeamBrain {
       if (c.id && w >= 0.5) ids.add(c.id);
     }
     let n = ids.size;
+    let callPressure = 0;
     for (const c of this.calls) {
       const age = t - c.t;
       if (c.site !== area || age > win) continue;
+      if (liveIntel) {
+        callPressure = Math.max(callPressure, c.w * Math.exp(-age / 6));
+        continue;
+      }
       p += c.w * Math.exp(-age / 6);
       if (c.n > n) n = c.n;
     }
-    return { p, n };
+    return { p: p + Math.min(1.4, callPressure), n };
   }
   // contact activity near a point
   heat(x, z, r, win) {
@@ -1246,7 +1318,7 @@ class TeamBrain {
   // --- footsteps: running (not walking / crouching) enemies are heard within a radius, less through walls and with distance,
   // better by bot skill; the guess is fuzzed (no exact positions) and feeds the zone pressure without counting as a sighting
   scanFootsteps() {
-    const sim = this.sim, t = sim.time, R = BOT_TUNING.footstep + 7;
+    const sim = this.sim, t = sim.time, R = footstepRange();
     let ears = null;
     for (const q of sim.players.values()) {
       // the C4 keypad of a plant in progress carries like footsteps (players hear it too): where the planter is
@@ -1259,13 +1331,17 @@ class TeamBrain {
       if (!q.alive || q.team === this.team || q.walk || q.crouch || !q.onGround || Math.hypot(q.vel.x, q.vel.z) < 3.4) continue;
       if (t - (this.stepAt.get(q.id) || -9) < 1.0) continue;
       if (!ears) ears = this.members(false);
-      let best = 0;
+      const sourceZone = this.team === 'CT' && this.tac() >= 1 ? zoneOf(q.pos.x, q.pos.z) : null;
+      const tunnel = B_TUNNEL.feed.includes(sourceZone?.name) &&
+        Math.abs(q.pos.y - heightAt(q.pos.x, q.pos.z)) < 1.3;
+      let best = 0, heardZone = null;
       for (const m of ears) {
         const d = dist2(m.pos.x, m.pos.z, q.pos.x, q.pos.z);
         if (d > R) continue;
         let pr = (1 - 0.55 * d / R) * (m.brain ? m.brain.sk.hear : 0.8);
-        if (pr > best && wallBlocked([m.pos.x, m.pos.y + 1.5, m.pos.z], [q.pos.x, q.pos.y + 1, q.pos.z])) pr *= 0.5;
-        if (pr > best) best = pr;
+        const atB = tunnel && d < 25 && coverSiteAt(m.pos.x, m.pos.z) === 'B';
+        if (pr > best && wallBlocked([m.pos.x, m.pos.y + 1.5, m.pos.z], [q.pos.x, q.pos.y + 1, q.pos.z])) pr *= atB ? 0.75 : 0.5;
+        if (pr > best) { best = pr; heardZone = atB ? sourceZone : null; }
       }
       if (Math.random() >= best) continue;
       this.stepAt.set(q.id, t);
@@ -1273,7 +1349,7 @@ class TeamBrain {
       if (kn && (kn.kind === 'see' || kn.kind === 'hit') && t - kn.t < 2) continue;   // a fresh sighting beats a guess
       const j = 1.5 + 3 * (1 - best);   // vaguer when far / faint (never the exact spot)
       const vk = rnd(0.5, 1.3), va = rnd(-0.6, 0.6), cs = Math.cos(va), sn = Math.sin(va);   // the direction of travel, roughly
-      this.report('step', q.pos.x + rnd(-j, j), q.pos.z + rnd(-j, j), q.id, 0.5, (q.vel.x * cs - q.vel.z * sn) * vk, (q.vel.x * sn + q.vel.z * cs) * vk, q.pos.y);   // one distinct set of footsteps per runner
+      this.report('step', q.pos.x + rnd(-j, j), q.pos.z + rnd(-j, j), q.id, 0.5, (q.vel.x * cs - q.vel.z * sn) * vk, (q.vel.x * sn + q.vel.z * cs) * vk, q.pos.y, heardZone);
       BOT_STATS.stepHeard = (BOT_STATS.stepHeard || 0) + 1;
     }
   }
@@ -1724,9 +1800,8 @@ class TeamBrain {
     // Respond to enemies seen on a site by moving the squads together.
     for (const s of ['A', 'B']) {
       const zones = TACTICS.staging[s].zones;
-      const seen = new Set(this.contacts.filter(c => c.id && t - c.t < 5 && (c.kind === 'see' || c.kind === 'hit') &&
-        zones.includes(c.zone?.name)).map(c => c.id));
-      if (seen.size < 2) continue;
+      const seen = [...this.recentEnemies(5)].filter(c => (c.kind === 'see' || c.kind === 'hit') && zones.includes(c.zone?.name));
+      if (seen.length < 2) continue;
       R.site = s;
       R.groups.forEach((g, i) => { g.legs = [TACTICS.roam.defend[s][i]]; g.i = 0; g.at = 0; g.cover = null; });
       bump('ctRoam.respond.' + s);
@@ -1831,13 +1906,15 @@ class TeamBrain {
     this.pmEval(); this.roamEval(); this.scanFires();
     if (bomb) return this.evaluateRetake(bomb);
     this.coverEval();
+    if (this.tac() >= 1) this.evalShort();
     if (this.roam && !this.roam.ended) return;
     if (BOT_TUNING.ctStopPlant && this.tac() >= 1) this.stopPlantEval();
     // a site being taken by several Ts: its defenders (and anyone rotating in) regroup out of sight
     // and play the retake together instead of dying one by one
     for (const s of ['A', 'B']) {
       const S = TACTICS.staging[s], ids = new Set();
-      for (const c of this.contacts) if (c.id && t - c.t < 6 && c.zone && S.zones.includes(c.zone.name)) ids.add(c.id);
+      const contacts = this.tac() >= 1 ? this.recentEnemies(6) : this.recent(6);
+      for (const c of contacts) if (c.id && c.zone && S.zones.includes(c.zone.name)) ids.add(c.id);
       const site = SITES[s], cx = (site.x0 + site.x1) / 2, cz = (site.z0 + site.z1) / 2;
       const defenders = this.members().filter(q => this.roles.get(q.id)?.area === s && dist2(q.pos.x, q.pos.z, cx, cz) < 22).length;
       // a human teammate still fighting on the site: rotators come in to help instead of waiting for the plant
@@ -1845,7 +1922,8 @@ class TeamBrain {
       if (human) { delete this.lost[s]; continue; }   // the player is fighting on the site: not written off
       if (this.lost[s]) {
         // the attack there is over (no T seen on the site for a while): the site is ours to hold again
-        if (BOT_TUNING.fallback === 'smart' && t - this.lost[s] > 10 && !this.contacts.some(c => c.id && t - c.t < 10 && c.zone && S.zones.includes(c.zone.name))) delete this.lost[s];
+        const recent = this.tac() >= 1 ? [...this.recentEnemies(10)] : this.recent(10);
+        if (BOT_TUNING.fallback === 'smart' && t - this.lost[s] > 10 && !recent.some(c => c.id && c.zone && S.zones.includes(c.zone.name))) delete this.lost[s];
         continue;
       }
       const oldRule = ids.size >= 3 || (ids.size >= 2 && defenders <= 1);
@@ -1888,8 +1966,40 @@ class TeamBrain {
       return;
     }
     // switching an existing rotation needs clearly more evidence on the new site (fakes)
-    if (cur && (t - cur.t < 3 || sc[hot].n <= sc[cur.site].n)) return;
+    if (cur) {
+      const next = sc[hot], old = sc[cur.site];
+      const stronger = next.n > old.n || (this.tac() >= 1 && next.n >= 2 && next.n === old.n && next.p > old.p + 0.6);
+      if (t - cur.t < 3 || !stronger) return;
+    }
     this.rotate(hot, sc[hot].n, false);
+  }
+
+  evalShort() {
+    const sim = this.sim, t = sim.time;
+    if (t - sim.liveStart > MID_HOLD_TIME || t - this.shortCallAt < 8) return;
+    const short = [...this.recentEnemies(5)].filter(c => SHORT_ZONES.has(c.zone?.name) &&
+      (c.kind === 'see' || c.kind === 'hit' || c.kind === 'shot' || c.kind === 'step'));
+    if (short.length < 2 || !short.some(c => c.kind === 'see' || c.kind === 'hit')) return;
+    this.shortCallAt = t;
+    this.call('A', 1.4, short.length);
+    const bots = this.members(), target = LANES.A.find(l => l.name === 'short');
+    const bDefenders = this.members(false).filter(q => this.roles.get(q.id)?.area === 'B' || (!q.brain && coverSiteAt(q.pos.x, q.pos.z) === 'B')).length;
+    const idle = bots.filter(q => {
+      const r = this.roles.get(q.id);
+      if (!r || r.area === 'A' || r.fall || r.rotated || r.flank ||
+          (r.block && !r.block.done) || (q.brain.enemy && q.brain.visible)) return false;
+      return r.area === 'mid' || (r.area === 'B' && bDefenders >= 2 && this.pressure('B', 5).n === 0);
+    });
+    const [x, z] = target.edge;
+    idle.sort((a, b) => dist2(a.pos.x, a.pos.z, x, z) - dist2(b.pos.x, b.pos.z, x, z));
+    const q = idle.find(o => this.roles.get(o.id).area === 'mid') || idle[0];
+    if (!q) return;
+    if (this.roam && !this.roam.ended) this.roamEnd('short');
+    if (this.supportTo(q, 'A', 'shortSupport')) {
+      const r = this.roles.get(q.id), used = new Set(bots.filter(o => o !== q).map(o => this.roles.get(o.id)?.hold));
+      const hold = HOLDS.A.find(h => !h.awpOnly && !used.has(h) && holdLanes('A', h).some(k => k.L === target));
+      if (hold) { r.hold = hold; r.lane = target; }
+    }
   }
   // ---- batch D, ctStopPlant (CT team, Normal / Hard, before the plant): the C4 keypad of a plant in progress is heard (hearPlant: report 'c4', the planter's place +-1 m) -> the planter is locked and
   // crouched for 3.2 s: the nearest free CTs within 26 m (one, two when 3+ CTs are alive) swing at once to where it is (the trade-swing machinery: hold within 3.5 m of the spot, crosshair on it) and, from
@@ -1947,8 +2057,8 @@ class TeamBrain {
       if (t < (this.soundAt[s] || 0) || (this.rotation && this.rotation.site === s)) continue;
       const Z = SOUND_ZONES[s], ids = new Set();   // (fix 4: the approaches, not the site floor)
       let seen = false;
-      for (const c of this.contacts) {
-        if (!c.id || t - c.t >= 4 || !c.zone || !Z.includes(c.zone.name)) continue;
+      for (const c of this.recentEnemies(4)) {
+        if (!c.zone || !Z.includes(c.zone.name)) continue;
         if (c.kind === 'step' || c.kind === 'shot') ids.add(c.id); else if (c.kind === 'see' || c.kind === 'hit') seen = true;
       }
       // (batch B, smokeMidRot: Mid is smoked - the Ts can only come through the sites - so ONE heard step / shot, or a grenade report on the approaches, is enough, and the Mid player is the one who goes)
@@ -2204,7 +2314,9 @@ class TeamBrain {
         hs.push([q, r, holdLanes(s, r.hold)]);
       }
       if (!hs.length) continue;
-      const pri = lanes.map(l => [l.tIn + this.heat(l.edge[0], l.edge[1], 12, 8), l]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+      const tunnel = s === 'B' && this.tac() >= 1 && this.bTunnelContact();
+      const pri = lanes.map(l => [l.tIn + this.heat(l.edge[0], l.edge[1], 12, 8) +
+        (tunnel && l.name === 'tunnel' ? 2 : 0), l]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
       const got = new Map();
       for (const l of pri) {
         let best = null, bs = 0;
@@ -2320,6 +2432,17 @@ class TeamBrain {
   fireLane(x, z) {
     for (const L of (TACTICS.ctPlan.fireLanes || [])) for (const r of L.rects) if (inR(r, x, z)) return L.name;
     return null;
+  }
+
+  entranceHasFriendlyFire(lane) {
+    const sim = this.sim;
+    if (sim.fires.some(f => f.until > sim.time && sim.players.get(f.owner)?.team === this.team &&
+        this.fireLane(f.x, f.z) === lane)) return true;
+    return sim.nades.some(g => {
+      if (g.team !== this.team || g.kind !== 'fire') return false;
+      const end = this.flightEnd(g);
+      return !!end.cells.length && this.fireLane(end.x, end.z) === lane;
+    });
   }
   flightEnd(g) {   // where a nade of the team in flight comes down: { x, y, z, cells (fire pool, [] = fizzles) }
     const M = this.flight || (this.flight = new Map());
@@ -2799,7 +2922,10 @@ class TeamBrain {
       }
     }
     if (!bots.length) return;
-    if (R.go) return;
+    if (R.go) {
+      if (this.tac() >= 1) this.refreshRetake(bomb, R, bots);
+      return;
+    }
     const aliveT = this.aliveEnemies();
     let ready = 0, kit = false;
     for (const q of bots) {
@@ -2821,6 +2947,65 @@ class TeamBrain {
       if (ready < bots.length) BOT_STATS.retakeWait++;
       if (nw && !(aliveT === 0 || left < need + 3 || fast)) bump('noWait.go');
       if (BOT_TUNING.retakeSplit && this.tac() >= 1 && aliveT > 0) this.planRetake(bomb, kit);
+      if (this.tac() >= 1) this.assignRetake(bomb, R, bots);
+    }
+  }
+
+  assignRetake(bomb, R, bots, skipped = null) {
+    const t = this.sim.time, target = [bomb.x, bomb.z, bomb.y];
+    const left = bomb.explodeAt - t;
+    R.defuser = 0;
+    let best = Infinity;
+    for (const q of bots) {
+      if (q === skipped) continue;
+      const planned = this.rkPlan?.assign.get(q.id);
+      const travel = planned ? planned.delay + planned.travel
+        : pathLenVia([q.pos.x, q.pos.z, q.pos.y], [], target) / 5.2;
+      const duration = q.defuser ? this.sim.cfg.defuseKitTime : this.sim.cfg.defuseTime;
+      if (travel + duration + 0.25 < left && travel + duration < best) {
+        best = travel + duration;
+        R.defuser = q.id;
+      }
+    }
+    if (!R.defuser && this.rkPlan) {
+      this.rkPlan = null;
+      return this.assignRetake(bomb, R, bots, skipped);
+    }
+    if (!R.defuser && skipped) return this.assignRetake(bomb, R, bots);
+    R.positions = new Map(bots.map(q => [q.id, { x: q.pos.x, z: q.pos.z, at: t }]));
+    R.nextCheck = t + 1;
+    R.cover = new Map();
+    const used = new Set();
+    for (const q of bots) {
+      const holds = HOLDS[bomb.site].filter(h => !h.awpOnly && !used.has(h) && dist2(...h.pos, bomb.x, bomb.z) >= 3);
+      const hold = holds.sort((a, b) => {
+        const cost = h => dist2(...h.pos, q.pos.x, q.pos.z) + 0.65 * dist2(...h.pos, bomb.x, bomb.z);
+        return cost(a) - cost(b);
+      })[0];
+      if (hold) { used.add(hold); R.cover.set(q.id, hold); }
+    }
+  }
+
+  refreshRetake(bomb, R, bots) {
+    const t = this.sim.time;
+    if (!R.positions || bots.some(q => !R.positions.has(q.id)) || bots.length !== R.positions.size) {
+      this.rkPlan = null;
+      this.assignRetake(bomb, R, bots);
+      return;
+    }
+    if (t < R.nextCheck || bomb.defuser) return;
+    R.nextCheck = t + 1;
+    for (const q of bots) {
+      const old = R.positions.get(q.id), move = dist2(q.pos.x, q.pos.z, old.x, old.z);
+      if (move >= 2) { R.positions.set(q.id, { x: q.pos.x, z: q.pos.z, at: t }); continue; }
+      const planned = this.rkPlan?.assign.get(q.id);
+      const waiting = planned && t < R.goAt + planned.delay + 3.5;
+      if (t - old.at > 3.5 && !waiting && (q.id === R.defuser || (planned && q.brain.rkVia?.length))) {
+        this.rkPlan = null;
+        // A stalled defuser yields the job when a teammate can still finish it.
+        this.assignRetake(bomb, R, bots, q.id === R.defuser ? q : null);
+        return;
+      }
     }
   }
   // batch C (retakeSplit): who retakes through which entry, and when each one starts. Entries RETAKE_ENTRIES[site] (a via-point list from the CT side; `grp` = the side the way in comes from).
@@ -2836,8 +3021,8 @@ class TeamBrain {
     const left = bomb.explodeAt - t, need = (kit ? sim.cfg.defuseKitTime : sim.cfg.defuseTime) + 6, V = 5.2;
     const bots = this.members().filter(q => dist2(q.pos.x, q.pos.z, bomb.x, bomb.z) >= 14 && !q.defusing && !q.planting);
     if (bots.length < 2) { bump('rkSplit.skip.few'); return; }
-    const B = [bomb.x, bomb.z];
-    const len = bots.map(q => E.map(e => pathLenVia([q.pos.x, q.pos.z], e.via, B)));
+    const B = [bomb.x, bomb.z, bomb.y];
+    const len = bots.map(q => E.map(e => pathLenVia([q.pos.x, q.pos.z, q.pos.y], e.via, B)));
     const tot = E.map((e, i) => len.reduce((s, l) => s + l[i], 0));
     let m = 0; for (let i = 1; i < E.length; i++) if (tot[i] < tot[m]) m = i;
     if (!isFinite(tot[m])) { bump('rkSplit.skip.nopath'); return; }
@@ -2870,9 +3055,11 @@ class TeamBrain {
       let dl = BOT_TUNING.rkSync ? delay : 0, spd = 1;
       // (batch D, ctNoWait + rkSpeed) synchronise by walking speed, not by standing: the closer CT walks the legs at et / a of the run speed (>= 0.55), and only what that cannot absorb is waited (<= 2.5 s)
       if (BOT_TUNING.ctNoWait && BOT_TUNING.rkSpeed && this.tac() >= 1 && dl > 0.2) { spd = Math.min(1, Math.max(0.55, et / a)); dl = Math.min(2.5, Math.max(0, a - et / spd)); bump('rkSpeed.slow'); }
-      assign.set(q.id, { e: grp[j], name: e.name, via: e.via.map(v => v.slice()), delay: dl, eta: et, spd });
+      const lastLeg = pathLenVia(e.via.at(-1), [], B) / V;
+      const travel = (et - lastLeg) / spd + lastLeg;
+      assign.set(q.id, { e: grp[j], name: e.name, via: e.via.map(v => v.slice()), delay: dl, travel, spd });
     });
-    let arrAt = Infinity; for (const [, P] of assign) arrAt = Math.min(arrAt, t + P.delay + P.eta);   // (the first group's arrival: an anchor already on the site waits for it)
+    let arrAt = Infinity; for (const [, P] of assign) arrAt = Math.min(arrAt, t + P.delay + P.travel);
     this.rkPlan = { t0: t, site: bomb.site, assign, two, main: E[m].name, alt: two ? E[alt].name : null, arrAt };
     bump('rkSplit.plan'); bump(two ? 'rkSplit.two' : 'rkSplit.one'); bump('rkSplit.main.' + E[m].name); if (two) bump('rkSplit.alt.' + E[alt].name);
   }
@@ -2902,8 +3089,9 @@ class TeamBrain {
       this.roles.set(q.id, role);
     });
     if (BOT_TUNING.rushPlays) {
-      // Open Long on the first buy round of a half, then after two openings without a Long group.
-      const longDue = !sim.pistolRound() && (!this.lastLongOpening || sim.roundNum - this.lastLongOpening >= 3);
+      // Mix in a Long opening on full buys. Leave budget rounds to their own playbook.
+      const longDue = this.roundKind() === 'full' && !antiT &&
+        (!this.lastLongOpening || sim.roundNum - this.lastLongOpening >= 3) && Math.random() < 0.35;
       const longPlay = TACTICS.rush.T.find(play => play.name === 'Long rush');
       if (bots.length >= 2 && this.tac() >= 1 && longDue && longPlay) {
         const kind = this.roundKind();
@@ -2915,8 +3103,21 @@ class TeamBrain {
     const P0 = this.plan;
     if (antiT && !P0.rush) { for (const q of bots) { const rl = this.roles.get(q.id); rl.eco = true; rl.grp = 0; rl.route = main.via.slice(); rl.lurk = null; } bump('econ.antiEcoT'); }   // (run 4: play together, regroup at every via-point; fix 4: one route for all, nAlt ignored, no RNG change)
     else if (BOT_TUNING.tBait && this.tac() >= 1) this.planBait(bots, style);
-    const longEntry = TACTICS.routes.A.find(route => route.name === 'long').via[0];
-    if (bots.filter(q => this.roles.get(q.id).route[0] === longEntry).length >= 2 || P0.rush === 'Long rush') this.lastLongOpening = sim.roundNum;
+    const longGroup = bots.filter(q => {
+      const r = this.roles.get(q.id);
+      return isLongEntry(r.route[0]) && !r.bait && !r.lurk;
+    });
+    if (longGroup.length >= 2 || P0.rush === 'Long rush') this.lastLongOpening = sim.roundNum;
+    if (this.tac() >= 1 && P0.cur === 'A' && !P0.bait && P0.switchAt === Infinity && longGroup.length >= 2) {
+      const ready = longGroup.filter(q => !sniperOf(q));
+      const thrower = ready.find(q => q.nades.flashbang > 0 && ready.some(o => o !== q && !o.c4));
+      const entry = ready.filter(q => !q.c4 && q !== thrower).sort((a, b) => b.pos.x - a.pos.x)[0];
+      if (thrower && entry) {
+        const trade = ready.find(q => q !== entry && q !== thrower && !q.c4) || thrower;
+        P0.longExec = { ids: new Set(longGroup.map(q => q.id)), thrower: thrower.id, entry: entry.id,
+          trade: trade.id, until: t + 17, popAt: 0, nextTry: t, tries: 0 };
+      }
+    }
   }
   evaluateT() {
     const P = this.plan, sim = this.sim, t = sim.time;
@@ -2932,15 +3133,30 @@ class TeamBrain {
       const via = (TACTICS.routes[P.cur][0] || {}).via;
       if (via) { for (const q of this.members()) { const r = this.roles.get(q.id); if (r) { r.route = via.slice(); r.lurk = null; } } P.grouped = true; BOT_STATS.tGroup = (BOT_STATS.tGroup || 0) + 1; }
     }
-    // the take is stalling: two of us died near the site in the last 15 s while the CTs stack it
-    // (several seen there) and there is still time for the other site -> rotate once
-    if (sim.bomb || P.rotated || P.switchAt !== Infinity || sim.phaseEnd - t < 45) return;
+    // Consider one site switch when recent evidence points to a stack and the
+    // carrier still has time to reach the other plant.
+    if (sim.bomb || P.rotated || P.switchAt !== Infinity || (P.bait && !P.bait.decided) || sim.phaseEnd - t < 35) return;
     const S = SITES[P.cur], [cx, cz] = center(S);
     const stallR = BOT_TUNING.stallNear && this.tac() >= 1 ? 20 : 30;   // (round2_fix, stallNear: deaths on Long / in the tunnel (25 m out) are no "stall at the site")
     const lost = this.deaths.filter(d => t - d.t < 15 && dist2(d.x, d.z, cx, cz) < stallR).length;
     const alive = this.members(false).length;
-    if (lost < 2 || alive < 2) return;
+    if (alive < 2) return;
     const here = this.pressure(P.cur, 12), other = P.cur === 'A' ? 'B' : 'A', there = this.pressure(other, 12);
+    if (this.tac() >= 1) {
+      const seen = [...this.recentEnemies(7)].filter(c => (c.kind === 'see' || c.kind === 'hit') && (c.zone?.w[P.cur] || 0) >= 0.7);
+      const pinned = seen.length >= 3 || (seen.length >= 2 && lost >= 1);
+      if ((!pinned && !(lost >= 2 && here.n >= 2)) || here.n <= there.n) return;
+      const origin = this.members(false).find(q => q.c4);
+      const target = center(SITES[other]);
+      if (origin && (origin.planting || pathLenVia([origin.pos.x, origin.pos.z], [], target) / 4.5 + sim.cfg.plantTime + 8 >= sim.phaseEnd - t)) return;
+      P.cur = other; P.rotated = true;
+      for (const r of this.roles.values()) {
+        r.route = []; r.lurk = null; r.bait = null; r.bw = null; r.noise = null; r.awpT = null;
+      }
+      BOT_STATS.tRotates = (BOT_STATS.tRotates || 0) + 1;
+      return;
+    }
+    if (lost < 2 || sim.phaseEnd - t < 45) return;
     if (here.n >= 2 && here.n > there.n && Math.random() < 0.7) {
       P.cur = other; P.rotated = true;
       for (const r of this.roles.values()) { r.route = []; r.lurk = null; }
@@ -3144,7 +3360,7 @@ const RETAKE_ENTRIES = {
 function pathLenVia(a, via, b) {   // the nav path length a -> via... -> b (Infinity when a leg has no path)
   let s = 0, p = a;
   for (const q of via.concat([b])) {
-    const P = findPath(p[0], p[1], q[0], q[1], heightAt(p[0], p[1]));
+    const P = findPath(p[0], p[1], q[0], q[1], p[2] ?? heightAt(p[0], p[1]), q[2]);
     if (!P) return Infinity;
     let px = p[0], pz = p[1];
     for (const w of P) { s += Math.hypot(w[0] - px, w[1] - pz); px = w[0]; pz = w[1]; }
@@ -3713,6 +3929,18 @@ export class Bot {
 
   // -------------------------------------------------------------- main
   think(dt) {
+    const wish = this.thinkFrame(dt), p = this.p, sim = this.sim;
+    // Brake before the door even when combat movement, a flash peek, or
+    // momentum would carry the bot past a blocked navigation waypoint.
+    if (p.team === 'CT' && this.sk.tac >= 1 && sim.phase === 'live' && !sim.bomb && !this.saving &&
+        p.pos.x >= 45 && p.pos.x <= 48.5 && p.pos.z >= 37.7 && p.pos.z < 39.2 &&
+        (wish.z > 0.1 || p.vel.z > 0.3) && !this.midReason()) {
+      return { x: 0, z: -1, speed: 2.6, jump: false };
+    }
+    return wish;
+  }
+
+  thinkFrame(dt) {
     const p = this.p, sim = this.sim, t = sim.time, c = p.ctl;
     c.fire = false; c.alt = false; c.use = false;
     if (this.throwing && this.throwing.crouch !== undefined) p.crouch = this.throwing.crouch;   // (a throw keeps the stance it was planned in)
@@ -3842,17 +4070,43 @@ export class Bot {
   }
 
   // ---- batch B: Bot-side helpers ----
-  // midPushReason: why a CT may push into forward Mid right now (null = no reason: hold the angle). numbers = more CTs than Ts (3+ alive); mate = a CT trade partner within 10 m (3+ alive);
-  // util = a CT grenade landed in Mid in the last 8 s; info = a Mid step / shot / report in the last 10 s that nobody has seen (a peek to learn what it is)
+  // Forward Mid is a paired move after the opening hold.
   midReason() {
     const p = this.p, sim = this.sim, t = sim.time, team = this.team;
-    const alive = team.members(false).length, en = team.aliveEnemies();
-    if (alive >= 3 && alive > en) return 'numbers';
-    if (alive >= 3 && team.members().some(q => { if (q === p || dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) >= 10 || (q.brain.enemy && q.brain.visible)) return false; const r2 = team.roles.get(q.id); return !!r2 && !r2.rotated && (r2.area === 'mid' || r2.home === 'mid'); })) return 'mate';
-    if (team.ownNades.some(n => t - n.t < 8 && inMidRect(n.x, n.z))) return 'util';
-    let info = false;
-    for (const c of team.contacts) { if (t - c.t >= 10 || !c.zone || (c.zone.w.mid || 0) < 0.6) continue; if (c.kind === 'see' || c.kind === 'hit') return null; if (c.id && (c.kind === 'step' || c.kind === 'shot')) info = true; }
-    return info ? 'info' : null;
+    if (t - sim.liveStart < MID_HOLD_TIME || team.midSmokes().length) return null;
+    const role = team.roles.get(p.id);
+    const mate = team.members().some(q => {
+      if (q === p || q.reloadEnd || q.brain.blind() || !(q.inv[q.slot]?.mag > 0) ||
+          Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y, q.pos.z - p.pos.z) > 8) return false;
+      const r = team.roles.get(q.id);
+      if (!r || r.rotated || r.fall || r.support || r.flank || (r.area !== 'mid' &&
+          !(role?.roam && r.roam?.g === role.roam.g) && !(role?.rush?.area === 'mid' && r.rush?.area === 'mid'))) return false;
+      return sim.los([q.pos.x, q.pos.y + eyeHeight(q.crouch), q.pos.z], [p.pos.x, p.pos.y + 1.25, p.pos.z]);
+    });
+    if (!mate) return null;
+    const reports = [...team.recentEnemies(5)].filter(c => (c.zone?.w.mid || 0) >= 0.6);
+    if (reports.length >= 2) return null;
+    if (team.members(false).length > team.aliveEnemies()) return 'numbers';
+    if (team.ownNades.some(n => t - n.t < 5 && inMidRect(n.x, n.z))) return 'util';
+    return reports.length ? 'info' : null;
+  }
+
+  midDoorHold() {
+    const door = TACTICS.pistolMid.CT;
+    const role = this.team.roles.get(this.p.id);
+    const secondary = role?.area === 'mid' && !role.anchor && this.team.members().some(q => {
+      const r = this.team.roles.get(q.id);
+      return q !== this.p && r?.area === 'mid' && r.anchor;
+    });
+    return secondary
+      ? { goal: door.hold[0], mode: 'hold', watch: door.watch, tol: 0.45 }
+      : { goal: door.hold[1], mode: 'hold', watch: [TACTICS.ctPlan.midForward[0].watch[0], door.watch[1]], tol: 0.35 };
+  }
+
+  guardMidGoal(o) {
+    if (!o || this.p.team !== 'CT' || this.sk.tac < 1 || this.sim.bomb || this.saving) return o;
+    if (fwdMid(...o.goal) && !this.midReason()) return this.midDoorHold();
+    return o;
   }
   // smokeMidHold: Mid is smoked (ours or the Ts'): a CT that wants to stand in forward Mid (goal there) or whose path is about to run into it holds beside the Mid Doors gap, out of the lane
   // (TACTICS.ctPlan.midCross wait spots), watching the gap, until the smoke is nearly gone. No peeking over it, no running through it into Mid. Not with a planted bomb, not in the pistol-round Mid plan.
@@ -4128,7 +4382,7 @@ export class Bot {
     const p = this.p, sim = this.sim, b = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     if (p.planting || p.defusing) return true;
     if (b) {
-      if (p.team !== 'CT') return !!b.defuser;
+      if (p.team !== 'CT') return this.knowsDefuse(b);
       let lim = p.defuser ? 12 : 17;
       // (round3_fix, defuseMargin: a far CT needs the walk too - defuse time + the path (about 1.3x the straight line at 5.5 m/s) + 3 s)
       if (BOT_TUNING.defuseMargin && this.sk.tac >= 1) lim = Math.max(lim, (p.defuser ? sim.cfg.defuseKitTime : sim.cfg.defuseTime) + dist2(p.pos.x, p.pos.z, b.x, b.z) * 1.3 / 5.5 + 3);
@@ -4475,7 +4729,7 @@ export class Bot {
       const dx = tg[0] - eye[0], dy = tg[1] - eye[1], dz = tg[2] - eye[2], L = Math.hypot(dx, dy, dz);
       const pen = penetrateTrace(eye[0], eye[1], eye[2], dx / L, dy / L, dz / L, W, L - 0.05);   // (up to the guess, not into the wall it may stand against)
       // worthwhile: ~10 damage a bullet before armour (a rifle through one crate cell; doors and corner clips do more)
-      if (pen && pen.through > 0 && W.damage * Math.pow(W.rangeMod || 1, L / 12.7) * pen.mul >= 10) kind = 'wall';
+      if (pen && pen.through > 0 && W.damage * Math.pow(W.rangeMod || 1, L / 12.7) * pen.mul * BOT_WALLBANG_DAMAGE >= 10) kind = 'wall';
     }
     // (a clear line with nobody in sight means the guess is wrong: nothing to shoot at)
     const sweep = kind === 'smoke' ? Math.max(0.6, s.r * 0.6) : Math.min(0.5, s.r * 0.4);
@@ -4606,24 +4860,98 @@ export class Bot {
 
   // -------------------------------------------------------------- grenades
   has(id) { return this.p.nades[id] > 0; }
+
+  isLiveContact(contact) {
+    const q = this.sim.players.get(contact.id);
+    return !!q?.alive && q.team !== this.p.team && q.spawnSeq === contact.spawnSeq;
+  }
+
+  longOpening() {
+    const p = this.p, team = this.team, sim = this.sim, plan = team.plan, play = plan?.longExec;
+    const role = team.roles.get(p.id);
+    if (!play?.ids.has(p.id) || plan.cur !== 'A' || !role?.route.length || role.longDone) return null;
+    if (play.popAt) return sim.time < play.popAt + 5 ? play : null;
+    if (sim.time >= play.until || play.tries >= 2 || !sim.players.get(play.entry)?.alive) return null;
+    const thrower = sim.players.get(play.thrower);
+    return thrower?.alive && thrower.nades.flashbang > 0 ? play : null;
+  }
+
+  longFlash(play) {
+    const p = this.p, sim = this.sim, t = sim.time, D = TACTICS.longOpening;
+    if (play.thrower !== p.id || play.popAt || t < play.nextTry ||
+        dist2(p.pos.x, p.pos.z, ...D.flashFrom) > 0.32 || Math.hypot(p.vel.x, p.vel.z) > 0.25) return;
+    const entry = sim.players.get(play.entry), trade = sim.players.get(play.trade);
+    if (dist2(entry.pos.x, entry.pos.z, ...D.entry) > 1.1 ||
+        (trade?.alive && trade !== p && dist2(trade.pos.x, trade.pos.z, ...D.trade) > 2)) return;
+    // Let the flash pop as the incendiary clears the exit, while the entry is still in cover.
+    const fire = sim.fires.find(f => sim.players.get(f.owner)?.team === 'CT' && dist2(f.x, f.z, ...D.exit) < NADE.fireRadius + 1);
+    if (fire && fire.until > t + WEAPONS.flashbang.fuse + 0.6) {
+      play.until = Math.max(play.until, Math.min(sim.liveStart + 23, fire.until + 1));
+      return;
+    }
+    const [x, z] = D.flashTarget;
+    play.nextTry = t + 0.8;
+    if (this.startThrow('flashbang', { x, y: heightAt(x, z) + 2.2, z }, 'T Long opening flash')) this.throwing.longExec = play;
+    else play.tries++;
+  }
+
+  longFollowUp(role) {
+    const p = this.p, sim = this.sim, team = this.team, burn = team.longBurn;
+    if (this.sk.tac < 1 || role.area !== 'A' || !burn || burn.used || !this.has('hegrenade') ||
+        sim.time - burn.at > 1.6 || !this.isLiveContact(burn.contact)) return false;
+    if (sim.players.get(burn.thrower)?.brain?.throwing?.longBurn === burn) return false;
+    const target = burn.contact, d = dist2(p.pos.x, p.pos.z, target.x, target.z);
+    if (d < 8 || d > 28 || team.members(false).some(q => dist2(q.pos.x, q.pos.z, target.x, target.z) < 6)) return false;
+    if (!this.startThrow('hegrenade', target, 'CT Long follow-up HE')) return false;
+    this.throwing.contact = target;
+    this.throwing.longBurn = burn;
+    burn.thrower = p.id;
+    return true;
+  }
+
+  reserveLongHE(role) {
+    if (this.sk.tac < 1 || !role?.block?.long || role.block.done) return false;
+    const t = this.sim.time;
+    return !!role.eu?.some(u => u.kind === 'fire' &&
+      (!u.done || (u.doneAt > 0 && t - u.doneAt < WEAPONS.incgrenade.fuse + NADE.fireTime)));
+  }
+
+  defendBTunnel(role) {
+    const p = this.p, sim = this.sim, team = this.team, e = B_TUNNEL;
+    if (this.sk.tac < 1 || this.utilGoal || (role.area !== 'B' && coverSiteAt(p.pos.x, p.pos.z) !== 'B') ||
+        dist2(p.pos.x, p.pos.z, ...e.pt) > 24 || !team.bTunnelContact() ||
+        team.entranceHasFriendlyFire(e.name)) return false;
+    if (this.has('incgrenade') && !team.usedUtil(e.name + ':fire', 5)) {
+      if (this.useEntryUtil('incgrenade', e, e.fire, 6, 'CT B Tunnel fire')) return true;
+    }
+    if (!this.has('smokegrenade') || team.usedUtil(e.name + ':smoke', 12) || team.usedUtil(e.name + ':fire', 2.5)) return false;
+    const fireSupport = team.members().some(q => q !== p && q.nades.incgrenade > 0 &&
+      team.roles.get(q.id)?.area === 'B' && dist2(q.pos.x, q.pos.z, ...e.pt) < 22 &&
+      !q.brain.visible && !q.brain.blind() && q.brain.nadeCd < sim.time + 0.5);
+    return !fireSupport && this.useEntryUtil('smokegrenade', e, e.smoke, 6, 'CT B Tunnel smoke');
+  }
+
   considerNade() {
     const p = this.p, sim = this.sim, t = sim.time;
     if (t < this.nadeCd || !Object.keys(p.nades).length || t - sim.liveStart < 2) return;
-    const has = (id) => p.nades[id] > 0;
+    const holdHE = p.team === 'CT' && this.reserveLongHE(this.team.roles.get(p.id));
+    const has = (id) => p.nades[id] > 0 && !(holdHE && id === 'hegrenade');
     const bomb = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     { const BS = this.blastState(); if (BS && (BS.retreat || (BS.dB < BS.rs && BS.slack < 3))) return; }   // (no time for a throw near the blast)
     if (p.team === 'CT' && t >= this.nextUtil && this.tacRoll) {
       this.nextUtil = t + 0.2;
       if (this.ctUtility(bomb)) return;
     }
-    if (p.team === 'T' && bomb && bomb.defuser && !this.defuseNade) {
+    const long = !bomb && p.team === 'T' && this.longOpening();
+    if (long && !long.popAt) { this.longFlash(long); return; }
+    if (p.team === 'T' && bomb && this.knowsDefuse(bomb) && !this.defuseNade) {
       // the defuse can be heard: burn / frag the bomb
       const d = dist2(p.pos.x, p.pos.z, bomb.x, bomb.z);
       const id = has('molotov') ? 'molotov' : has('hegrenade') ? 'hegrenade' : null;
-      if (id && d > 4 && d < 30) { this.defuseNade = true; if (this.startThrow(id, { x: bomb.x, y: bomb.y, z: bomb.z }, 'T defuse ' + id)) return; }
+      if (id && d > 4 && d < 30 && this.startThrow(id, { x: bomb.x, y: bomb.y, z: bomb.z }, 'T defuse ' + id)) { this.defuseNade = true; return; }
     }
     // (batch D, tPlantSpread) the Ts are ahead and a CT is seen / heard coming in to the C4 (not yet on the kit): one molotov / HE onto the C4 from where this T stands, once per T, only with no mate within 4 m of it
-    if (p.team === 'T' && bomb && !bomb.defuser && BOT_TUNING.tPlantSpread && this.sk.tac >= 1 && !this.tpuDone && this.ppStn === 'spread' && t >= this.tpuAt && bomb.explodeAt - t > 10) {
+    if (p.team === 'T' && bomb && !this.knowsDefuse(bomb) && BOT_TUNING.tPlantSpread && this.sk.tac >= 1 && !this.tpuDone && this.ppStn === 'spread' && t >= this.tpuAt && bomb.explodeAt - t > 10) {
       this.tpuAt = t + 0.5;
       const team = this.team, c = team.recent(2.5).find(c => c.id && c.kind !== 'c4' && dist2(c.x, c.z, bomb.x, bomb.z) < 15 && dist2(c.x, c.z, bomb.x, bomb.z) > 3.5 && dist2(c.x, c.z, p.pos.x, p.pos.z) > 7);
       if (c && team.members(false).length >= 2 && !team.members(false).some(q => q !== p && dist2(q.pos.x, q.pos.z, bomb.x, bomb.z) < 4)) {
@@ -4642,17 +4970,21 @@ export class Bot {
       }
     }
     // lost sight of an enemy recently: HE / molotov / flash where they were
-    if (this.lastSeenPos && t - this.lastSeen > 0.7 && t - this.lastSeen < 4) {
-      const d = Math.hypot(this.lastSeenPos.x - p.pos.x, this.lastSeenPos.z - p.pos.z);
+    const seen = this.lastSeenPos;
+    if (seen && t - this.lastSeen > 0.7 && t - this.lastSeen < 4 && this.isLiveContact(seen)) {
+      const d = Math.hypot(seen.x - p.pos.x, seen.z - p.pos.z);
       if (d > 6 && d < 32) {
         const fireId = FIRE_NADE[p.team];
         const fv = BOT_TUNING.flashValue && this.sk.tac >= 1 && t - this.lastSeen >= 2.2;   // (flashValue: after 2.2 s the enemy is gone from that spot: the flash would pop on nothing)
         if (fv && !has('hegrenade') && !(has(fireId) && p.team === 'T') && has('flashbang') && d < 20) bump('flash.valueSkip');
         const id = has('hegrenade') ? 'hegrenade' : has(fireId) && p.team === 'T' ? fireId : has('flashbang') && d < 20 && !fv ? 'flashbang' : null;
         if (id && Math.random() < 0.6) {
-          const tgt = { x: this.lastSeenPos.x, y: this.lastSeenPos.y - 1.4, z: this.lastSeenPos.z };
+          const tgt = { x: seen.x, y: seen.y - 1.4, z: seen.z };
           if (id === 'flashbang') { tgt.y += 1.8; }
-          if (this.startThrow(id, tgt, p.team + ' lost ' + id)) return;
+          if (this.startThrow(id, tgt, p.team + ' lost ' + id)) {
+            this.throwing.contact = seen;
+            return;
+          }
         }
         this.nadeCd = t + 2;
       }
@@ -4767,6 +5099,8 @@ export class Bot {
       return false;
     }
     if (BOT_TUNING.ctStopPlant && this.sk.tac >= 1) { const ph = team.plantHeardNow(); if (ph && this.stopPlantUtil(ph)) return true; }   // (batch D: a plant is heard: fire / HE / flash onto the plant spot)
+    if (this.longFollowUp(role)) return true;
+    if (this.defendBTunnel(role)) return true;
     const fresh = team.recent(5);
     if (role.eu && this.earlyUtil(role, fresh)) return true;
     // long blocker: burn (or smoke) Long Doors from the corner first, then fall back to the site
@@ -4779,7 +5113,7 @@ export class Bot {
       else if (blk.tries > 3) blk.thrown = true;
     }
     // HE into a group of Ts
-    if (this.has('hegrenade')) {
+    if (this.has('hegrenade') && !this.reserveLongHE(role)) {
       const cs = fresh.filter(c => c.id && t - c.t < 1.5);
       for (const a of cs) {
         const grp = new Set(cs.filter(b => dist2(a.x, a.z, b.x, b.z) < 5).map(b => b.id));
@@ -4970,6 +5304,11 @@ export class Bot {
     const fire = W.nade === 'fire', dd = BOT_TUNING.fireDedupe && (fire || W.nade === 'smoke');
     if (this.p.team !== 'CT' || !((BOT_TUNING.noPitFire && fire) || dd)) return false;
     const p = this.p, end = simulateThrow(p.pos.x, ey, p.pos.z, sol.yaw, sol.pitch, fire ? W.fuse : 5, fire, sol.str);
+    if (!this.sim.bomb && this.sk.tac >= 1) {
+      const lane = this.team.fireLane(end.x, end.z);
+      if ((lane === B_TUNNEL.name || (W.nade === 'smoke' && lane === 'Long Doors')) &&
+          this.team.entranceHasFriendlyFire(lane)) return true;
+    }
     let cells = null;
     if (fire) {
       if (!(end.burst || end.rest)) return false;   // (still in the air at the fuse: it fizzles)
@@ -5022,6 +5361,8 @@ export class Bot {
 
   updateThrow(dt) {
     const T = this.throwing, p = this.p, c = p.ctl, sim = this.sim, t = sim.time;
+    if (!T.primed && T.contact && !this.isLiveContact(T.contact)) { this.throwing = null; return; }
+    if (!T.primed && T.longExec && !sim.players.get(T.longExec.entry)?.alive) { this.throwing = null; return; }
     c.slot = 4; c.nt = T.id; c.scoped = false;
     if (!(p.nades[T.id] > 0) && !T.primed) { this.throwing = null; return; }
     const yaw = T.yaw, pitch = T.pitch;
@@ -5054,7 +5395,14 @@ export class Bot {
     this.throwing = null;
     this.nadeCd = t + rnd(3, 6);
     if (T.id === 'flashbang') this.flashAwayStart(T);
-    if (T.id === 'flashbang' && BOT_TUNING.flashPlay) this.flashPeek(T);
+    if (T.longExec) {
+      T.longExec.popAt = t + WEAPONS.flashbang.fuse;
+      bump('longOpening.flash');
+    } else if (T.id === 'flashbang' && BOT_TUNING.flashPlay) this.flashPeek(T);
+    if (T.longBurn) {
+      T.longBurn.used = true;
+      this.team.markUtil('longHE:' + T.longBurn.fireId);
+    }
     this.team.ownNades.push({ x: T.target.x, z: T.target.z, t });
     if (T.id === 'smokegrenade' && p.team === 'CT' && this.team.midPlay() && dist2(T.target.x, T.target.z, 44, 30) < 6) bump(T.why === 'CT entry smoke' ? 'midNoSmoke.reactive' : 'midNoSmoke.leak');   // (a Mid Doors smoke with a Mid player forward: 'leak' must stay 0)
     if (T.eu) {   // an early "take space" throw left the hand: the next step of that plan (1.5-3 s) is not held back by the usual 3-6 s pause
@@ -5085,6 +5433,7 @@ export class Bot {
     bump('flash.checked');
     if (!veto) { T.warn = warn; return false; }
     bump('flash.mateVeto'); bump('flash.mateVeto.' + String(T.why || '?').replace(/^(T|CT) /, ''));
+    if (T.longExec) T.longExec.tries++;
     this.throwing = null; this.nadeCd = t + (++this.fvN >= 3 ? 8 : 1.6);
     return true;
   }
@@ -5337,7 +5686,11 @@ export class Bot {
     if (!BOT_TUNING.fireDedupe || p.team !== 'CT' || (W.nade !== 'fire' && W.nade !== 'smoke')) return false;
     const fire = W.nade === 'fire', end = simulateThrow(p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z, T.yaw, T.pitch, fire ? W.fuse : 5, fire, T.str);
     if (fire && !(end.burst || end.rest)) return false;
-    const d = this.team.dupVeto(W.nade, end.x, end.z, fire ? this.sim.fireCells(end.x, standHeight(end.x, end.z, end.y - NADE.radius), end.z) : null, p.id);
+    const lane = this.team.fireLane(end.x, end.z);
+    const covered = !this.sim.bomb && this.sk.tac >= 1 &&
+      (lane === B_TUNNEL.name || (!fire && lane === 'Long Doors')) && this.team.entranceHasFriendlyFire(lane);
+    const d = (covered && { why: 'lane', by: 'team' }) ||
+      this.team.dupVeto(W.nade, end.x, end.z, fire ? this.sim.fireCells(end.x, standHeight(end.x, end.z, end.y - NADE.radius), end.z) : null, p.id);
     if (!d) return false;
     this.dupBump(d, W.nade, 'late');
     this.throwing = null; this.nadeCd = this.sim.time + 3;
@@ -5565,6 +5918,10 @@ export class Bot {
     const helmetCost = ctHardBuy && p.armor >= 100 ? HELMET_UPGRADE_COST : EQUIPMENT.helmet.price;
     if (p.money >= helmetCost && (p.armor < 100 || !p.helmet) && armed) get('helmet');
     else if (p.money >= 650 && p.armor < 100) get('kevlar');
+    if (blk && mode === 'full' && this.sk.tac >= 1 && armed) {
+      if (!this.has('incgrenade')) get('incgrenade');
+      if (this.has('incgrenade') && !this.has('hegrenade')) get('hegrenade');
+    }
     if (!T && p.money >= 400 && (armed || Math.random() < 0.3)) get('defuser');
     const ot = otOn(sim);   // overtime: a bot that could not afford a primary still spends what it has (best pistol, then utility), nothing is kept back
     if (!armed && p.money >= (ot ? 300 : 900) && basicPistol() && (ot || (mode === 'force' ? Math.random() < 0.6 : plan.deagleBy === p.id))) { const got = first(['deagle', T ? 'tec9' : 'fiveseven', 'p250']); if (got === 'deagle') bump('deagle.bought.' + (ot ? 'ot' : mode)); if (got && ot) bump('ot.poorPistol'); }
@@ -5693,7 +6050,7 @@ export class Bot {
         this.strafes = Math.random() < this.sk.strafe * (this.holding ? (this.ppSpot && sim.bomb ? 0 : 0.35) : 1);
       }
       this.visible = true; this.lastSeen = t;
-      this.lastSeenPos = { x: best.pos.x, y: best.pos.y + 1.4, z: best.pos.z };
+      this.lastSeenPos = { x: best.pos.x, y: best.pos.y + 1.4, z: best.pos.z, id: best.id, spawnSeq: best.spawnSeq };
     } else this.visible = false;
   }
 
@@ -5880,9 +6237,10 @@ export class Bot {
     this.planting = false; this.ppSpray = null;
     if (t - sim.liveStart < this.startDelay * (p.team === 'CT' ? pace(this.sk).goCT : 1)) return;
     const soloSupport = p.team !== 'CT' || !this.team.roles.get(p.id)?.roam;
-    const o = this.saveGoal() || (soloSupport && (this.tradeGoal() || this.allyGoal())) ||
+    const postRetake = p.team === 'CT' && this.sk.tac >= 1 && sim.bomb && !sim.bomb.done;
+    const o = this.saveGoal() || (postRetake ? this.objectiveCT() : null) || (soloSupport && (this.tradeGoal() || this.allyGoal())) ||
       (p.team === 'T' ? this.swingGoalT() || this.c4PassGoal() || this.pickupGoal() || this.objectiveT() : this.midSmokeGate(this.midCross(this.pickupGoal() || this.objectiveCT())));
-    if (o) this.execute(o, dt);
+    if (o) this.execute(this.guardMidGoal(o), dt);
   }
 
   // Lost cause (CT: no time left to defuse; anyone: the bomb is about to blow; T: the clock ran out
@@ -5898,7 +6256,12 @@ export class Bot {
       // time needed to get out of the blast (the sim does damage by distance only, walls don't help): run before it is too late
       const clear = Math.min(10, Math.max(0, BLAST_SAFE + 4 - dB) / 4.5 * 1.3 + 3);
       if (b.defuser === p.id || defusedInTime) save = false;
-      else if (p.team === 'CT') save = left < (p.defuser ? sim.cfg.defuseKitTime : sim.cfg.defuseTime) + dB * (BOT_TUNING.defuseMargin && this.sk.tac >= 1 ? 1.3 : 1) / 5.5 + 0.3 || (BOT_TUNING.ecoSave && this.hopelessRetake(b, left));
+      else if (p.team === 'CT') {
+        const assigned = sim.players.get(this.team.retake?.defuser);
+        const runner = assigned?.alive ? assigned : p;
+        const travel = dist2(runner.pos.x, runner.pos.z, b.x, b.z) * (BOT_TUNING.defuseMargin && this.sk.tac >= 1 ? 1.3 : 1) / 5.5;
+        save = left < (runner.defuser ? sim.cfg.defuseKitTime : sim.cfg.defuseTime) + travel + 0.3 || (BOT_TUNING.ecoSave && this.hopelessRetake(b, left));
+      }
       else save = left < clear + 1;
       if (save && dB > BLAST_SAFE + 2) return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: null, tol: 50 };
       if (save) {
@@ -6110,15 +6473,15 @@ export class Bot {
     return out;
   }
   // The save flow of a Normal / Hard bot with a gun to keep and nobody to beat (pre-plant saves, a long 1-vs-3 clock save): a hiding place that is quiet and off the lines (nookSpot, picked
-  // once), the walk there quiet when an enemy could hear it (a contact heard / seen within 40 m in the last 8 s: shift-walk, 0.52 x speed = no footsteps for the CTs' scanFootsteps and for the
-  // human's ears), a run when nobody is near; the corner ahead cleared on the way; there: crouched, the crosshair on the corner the enemy has to come round (nookWatch). Heard steps within
+  // once), travel quietly if a recent report puts an enemy within footstep range; clear the corner ahead on the way.
+  // At the nook, crouch and aim at the corner the enemy has to come around (nookWatch). Heard steps within
   // 4 s: stay put, crouched, the crosshair on the corner of the way the sound would take (`save.step`); two or more enemies close: a quiet move to another nook (twice per round);
   // a fight only through hiding() (sure / found). Everything is boxed by the round clock and the 2-reposition cap; nothing here reads an unseen enemy.
   saveSmartGoal(kind) {
     const p = this.p, t = this.sim.time;
     let H = this.sh;
     if (!H) H = this.sh = { st: 'go', repick: false, repos: 0, reposAt: -99, stepAt: -99, hearAt: -99, fighting: false, fought: -99, arrived: false, ap: null, apFor: null, hold: null, counted: false };
-    const h = this.heardNear(8, 42), danger = !!h && h.d < 40;
+    const h = this.heardNear(8, 42);
     if (!this.saveSpot || H.repick) {
       const old = this.saveSpot;
       this.saveSpot = this.hideSpot(null, BLAST_SAFE, H.repick && h ? { x: h.x, z: h.z, not: old } : null) || old;
@@ -6147,7 +6510,7 @@ export class Bot {
       if (h.n >= 2 && h.d < 26 && t - H.reposAt > 6 && H.repos < 2) { H.repick = true; H.repos++; H.reposAt = t; bump('save.repos'); }
     }
     this.sh.st = st;
-    const quiet = danger && !H.arrived;
+    const quiet = !H.arrived && this.team.enemyInFootstepRange(p.pos);
     const dtS = Math.min(0.2, t - (H.lt === undefined ? t : H.lt)); H.lt = t;
     if (!H.arrived) bump(quiet ? 'save.quiet.s' : 'save.run.s', dtS);   // (seconds of walking to the nook: shift-walk when an enemy could hear it, a run when nobody is near)
     return { goal: spot, mode: 'hold', watch, tol: 1.5, walk: quiet, crouch: H.arrived, look: H.arrived ? undefined : (this.clearLook(kind) || undefined) };
@@ -6221,7 +6584,10 @@ export class Bot {
     let need = 0;
     if (dB < rs) { const W = WEAPONS[sim.curWeaponId(p)]; need = this.escLen(b, rs, dB) / (Math.min(6.1, (W && W.speed) || 5) * 0.85) + 0.4; }
     const slack = left - need - this.sk.rmargin;
-    const defIn = !!b.defuser && b.defuseEnd < b.explodeAt, dk = defIn ? b.defuser + ':' + b.defuseStart : null;
+    const heard = this.team.defuseHeard;
+    const start = this.sk.tac < 1 ? b.defuseStart : heard?.bomb === b ? heard.at : t;
+    const defIn = this.knowsDefuse(b) && start + (this.sk.tac < 1 ? b.defuseEnd - start : sim.cfg.defuseKitTime) < b.explodeAt;
+    const dk = defIn ? start : null;
     // (once given up for this defuse - or once running for good - it stays given up: no back and forth)
     if (!defIn || this.blastRun === b || this.defOff === dk) this.defCont = false;
     else { const c = slack > (this.defCont ? 0.5 : 1.5); if (this.defCont && !c) this.defOff = dk; this.defCont = c; }
@@ -6376,7 +6742,7 @@ export class Bot {
       // post-plant: the time is ours, keep the crossfire; with a player up and time left a teammate further out is traded
       // too (a pick), as long as someone else stays near the bomb
       const b = sim.bomb, n = this.team.members(false), guard = this.bombGuard(b);
-      const adv = BOT_TUNING.ppPicks && this.tacRoll && n.length >= this.team.aliveEnemies() + 1 && b.explodeAt - t > RETREAT_T + 8 && !b.defuser && guard;
+      const adv = BOT_TUNING.ppPicks && this.tacRoll && n.length >= this.team.aliveEnemies() + 1 && b.explodeAt - t > RETREAT_T + 8 && !this.knowsDefuse(b) && guard;
       const d = dist2(p.pos.x, p.pos.z, T.at[0], T.at[1]);
       if (T.pk && !guard) { this.trade = null; return null; }   // (a long trade keeps needing a teammate on the bomb)
       if (d > (adv ? 18 : 8)) return null;
@@ -6483,8 +6849,10 @@ export class Bot {
         const a = Math.random() * Math.PI * 2, r = rnd(2, 4), x = p.pos.x + Math.cos(a) * r, z = p.pos.z + Math.sin(a) * r;
         if (walkable(x, z) && lineWalkable(p.pos.x, p.pos.z, x, z) && this.fireFree(x, z, p.pos.y)) this.unstick = { pt: [Math.floor(x) + 0.5, Math.floor(z) + 0.5], until: t + 1 };
       }
-      // hurt with enemies around: walk (silent) instead of running into them
-      if (!o.run && (o.walk || (this.cl && this.cl.walk) || (p.hp <= 35 && t - this.lastSeen < 10 && !this.urgent()))) this.wish.speed *= 0.52;   // (run: out of the C4 blast; clutch: Ts heard / seen within 30 m, walk silently)
+      const wantsQuiet = o.walk || this.cl?.walk || (p.hp <= 35 && t - this.lastSeen < 10 && !this.urgent());
+      if (!o.run && wantsQuiet && this.team.enemyInFootstepRange(p.pos)) {
+        this.wish.speed = Math.min(this.wish.speed, moveSpeed(W, false) * PHYS.walkMul);
+      }
       else if (o.spd && !o.run && !this.urgent()) this.wish.speed *= o.spd;   // (batch D, rkSpeed: the retake legs at the pace that makes the groups arrive together)
       this.movedAt = t;
       const alertOn = this.alert && t < this.alertUntil;
@@ -6837,6 +7205,20 @@ export class Bot {
     }
     return { goal: R.pos, mode: 'hold', watch: R.watch, tol: 1.2 };
   }
+  knowsDefuse(bomb) {
+    if (this.sk.tac < 1) return !!bomb.defuser;
+    const t = this.sim.time;
+    if (bomb.defuser && this.visible && this.enemy?.id === bomb.defuser) return true;
+    const heard = this.team.defuseHeard;
+    if (!heard || heard.bomb !== bomb || t - heard.at > this.sim.cfg.defuseTime) return false;
+    const p = this.p, eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    if (!bomb.defuser && t - heard.at > 0.6 && this.sim.los(eye, [bomb.x, bomb.y + 0.6, bomb.z])) {
+      const [yaw] = anglesFromDir(bomb.x - eye[0], bomb.y + 0.6 - eye[1], bomb.z - eye[2]);
+      if (Math.abs(wrapAngle(yaw - p.yaw)) < this.sk.fov) return false;
+    }
+    return true;
+  }
+
   // Post-plant (T): hold a spot from TACTICS.postPlantT that hides the body from most retake lanes, spread over
   // different angles for a crossfire (teammates claim spots, never two within 2.5 m), pre-aimed at head height on the
   // watched entries (or on the bomb from a fully hidden spot). Moves after a kill, when its lanes are smoked or after
@@ -6844,17 +7226,18 @@ export class Bot {
   postPlant(bomb) {
     const p = this.p, sim = this.sim, t = sim.time, site = bomb.site;
     if (!this.ppList(site).length || !LANES[site]) return null;
-    if (bomb.defuser && t - this.lastSeen > 0.5) {
-      const dq = sim.players.get(bomb.defuser), eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z], dB = dist2(p.pos.x, p.pos.z, bomb.x, bomb.z);
-      const bp = dq ? [dq.pos.x, dq.pos.y + 0.9, dq.pos.z] : [bomb.x, bomb.y + 0.6, bomb.z];   // (the defuser kneels at the bomb, heard)
+    const contest = this.knowsDefuse(bomb);
+    if (contest && t - this.lastSeen > 0.5) {
+      const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z], dB = dist2(p.pos.x, p.pos.z, bomb.x, bomb.z);
+      const bp = [bomb.x, bomb.y + 0.8, bomb.z];
       const ammo = [1, 2].some(s => p.inv[s] && p.inv[s].mag + p.inv[s].reserve > 0);
       if (ammo && !wallBlocked(eye, bp) && sim.smokeBlocks(eye, bp) && dB < 25) {   // the defuser is in the smoke: spray it
         this.ppSpray = { x: bp[0], y: bp[1], z: bp[2] };
         return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [[bomb.x, bomb.z]], aimH: 0.6, tol: 50 };
       }
-      if (!sim.los(eye, bp)) { this.ppContest = bomb.defuser; return { goal: [bomb.x, bomb.z], mode: 'hold', watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 3.5 }; }
+      if (!sim.los(eye, bp)) { this.ppContest = true; return { goal: [bomb.x, bomb.z], mode: 'hold', watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 3.5 }; }
       // moved up to see the defuse: stay right there (going back to the spot would lose the bomb again)
-      if (this.ppContest === bomb.defuser || (this.saving && this.saveKind === 'post')) return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 50 };   // (or backed out of the blast with the bomb in view)
+      if (this.ppContest || (this.saving && this.saveKind === 'post')) return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 50 };   // (or backed out of the blast with the bomb in view)
     } else this.ppContest = 0;
     let S = this.ppSpot;
     if (S && this.ppFor && this.ppFor !== bomb) {   // (claimed while covering the plant: still good for where the bomb really is?)
@@ -6867,7 +7250,7 @@ export class Bot {
       // a far spot is only held while another T is near the bomb (the defuse must be contestable): else a near spot
       if (S.role === 'far' && !this.nearKeeper(bomb, 16)) { team.ppClaims.delete(S); this.ppSpot = S = null; this.ppRepo = 0; this.ppFarBan = t + 8; stat('pp_farNear'); }   // (and no new far spot for 8 s: no release / re-pick every tick)
       // a 'time' T (a fifth of them) goes to a safe late position 30 s before the blast, while at least two other Ts stay
-      else if (this.ppStyle === 'time' && !this.ppLate && left < 30 && left > RETREAT_T + 6 && !bomb.defuser && S.role !== 'time' && team.members(false).length >= 3 && !this.ctNearBomb(bomb, 16)) {
+      else if (this.ppStyle === 'time' && !this.ppLate && left < 30 && left > RETREAT_T + 6 && !contest && S.role !== 'time' && team.members(false).length >= 3 && !this.ctNearBomb(bomb, 16)) {
         this.ppLate = true;
         const keep = S; team.ppClaims.delete(keep); this.ppPick(bomb, keep, true);
         if (this.ppSpot) bump('ppDiv.time'); else { this.ppSpot = S = keep; team.ppClaims.set(keep, p.id); }
@@ -6883,17 +7266,17 @@ export class Bot {
     }
     if (!S) { if (t < this.ppRepo) return null; this.ppPick(bomb, null); S = this.ppSpot; }
     if (!S) return null;
-    if (div && S.role !== 'peek' && S.role !== 'hide' && this.ppStyle === 'peek' && !bomb.defuser) { const pk = this.ppPeekGoal(S, bomb); if (pk) return pk; }
+    if (div && S.role !== 'peek' && S.role !== 'hide' && this.ppStyle === 'peek' && !contest) { const pk = this.ppPeekGoal(S, bomb); if (pk) return pk; }
     const C = this.ppConceal(S, bomb), pos = C.pos;   // (the exact point that hides the whole body from the lanes it doesn't watch)
     const eye = [pos[0], heightAt(pos[0], pos[1]) + eyeHeight(!!S.crouch), pos[1]];
     let lanes = S.watch.map(w => laneBy(site, w)).filter(L => L && !sim.smokeBlocks(eye, [L.edge[0], heightAt(L.edge[0], L.edge[1]) + 1.6, L.edge[1]])).sort((a, b) => b.ctIn - a.ctIn);
     // (batch C, tPostFocus) the lane nearest to the freshest CT mark (a retaker seen coming in, or the last CT held on the site) is the one watched first
-    if (BOT_TUNING.tPostFocus && this.sk.tac >= 1 && lanes.length > 1 && !bomb.defuser) {
+    if (BOT_TUNING.tPostFocus && this.sk.tac >= 1 && lanes.length > 1 && !contest) {
       let m = null; for (const k of this.team.marks(0.3)) if (!m || k.t > m.t) m = k;
       if (m) { const d = (L) => dist2(L.edge[0], L.edge[1], m.x, m.z); let near = lanes[0]; for (const L of lanes) if (d(L) < d(near)) near = L; if (near !== lanes[0] && d(near) < 20) { lanes = [near].concat(lanes.filter(x => x !== near)); bump('tpf.laneFirst'); } }
     }
     // (batch D, tPlantMemory) the lane the remembered CT's way enters the site by is watched first - added when the spot does not list it but its eye sees it (never a back to the threat)
-    if (BOT_TUNING.tPlantMemory && this.sk.tac >= 1 && !bomb.defuser && S.role !== 'hide') {
+    if (BOT_TUNING.tPlantMemory && this.sk.tac >= 1 && !contest && S.role !== 'hide') {
       const TH = this.team.thrCtx(bomb), EL = TH && TH.R.entry ? laneBy(site, TH.R.entry) : null;
       if (EL) {
         const i = lanes.indexOf(EL);
@@ -6901,7 +7284,7 @@ export class Bot {
         else if (i < 0 && !sim.smokeBlocks(eye, [EL.edge[0], heightAt(EL.edge[0], EL.edge[1]) + 1.6, EL.edge[1]]) && laneSeen(EL, pos[0], pos[1], !!S.crouch)) { lanes.unshift(EL); bump('tpm.laneAdd'); }
       }
     }
-    return { goal: pos, mode: 'hold', lanes: bomb.defuser ? [] : lanes, covered: null, watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 0.6, crouch: S.crouch, hide: C.hide, precise: !!C.hide.length };   // (a defuse on: eyes on the bomb)
+    return { goal: pos, mode: 'hold', lanes: contest ? [] : lanes, covered: null, watch: [[bomb.x, bomb.z]], aimH: 1.1, tol: 0.6, crouch: S.crouch, hide: C.hide, precise: !!C.hide.length };   // (a defuse on: eyes on the bomb)
   }
   // Post-plant pick (T): with the advantage (two players up, or a CT the team knows to be on its own and no fewer Ts than
   // CTs) one T at a time leaves its spot to hunt a CT the team has fresh intel on (seen / heard in the last 3 s: a lone
@@ -6911,18 +7294,19 @@ export class Bot {
   // defuse or a CT near the bomb; then back to the post-plant spot (still claimed).
   ppPickGoal(bomb) {
     const p = this.p, sim = this.sim, t = sim.time, team = this.team, left = bomb.explodeAt - t;
+    const contest = this.knowsDefuse(bomb);
     let K = this.ppk;
     if (K) {
       const q = sim.players.get(K.id), su = team.suspects().find(o => o.id === K.id);
       if (su && su.t > K.ct) { K.goal = [su.x, su.z]; K.ct = su.t; }
       const dG = dist2(p.pos.x, p.pos.z, K.goal[0], K.goal[1]);
       const guard = this.bombGuard(bomb);   // (the teammate keeping the bomb died or left)
-      const why = !q || !q.alive ? 'gone' : bomb.defuser ? 'defuse' : !guard ? 'guard' : t - K.ct > 3.5 && dG > 4 ? 'stale' : left < RETREAT_T + 5 ? 'time' : p.hp < 40 ? 'hurt' : t > K.until ? 'timeout'
+      const why = !q || !q.alive ? 'gone' : contest ? 'defuse' : !guard ? 'guard' : t - K.ct > 3.5 && dG > 4 ? 'stale' : left < RETREAT_T + 5 ? 'time' : p.hp < 40 ? 'hurt' : t > K.until ? 'timeout'
         : this.lastSeen > K.t0 && !this.visible && t - this.lastSeen > 2 ? 'fought' : dG < 2 && t - K.ct > 1.5 ? 'empty' : this.ctNearBomb(bomb, 12) ? 'bomb' : null;
       if (why) { stat('ppk_end_' + why); this.ppk = null; if (team.ppPicker === p.id) team.ppPicker = 0; return null; }
       return { goal: K.goal, mode: 'hold', watch: [K.goal], look: K.goal, tol: 1.5, walk: dG < 12 };
     }
-    if (!BOT_TUNING.ppPicks || !this.tacRoll || t < this.ppkNext || bomb.defuser || left < RETREAT_T + 12 || p.hp < 60 || this.saving || p.c4) return null;
+    if (!BOT_TUNING.ppPicks || !this.tacRoll || t < this.ppkNext || contest || left < RETREAT_T + 12 || p.hp < 60 || this.saving || p.c4) return null;
     this.ppkNext = t + rnd(1.2, 2);
     if (team.ppPicker) { const o = sim.players.get(team.ppPicker); if (o && o.alive && o.brain && o.brain.ppk) return null; team.ppPicker = 0; }
     const W = WEAPONS[sim.curWeaponId(p)], W1 = p.inv[1] && WEAPONS[p.inv[1].id];
@@ -7426,6 +7810,27 @@ export class Bot {
     if (this.gateLook && this.sim.time < this.gateLook.until && !o.look) return { ...o, look: this.gateLook.pt };
     return o;
   }
+
+  carrierWait(role, goal) {
+    const p = this.p, sim = this.sim, t = sim.time;
+    if (this.sk.tac < 1 || !role || p.planting || this.noWait || sim.phaseEnd - t < 18 ||
+        dist2(p.pos.x, p.pos.z, goal[0], goal[1]) < 2) return null;
+    const mates = this.team.members(false).filter(q => {
+      if (q === p) return false;
+      const r = this.team.roles.get(q.id);
+      if (!r) return dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) < 12;
+      if (r.lurk || r.bait || r.awpT || r.noise) return false;
+      if (role.grp !== undefined && r.grp !== undefined) return role.grp === r.grp;
+      return !r.route.length || r.route.some(v => v[0] === goal[0] && v[1] === goal[1]);
+    });
+    const d = dist2(p.pos.x, p.pos.z, goal[0], goal[1]);
+    if (!mates.length || mates.some(q => Math.abs(q.pos.y - p.pos.y) < 2 &&
+      (dist2(q.pos.x, q.pos.z, goal[0], goal[1]) < d - 2 || dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) < 5))) return null;
+    const key = goal.join(',');
+    if (this.grpWait !== key) { this.grpWait = key; this.grpWaitAt = t; }
+    if (t - this.grpWaitAt >= 2.5) return null;
+    return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [goal], tol: 50 };
+  }
   // The T's hold angle in the site (it was a random walkable cell watching the site's watchT points): 12 random cells (the first is the old pick), scored on what it
   // covers - the site's watch points in view (up to 3), the remembered CT spots in view (conf-weighted; the team's marks) - against how exposed it is: every CT hold position
   // (HOLDS[site], eyes at 1.62 m; the site is mostly in view of the holds in it, so the count is high for any cell) / mark seeing its torso beyond the second is a crossfire
@@ -7463,6 +7868,11 @@ export class Bot {
       if (pp) return pp;
       if (!this.guardSpot) this.guardSpot = randomWalkableIn({ x0: Math.floor(bomb.x - 7), z0: Math.floor(bomb.z - 7), x1: Math.ceil(bomb.x + 7), z1: Math.ceil(bomb.z + 7) });
       return { goal: this.guardSpot, mode: 'hold', watch: SPOTS[bomb.site].watchT };
+    }
+    const long = this.longOpening();
+    if (long) {
+      const goal = this.longOpeningGoal(long, role);
+      if (goal) return goal;
     }
     if (role && role.noise) { const ng = this.noiseGoal(role); if (ng) { this.idleWhy = 'noise'; this.idleWhyAt = t; return ng; } }   // (smokeFireT fake-stay)
     if (role && BOT_TUNING.awpHoldT && role.awpT === undefined && !p.c4 && !this.c4p && sniperOf(p) && t - sim.liveStart > 0.3) this.planAwpT(role);   // (batch B: once per AWPer and round, after the C4 pass)
@@ -7509,6 +7919,8 @@ export class Bot {
         }
       } }
     if (p.c4) {
+      const wait = this.carrierWait(role, via || this.plantSpot || center(SITES[site]));
+      if (wait) { this.idleWhy = 'grpWait'; this.idleWhyAt = t; return wait; }
       const gy = PLANT_ZONES[site].y;
       if (!BOT_TUNING.plantSetup) {
         if (!this.plantSpot) this.plantSpot = plantSpotIn(site);
@@ -7580,11 +7992,31 @@ export class Bot {
     return this.tGo({ goal: this.siteSpot, mode: 'hold', watch: SPOTS[site].watchT });
   }
 
+  longOpeningGoal(play, role) {
+    const p = this.p, sim = this.sim, t = sim.time, D = TACTICS.longOpening;
+    const entry = p.id === play.entry, trader = p.id === play.trade;
+    const lead = sim.players.get(play.entry);
+    const delay = entry || !lead?.alive ? 0 : trader ? 0.45 : 1;
+    const heldEntry = !entry && lead?.alive && dist2(lead.pos.x, lead.pos.z, ...D.entry) < 1.35;
+    if (!play.popAt || t < play.popAt + delay || (heldEntry && t < play.popAt + 2.5)) {
+      const lineup = p.id === play.thrower && !play.popAt;
+      const spot = lineup ? D.flashFrom : entry ? D.entry : trader ? D.trade : D.wait;
+      return { goal: spot, mode: 'hold', watch: [D.exit], tol: lineup ? 0.22 : 0.65, precise: lineup };
+    }
+    if (dist2(p.pos.x, p.pos.z, ...D.exit) > 1.25) return { goal: D.exit, mode: 'move', tol: 1.2, look: D.flashTarget };
+    role.longDone = true;
+    if (isLongEntry(role.route[0])) role.route.shift();
+    bump('longOpening.exit.' + (entry ? 'entry' : trader ? 'trade' : 'team'));
+    return null;
+  }
+
   objectiveCT() {
     const p = this.p, sim = this.sim, t = sim.time, team = this.team;
     const bomb = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     const role = team.roleOf(p, this.role);
     if (bomb) { this.cl = null; return this.retakeCT(bomb); }   // (passive_fix1: the clutch state ends with the plant - a stale cl.walk halved the retake / defuse run speed)
+    if (this.sk.tac >= 1 && t - sim.liveStart < MID_HOLD_TIME && role.area === 'mid' &&
+        !role.rotated && !role.fall && !role.roam && !role.rush) return this.midDoorHold();
     if (this.utilGoal) {
       const u = this.utilGoal;
       if (t > u.until || !(this.p.nades[u.id] > 0)) this.utilGoal = null;
@@ -7855,11 +8287,14 @@ export class Bot {
       const s = R.stage.get(p.id) || TACTICS.staging[bomb.site].spots[0];
       return { goal: s, mode: 'hold', watch: [[bomb.x, bomb.z]], tol: 1.2 };
     }
-    // someone else is on the kit: cover them
+    const cover = R?.cover?.get(p.id);
+    // Someone else is defusing: cover the assigned angle.
     if (bomb.defuser && bomb.defuser !== p.id) {
+      if (cover) return { goal: cover.pos, mode: 'hold', watch: cover.watch, tol: 0.8 };
       if (!this.guardSpot) this.guardSpot = randomWalkableIn({ x0: Math.floor(bomb.x - 4), z0: Math.floor(bomb.z - 4), x1: Math.ceil(bomb.x + 4), z1: Math.ceil(bomb.z + 4) });
       return { goal: this.guardSpot, mode: 'hold', watch: SPOTS[bomb.site].watchCT, tol: 1.2 };
     }
+    if (bomb.defuser === p.id) return { goal: [bomb.x, bomb.z], gy: bomb.y, mode: 'defuse', tol: 1.35 };
     // (batch C, clutchCT) the last CT against 2+ Ts plays the time: it waits crouched at its staging spot, watching the bomb, and starts the run so that it reaches the bomb with the defuse time + 9 s
     // to spare (path length / 5.2 m/s); a hit, or a T in view, ends the wait. The Ts that hunt it come to it; a run at once met every crossfire with 40 s on the clock.
     if (BOT_TUNING.clutchCT && this.sk.tac >= 1 && !(BOT_TUNING.ctNoWait && !team.hasHuman()) && R && R.go && dB > 8 && !bomb.defuser && team.members(false).length === 1 && team.aliveEnemies() === 2) {   // (batch D: ctNoWait - no waiting crouched at the staging for the clock)   // (1v2 only: against 3+ the save rules own the late window)
@@ -7874,7 +8309,7 @@ export class Bot {
     }
     // (batch C, ctPostFight) the anchor that was alive on the site at the plant (not in the plan: it is within 14 m of the bomb) keeps its angle until the team arrives (0.6 s before the first group), a hit
     // or an enemy in view ends the wait; it never walks off to hide (the real saves are in saveGoal) - it used to run at the Ts the moment the retake started, alone
-    if (BOT_TUNING.ctPostFight && this.sk.tac >= 1 && team.rkPlan && dB < 14 && !team.rkPlan.assign.has(p.id)) {
+    if (BOT_TUNING.ctPostFight && this.sk.tac >= 1 && team.rkPlan && dB < 14 && !team.rkPlan.assign.has(p.id) && R?.defuser !== p.id) {
       const t = this.sim.time, need = (p.defuser ? this.sim.cfg.defuseKitTime : this.sim.cfg.defuseTime) + 4;
       if (t < team.rkPlan.arrAt - 0.6 && bomb.explodeAt - t > need + 6 && t - this.lastDamaged > 1.5 && !(this.enemy && this.visible)) {
         if (!this.ppWait) { this.ppWait = true; bump('ppFight.anchorWait'); }
@@ -7891,6 +8326,7 @@ export class Bot {
         while (this.rkVia.length && dist2(p.pos.x, p.pos.z, this.rkVia[0][0], this.rkVia[0][1]) < 3) this.rkVia.shift();
         if (this.rkVia.length) return { goal: this.rkVia[0], mode: 'move', tol: 2.5, spd: P.spd < 1 ? P.spd : undefined };
       } }
+    if (cover && R.defuser && R.defuser !== p.id) return { goal: cover.pos, mode: 'hold', watch: cover.watch, tol: 0.8 };
     return { goal: [bomb.x, bomb.z], gy: bomb.y, mode: 'defuse' };
   }
 
@@ -7955,10 +8391,15 @@ export class Bot {
     // sidestep target after getting stuck
     if (this.unstick && t < this.unstick.until) wp = this.unstick.pt;
     else this.unstick = null;
+    if (p.team === 'CT' && this.sk.tac >= 1 && t >= this.sim.liveStart && !this.sim.bomb &&
+        !this.saving && !fwdMid(p.pos.x, p.pos.z) && fwdMid(wp[0], wp[1]) && !this.midReason()) {
+      this.hazWait = t;
+      return;
+    }
     const dx = wp[0] - p.pos.x, dz = wp[1] - p.pos.z, d = Math.hypot(dx, dz) || 1;
     this.wish = { x: dx / d, z: dz / d, speed: moveSpeed(W, false), jump: false };
+    // Tight waypoints need precise steering, but don't call for a quiet approach on their own.
     const tight = wp[2] === 'tight';
-    if (tight) this.wish.speed = Math.min(this.wish.speed, 2.2, Math.max(0.65, 4 * d));
     if (!(this.unstick && t < this.unstick.until)) {
       // flames on the way: wait at the edge unless the clock (and our HP) says to run through
       if (this.sim.fires.length) {

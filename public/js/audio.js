@@ -3,7 +3,7 @@ import { WEAPONS } from '../shared/weapons.js';
 
 // f/q: crack band-pass, dec: decay (s), thump: low tone (Hz), vol. Optional k = class layer:
 //   sil (suppressed: soft "thwip" + action clack, short range), boom (shotgun low blast),
-//   mg (heavy chest thump), heavy (magnum pistol tail), snipe (long echo)
+//   mg (heavy chest thump), heavy (magnum pistol tail), snipe (bolt click), awp (deep echoes + bolt click)
 const GUN = {
   glock: { f: 2600, q: 0.9, dec: 0.09, thump: 140, vol: 0.55 },
   usp: { f: 1500, q: 1.4, dec: 0.05, thump: 90, vol: 0.4, k: 'sil' },
@@ -36,7 +36,7 @@ const GUN = {
   sg553: { f: 1400, q: 0.85, dec: 0.18, thump: 92, vol: 0.8 },
   aug: { f: 1550, q: 0.9, dec: 0.17, thump: 96, vol: 0.78 },
   ssg08: { f: 1300, q: 0.8, dec: 0.35, thump: 80, vol: 0.85, k: 'snipe' },
-  awp: { f: 850, q: 0.7, dec: 0.6, thump: 60, vol: 1.15, k: 'snipe' },
+  awp: { f: 720, q: 0.7, dec: 0.76, thump: 60, vol: 1.15, k: 'awp' },
   g3sg1: { f: 1050, q: 0.75, dec: 0.4, thump: 70, vol: 1.0 },
   scar20: { f: 1100, q: 0.75, dec: 0.38, thump: 72, vol: 1.0 },
 };
@@ -69,6 +69,13 @@ export class Sfx {
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     this.listenerPos = [0, 0, 0];
+    // room reverb: one shared convolver (generated impulse response), fed by a per-sound send (see out())
+    this.reverb = this.ctx.createConvolver();
+    this.reverb.buffer = impulseResponse(this.ctx, 1.5, 2.6);
+    this.reverb.connect(this.master);
+    // hooks set by the game (null = off): occluder(pos) -> 0 (clear line) .. 1 (fully behind walls);
+    // roomAt(pos) -> reverb send 0..1 for a sound made at pos (enclosed tunnels ring more than open streets)
+    this.occluder = null; this.roomAt = null;
   }
   resume() { if (this.ctx.state !== 'running') this.ctx.resume().catch(() => { /* context closed (match left) before the resume finished */ }); }
   // Called every frame with how blind the player is (0..1, following the flash's white-out and afterimage decay): the
@@ -101,19 +108,37 @@ export class Sfx {
       L.upX.setValueAtTime(0, t); L.upY.setValueAtTime(1, t); L.upZ.setValueAtTime(0, t);
     } else { L.setPosition(pos.x, pos.y, pos.z); L.setOrientation(fwd.x, fwd.y, fwd.z, 0, 1, 0); }
   }
-  // output node for a sound at pos (null = 2D / local)
-  out(pos, vol = 1, far = false) {
+  // reverb send from node, wet 0..1 (skipped when negligible)
+  send(node, wet) {
+    if (!(wet > 0.02)) return;
+    const s = this.ctx.createGain(); s.gain.value = Math.min(1, wet);
+    node.connect(s).connect(this.reverb);
+  }
+  // output node for a sound at pos (null = 2D / local). room: the local sound (pos null) also rings in the
+  // listener's surroundings (own shots in a tunnel); positional sounds always get their room's reverb.
+  out(pos, vol = 1, far = false, room = false) {
     const g = this.ctx.createGain(); g.gain.value = vol;
-    if (!pos) { g.connect(this.master); return g; }
+    if (!pos) {
+      g.connect(this.master);
+      if (room && this.roomAt) this.send(g, this.roomAt(this.listenerPos) * 0.7);
+      return g;
+    }
     const dist = Math.hypot(pos[0] - this.listenerPos[0], pos[1] - this.listenerPos[1], pos[2] - this.listenerPos[2]);
     const p = this.ctx.createPanner();
-    p.panningModel = 'equalpower'; p.distanceModel = 'inverse'; p.refDistance = far ? 8 : 2.5; p.rolloffFactor = far ? 0.7 : 1.1; p.maxDistance = 400;
+    // HRTF: front / back and above / below are audible (Catwalk vs Lower, Short vs Ramp), not only left / right
+    p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = far ? 8 : 2.5; p.rolloffFactor = far ? 0.7 : 1.1; p.maxDistance = 400;
     if (p.positionX) { p.positionX.value = pos[0]; p.positionY.value = pos[1]; p.positionZ.value = pos[2]; } else p.setPosition(...pos);
-    if (dist > 25) {
-      const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(500, 6000 - dist * 50);
-      g.connect(lp).connect(p);
-    } else g.connect(p);
+    // air absorption past 25 m, plus occlusion: behind walls a sound loses its highs and some level
+    const occ = this.occluder && dist > 1.5 ? this.occluder(pos) : 0;
+    const { freq, gain } = occlusionCurve(occ, far);
+    const cutoff = Math.min(dist > 25 ? Math.max(500, 6000 - dist * 50) : 22000, freq);
+    let head = g;
+    if (cutoff < 18000) { const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = cutoff; lp.Q.value = 0.5; head = head.connect(lp); }
+    if (gain < 1) { const og = this.ctx.createGain(); og.gain.value = gain; head = head.connect(og); }
+    head.connect(p);
     p.connect(this.master);
+    // the room it is made in; a hidden source is heard partly through its reflections
+    if (this.roomAt) this.send(p, this.roomAt(pos) + occ * 0.12);
     return g;
   }
   noiseBurst(dest, { t = 0, dur = 0.1, f = 1000, q = 1, type = 'bandpass', vol = 1, attack = 0.002, f2 = null, linger = 0 }) {
@@ -138,32 +163,40 @@ export class Sfx {
 
   gun(w, pos) {
     const P = GUN[w] || CLASS_SOUND[WEAPONS[w]?.type]; if (!P) return;
+    const crack = P.f * 0.76;
+    const thump = P.thump;
     if (P.k === 'sil') {
-      // suppressed: no far-carrying crack, a soft puff, a high "thwip" and the action cycling
-      const o = this.out(pos, P.vol * (pos ? 1.3 : 1), false);
-      this.noiseBurst(o, { dur: P.dec, f: P.f, q: P.q, vol: 0.9, attack: 0.004 });
-      this.noiseBurst(o, { dur: 0.04, f: 5200, f2: 2500, q: 2, vol: 0.35 });
-      this.noiseBurst(o, { t: 0.02, dur: 0.035, f: 3600, q: 5, vol: 0.4 });
-      this.tone(o, { dur: 0.06, f: P.thump * 2, f2: P.thump * 0.6, vol: 0.35 });
+      // Suppressed shots have a low puff, a short "thwip" and a close mechanical click.
+      const o = this.out(pos, P.vol * (pos ? 1.3 : 1), false, true);
+      this.noiseBurst(o, { dur: P.dec * 2.5, f: crack, f2: crack * 0.45, q: P.q, vol: 0.9, attack: 0.004, linger: 0.09 });
+      this.noiseBurst(o, { dur: 0.055, f: 3900, f2: 1700, q: 2, vol: 0.3 });
+      this.noiseBurst(o, { t: 0.023, dur: 0.043, f: 3000, q: 5, vol: 0.36 });
+      this.tone(o, { dur: 0.11, f: thump * 1.55, f2: thump * 0.55, vol: 0.4 });
       return;
     }
-    const o = this.out(pos, P.vol * (pos ? 1.6 : 1), true);
-    this.noiseBurst(o, { dur: P.dec, f: P.f, q: P.q, vol: 1 });
-    this.noiseBurst(o, { dur: P.dec * 2.2, f: P.f * 0.5, q: 0.5, type: 'lowpass', vol: 0.45 });
-    this.tone(o, { dur: 0.12, f: P.thump * 2, f2: P.thump * 0.5, vol: 0.7 });
+    const awp = P.k === 'awp';
+    const o = this.out(pos, P.vol * (pos ? 1.6 : 1), true, true);
+    this.noiseBurst(o, { dur: P.dec * 1.35, f: crack, f2: crack * 0.65, q: P.q, vol: 1 });
+    this.noiseBurst(o, { dur: P.dec * 2.9, f: crack * 0.56, f2: crack * 0.17, q: 0.5, type: 'lowpass', vol: 0.5, linger: awp ? 0.16 : 0.075 });
+    this.tone(o, { dur: 0.15 + P.dec * 0.25, f: thump * 1.65, f2: thump * (awp ? 0.78 : 0.5), vol: awp ? 0.85 : 0.65 });
     if (P.k === 'boom') {
       // shotgun: wide low blast with a rolling tail
-      this.noiseBurst(o, { dur: 0.55, f: 520, f2: 90, type: 'lowpass', vol: 0.85, attack: 0.003 });
-      this.tone(o, { dur: 0.3, f: 95, f2: 38, vol: 0.8 });
+      this.noiseBurst(o, { dur: 0.68, f: 430, f2: 85, type: 'lowpass', vol: 0.78, attack: 0.003, linger: 0.12 });
+      this.tone(o, { dur: 0.37, f: 82, f2: 38, vol: 0.72 });
     } else if (P.k === 'mg') {
       // machine gun: heavy chest thump and a bit of belt rattle
-      this.tone(o, { dur: 0.16, f: 85, f2: 40, vol: 0.75 });
-      this.noiseBurst(o, { t: 0.03, dur: 0.03, f: 4200, q: 6, vol: 0.18 });
+      this.tone(o, { dur: 0.22, f: 77, f2: 40, vol: 0.68 });
+      this.noiseBurst(o, { t: 0.03, dur: 0.04, f: 3400, q: 6, vol: 0.18 });
     } else if (P.k === 'heavy') {
       // magnum pistol: long low tail
-      this.noiseBurst(o, { dur: 0.45, f: 700, f2: 120, type: 'lowpass', vol: 0.6 });
-      this.tone(o, { dur: 0.22, f: 110, f2: 45, vol: 0.6 });
-    } else if (P.k === 'snipe') this.noiseBurst(o, { t: 0.5, dur: 0.12, f: 3000, q: 3, vol: 0.15 });
+      this.noiseBurst(o, { dur: 0.6, f: 540, f2: 105, type: 'lowpass', vol: 0.58, linger: 0.11 });
+      this.tone(o, { dur: 0.28, f: 96, f2: 44, vol: 0.56 });
+    } else if (awp) {
+      // Two filtered reflections give the AWP a longer report.
+      this.noiseBurst(o, { t: 0.12, dur: 1.42, f: 480, f2: 155, q: 0.65, vol: 0.55, attack: 0.022, linger: 0.23 });
+      this.noiseBurst(o, { t: 0.33, dur: 1.65, f: 320, f2: 90, q: 0.6, vol: 0.29, attack: 0.045, linger: 0.2 });
+    }
+    if (awp || P.k === 'snipe') this.noiseBurst(o, { t: 0.5, dur: 0.12, f: 3000, q: 3, vol: 0.15 });
   }
   // fire-mode switch click (two clicks for burst)
   fireMode(burst) {
@@ -299,8 +332,32 @@ export class Sfx {
   }
   // weapon switch: a gear / cloth rustle as the weapon comes out (the action itself is voiced by the draw cues)
   deploy() { const o = this.out(null, 0.3); this.noiseBurst(o, { dur: 0.09, f: 1200, q: 0.7, vol: 0.5, attack: 0.015 }); this.noiseBurst(o, { t: 0.03, dur: 0.03, f: 2400, q: 3, vol: 0.3 }); }
-  step(pos, vol = 0.35) { this.noiseBurst(this.out(pos, vol), { dur: 0.07, f: 450 + Math.random() * 200, q: 0.8, type: 'lowpass', vol: 1 }); }
-  land(pos) { this.noiseBurst(this.out(pos, 0.5), { dur: 0.12, f: 300, type: 'lowpass', vol: 1 }); }
+  // footstep on a surface ('sand' | 'tile' | 'wood', see map.js floorSurfaceAt): a teammate's steps are quieter,
+  // like CS, so the loud ones are the enemies
+  step(pos, vol = 0.35, surf = 'sand', ally = false) {
+    const o = this.out(pos, vol * (ally ? 0.45 : 1), false, true), r = Math.random();
+    if (surf === 'tile') {
+      // heel click on stone and a short thud
+      this.noiseBurst(o, { dur: 0.035, f: 1700 + r * 500, q: 2.2, vol: 0.75 });
+      this.noiseBurst(o, { dur: 0.06, f: 380 + r * 80, type: 'lowpass', vol: 0.8 });
+    } else if (surf === 'wood') {
+      // hollow knock on planks / crates
+      this.tone(o, { dur: 0.09, f: 190 + r * 40, f2: 120, vol: 0.45, type: 'triangle' });
+      this.noiseBurst(o, { dur: 0.05, f: 850 + r * 200, q: 3, vol: 0.6 });
+      this.noiseBurst(o, { dur: 0.07, f: 300, type: 'lowpass', vol: 0.6 });
+    } else {
+      // soft crunch in the sand
+      this.noiseBurst(o, { dur: 0.07, f: 450 + r * 200, q: 0.8, type: 'lowpass', vol: 1 });
+      this.noiseBurst(o, { t: 0.01, dur: 0.06, f: 3200 + r * 800, q: 1.2, vol: 0.14 });
+    }
+  }
+  land(pos, surf = 'sand') {
+    const o = this.out(pos, 0.5, false, true);
+    this.noiseBurst(o, { dur: 0.12, f: 300, type: 'lowpass', vol: 1 });
+    if (surf === 'wood') this.tone(o, { dur: 0.12, f: 150, f2: 90, vol: 0.45, type: 'triangle' });
+    else if (surf === 'tile') this.noiseBurst(o, { dur: 0.04, f: 1500, q: 2, vol: 0.5 });
+    else this.noiseBurst(o, { t: 0.01, dur: 0.1, f: 2800, q: 1, vol: 0.15 });
+  }
   hitFlesh(pos) { this.noiseBurst(this.out(pos, 0.6), { dur: 0.08, f: 700, q: 1.5, vol: 1 }); }
   headshot(pos) { const o = this.out(pos, 0.5); this.tone(o, { dur: 0.25, f: 2600, vol: 0.5, type: 'triangle' }); this.tone(o, { dur: 0.18, f: 3900, vol: 0.3 }); }
   killDing() { const o = this.out(null, 0.25); this.tone(o, { dur: 0.15, f: 880, vol: 0.5, type: 'triangle' }); this.tone(o, { t: 0.08, dur: 0.2, f: 1320, vol: 0.5, type: 'triangle' }); }
@@ -323,6 +380,24 @@ export class Sfx {
     const notes = win ? [523, 659, 784, 1046] : [392, 349, 311, 262];
     notes.forEach((f, i) => this.tone(o, { t: i * 0.13, dur: 0.35, f, vol: 0.4, type: 'triangle' }));
   }
+}
+
+// Occlusion for k = 0 (clear line) .. 1 (behind solid walls): the low-pass cutoff slides from 20 kHz to ~700 Hz
+// (~1.1 kHz for loud far-carrying sounds, which keep more of their crack) and the level drops by up to 45 %. Pure.
+export function occlusionCurve(k, far = false) {
+  k = Math.max(0, Math.min(1, +k || 0));
+  const lo = far ? 1100 : 700;
+  return { freq: Math.exp(Math.log(20000) + (Math.log(lo) - Math.log(20000)) * k), gain: 1 - 0.45 * k };
+}
+
+// Stereo noise impulse response with an exponential decay: a generic room for the reverb send.
+function impulseResponse(ctx, seconds, decay) {
+  const rate = ctx.sampleRate, len = Math.floor(rate * seconds), buf = ctx.createBuffer(2, len, rate);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) { const t = i / len; d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay) * (i < rate * 0.012 ? i / (rate * 0.012) : 1); }
+  }
+  return buf;
 }
 
 // Muffle curve for k = 0 (clear) .. 1 (fully blind): the cutoff slides exponentially from 18 kHz down to 350 Hz and

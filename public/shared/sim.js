@@ -1,7 +1,7 @@
 // Authoritative game simulation: rounds, economy, weapons, damage, C4 and bots.
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES } from './weapons.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
@@ -645,6 +645,9 @@ export class Sim {
         if (!f.set.has(Math.floor(q.pos.z) * SIZE + Math.floor(q.pos.x))) continue;
         if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire) continue;
         this.damage(q, owner, W.damage * 0.2, 'chest', W, null, 'fire');
+        if (q.alive && q.team === 'T' && owner?.brain && owner.team === 'CT' && this.phase === 'live' && !this.bomb) {
+          teamBrain(this, 'CT').noteLongBurn(f, q);
+        }
       }
     }
   }
@@ -817,7 +820,8 @@ export class Sim {
       }
       const end = [o[0] + d[0] * bestT, o[1] + d[1] * bestT, o[2] + d[2] * bestT].map(r2);
       if (best) {
-        const dmg = W.damage * Math.pow(W.rangeMod || 1, (travelled + bestT) / 12.7) * mul;
+        const dmg = W.damage * Math.pow(W.rangeMod || 1, (travelled + bestT) / 12.7) * mul *
+          (s > 0 && p.bot ? BOT_WALLBANG_DAMAGE : 1);
         const prev = acc.get(best.q.id);
         const sm = this.smokeBlocks(eye, [end[0], end[1], end[2]]);   // (the bullet crossed a smoke cloud on its way to the victim)
         if (prev) { prev.dmg += dmg; if (best.part === 'head') prev.part = 'head'; if (s) prev.wb = true; if (sm) prev.sm = true; }
@@ -1068,14 +1072,18 @@ export class Sim {
         this.endRound('CT', 'defuse');
       }
     } else {
+      let candidate = null;
       for (const q of this.players.values()) {
-        if (q.alive && q.team === 'CT' && q.ctl.use && q.onGround && dist3(q.pos, b) < 1.8) {
-          b.defuser = q.id; b.defuseStart = this.time;
-          b.defuseEnd = this.time + (q.defuser ? this.cfg.defuseKitTime : this.cfg.defuseTime);
-          q.defusing = this.time;
-          this.emit({ type: 'defuse_start', id: q.id, kit: q.defuser });
-          break;
-        }
+        if (q.alive && q.team === 'CT' && q.ctl.use && q.onGround && dist3(q.pos, b) < 1.8 &&
+            (!candidate || (this.cfg.difficulty !== 'easy' && candidate.brain && q.brain && !candidate.defuser && q.defuser))) candidate = q;
+      }
+      if (candidate) {
+        const q = candidate;
+        b.defuser = q.id; b.defuseStart = this.time;
+        b.defuseEnd = this.time + (q.defuser ? this.cfg.defuseKitTime : this.cfg.defuseTime);
+        q.defusing = this.time;
+        teamBrain(this, 'T').hearDefuse(b);
+        this.emit({ type: 'defuse_start', id: q.id, kit: q.defuser });
       }
     }
   }

@@ -26,14 +26,15 @@ const assetGrip = new THREE.Vector3(0.287, 1.55, 5.29);
 const assetRing = new THREE.Vector3(0.287, 0.55, 6.85);
 const assetTip = new THREE.Vector3(0.287, -0.04, -3.52);
 const gripToRing = assetRing.clone().sub(assetGrip);
-const modelScale = ringPivot.length() / gripToRing.length();
+const modelScale = 1.15 * ringPivot.length() / gripToRing.length();
 function knifeBasis(normal, up) {
   return new THREE.Matrix4().makeBasis(normal, up, normal.clone().cross(up));
 }
 const sourceBasis = knifeBasis(new THREE.Vector3(-1, 0, 0), gripToRing.normalize());
 const gripBasis = knifeBasis(new THREE.Vector3(1, 0, 0), ringPivot.clone().normalize());
 const alignment = new THREE.Quaternion().setFromRotationMatrix(gripBasis.multiply(sourceBasis.transpose()));
-const modelOffset = assetGrip.clone().applyQuaternion(alignment).multiplyScalar(-modelScale);
+// Enlarge around the finger ring so the GLB stays on the existing animation pivot.
+const modelOffset = assetRing.clone().applyQuaternion(alignment).multiplyScalar(-modelScale).add(ringPivot);
 
 function knifeParts(blade, tip) {
   return {

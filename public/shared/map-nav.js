@@ -87,18 +87,15 @@ function linkNarrowDoorway(floor, points, clearance) {
   }
   const route = [inside];
   for (const [x, z] of points.slice(1, -1)) {
-    const node = { id: nodes.length, x, z, y: floor, material: inside.material, links: [], reachable: false };
+    const node = { id: nodes.length, x, z, y: floor, material: inside.material, links: [], reachable: false, tight: true };
     nodes.push(node);
     cellAtPoint(x, z).push(node);
     route.push(node);
   }
   route.push(outside);
-  for (let i = 0; i < route.length; i++) {
-    const node = route[i];
-    node.tight = true;
-    if (i === 0) continue;
-    node.links.push(route[i - 1]);
-    route[i - 1].links.push(node);
+  for (let i = 1; i < route.length; i++) {
+    route[i].links.push(route[i - 1]);
+    route[i - 1].links.push(route[i]);
   }
 }
 
@@ -185,16 +182,18 @@ export function findPath(sx, sz, tx, tz, sy, gy) {
   const route = [];
   for (let id = goal.id; id >= 0; id = previous[id]) route.push(nodes[id]);
   route.reverse();
+  // An ordinary grid node at the lip is part of the tight route only when the path uses the gap.
+  const tight = i => route[i].tight || route[i - 1]?.tight || route[i + 1]?.tight;
   const waypoints = [];
   // Retain the first point so a bot starting near a door gets back to the sampled path.
   for (let i = 0; i < route.length;) {
     const p = route[i];
-    waypoints.push(p.tight ? [p.x, p.z, 'tight'] : [p.x, p.z]);
+    waypoints.push(tight(i) ? [p.x, p.z, 'tight'] : [p.x, p.z]);
     if (i === route.length - 1) break;
     let j = Math.min(i + 24, route.length - 1);
     // Leave the narrow waypoints intact so steering follows the bends.
     for (let k = i + 1; k <= j; k++) {
-      if (route[k].tight) { j = k; break; }
+      if (tight(k)) { j = k; break; }
     }
     while (j > i + 1) {
       const q = route[j];

@@ -179,6 +179,7 @@ export function wallPen(W) { return (PEN_BASE[W.type] || 0) * (W.pen || 0); }
 export const PEN_MAX_SURFACES = 2;   // a bullet passes at most two obstacles
 // Damage left after a penetrated surface: an entry cost plus a share that grows with the budget it used
 export function penDamageMul(used, budget) { return Math.max(0.15, 0.85 - 0.6 * used / budget); }
+export const BOT_WALLBANG_DAMAGE = 0.4;
 export const MAX_GRENADES = 4;
 // physics shared by sim (authoritative) and client (trajectory preview)
 export const NADE = { gravity: 8.1, speed: 17, bounce: 0.45, friction: 0.5, radius: 0.06, smokeRadius: 3.7, smokeTime: 18, fireRadius: 3.2, fireTime: 7 };

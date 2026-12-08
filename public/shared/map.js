@@ -50,6 +50,17 @@ export function standHeight(x, z, refY) {
   return Number.isFinite(y) ? y : heightAt(x, z);
 }
 
+// Footstep surface under (x, z) at about height y: the walkable face closest to y, by its texture
+// ('tile' = the paved floors, 'wood' = crates / planks / doors, else 'sand').
+const WOOD_MATS = new Set([2, 9, 12, 17, 20, 21, 26, 29, 31]);
+export function floorSurfaceAt(x, z, y) {
+  if (!inBounds(x, z)) return 'sand';
+  let best = null, gap = 0.8;
+  for (const level of floorLevels(x, z)) { const d = Math.abs(level.y - y); if (d < gap) { gap = d; best = level; } }
+  if (!best) return 'sand';
+  return floorPalette.has(best.material) ? 'tile' : WOOD_MATS.has(best.material) ? 'wood' : 'sand';
+}
+
 export const raycast = meshRaycast;
 export const rayBlocked = (...args) => meshRaycast(...args) !== null;
 
@@ -560,6 +571,15 @@ referenceTactics.laneHolds = {
 
 export const SPOTS = translateTactics(referenceSpots);
 export const TACTICS = translateTactics(referenceTactics);
+// Loaded-map points for the Long Doors flash and the two players in the tunnel.
+TACTICS.longOpening = {
+  flashFrom: [63.25, 60.25],
+  flashTarget: [67.25, 51.25],
+  entry: [65.25, 58.25],
+  trade: [65.25, 59.75],
+  wait: [64.25, 61.25],
+  exit: [66.25, 53.25],
+};
 // Set a crossfire from the CT side. Even the forward positions keep the
 // squad on this side of the narrow gap between the Mid door leaves.
 TACTICS.pistolMid.CT = {
