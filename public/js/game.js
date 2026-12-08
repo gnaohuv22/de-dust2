@@ -1336,7 +1336,7 @@ export class Game {
         if (voice) say(w.toLowerCase());
         break;
       }
-      case 'chat': if (!e.tm || (me && me.team === e.team)) hud.chatMsg(e); break;   // (tm: team-only lines, e.g. drop requests)
+      case 'chat': if (!e.tm || (me && me.team === e.team)) { hud.chatMsg(e); if (e.co && voice && e.id !== this.myId) say(e.text); } break;   // (co: a bot callout, spoken)   // (tm: team-only lines, e.g. drop requests)
       case 'dropreq': if (mine && !e.by) hud.notice(`No teammate can afford to drop you a gun (${WEAPONS[e.w]?.name || '?'})`, t, 2.5); break;
       case 'join': if (!e.bot) hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} joined ${e.team}</i>`); break;
       case 'leave': hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} left</i>`); break;

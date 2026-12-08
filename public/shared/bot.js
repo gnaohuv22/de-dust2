@@ -2,7 +2,7 @@
 // vision, aiming with human-like error, recoil control and burst firing. Drives a player via p.ctl + wish.
 import { findPath, distField, JUMPS, SITES, SPOTS, TACTICS, SPAWNS, BUYZONES, randomWalkableIn, nearestWalkable,
   lineWalkable, heightAt, standHeight, raycast, rayBlocked, WALK, SIZE, mapTacticPoint, SITE_LABEL, inRect,
-  scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE } from './map.js';
+  scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE, calloutAt } from './map.js';
 import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_RECOVERY, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 
@@ -181,7 +181,10 @@ export const BOT_TUNING = { rushPlays: true, fallback: 'smart', peeks: true, foo
   tPlantMemory: true, thrLife: 15, tPlantHide: true, tPlantSpread: true, ctStopPlant: true, ctSiteHide: true, ctNoWait: true, rkSpeed: true, paceUp: true, tradeFast: true, execFast: true,
   // economy (user: bots ate too many eco rounds - a team that won stayed on eco next round, a team that lost pistol saved two rounds in a row): ecoLess = Normal / Hard count the primary guns the bots still HOLD (survivors) as buying power, a lower
   // full-buy bar (the old bar was met by a few dollars), 'force' instead of 'eco' from ~2300 effective dollars, and never two plain eco rounds in a row while the team can afford SMG + armour; ecoFullT / ecoFullCT = the full-buy bar (money + held guns, per bot average), ecoForce = the force bar
-  ecoLess: true, ecoFullT: 3300, ecoFullCT: 3500, ecoForce: 2300 };
+  ecoLess: true, ecoFullT: 3300, ecoFullCT: 3500, ecoForce: 2300,
+  // callouts = bots tell a human teammate in team chat (and voice) where they see enemies and what killed them;
+  // tSiteMemory = Normal / Hard T bots pick the site from what this half taught them (wins per site, CTs seen early per site, not the same site again and again)
+  callouts: true, tSiteMemory: true };
 // batch B data: where a T AWPer holds a lane (all walkable, LOS to every watch point standing: maprework/bots/rotate/awpprobe.mjs), where a CT AWPer may hold, the Mid rectangle a smoke counts in
 const T_AWP = {
   mid: [{ pos: mapTacticPoint(44.5, 52.5), watch: [mapTacticPoint(43.5, 28.5), mapTacticPoint(44, 31), mapTacticPoint(44.5, 36)] }, { pos: mapTacticPoint(43.5, 56.5), watch: [mapTacticPoint(43.5, 28.5), mapTacticPoint(44, 31), mapTacticPoint(44.5, 36)] }],   // Top Mid / the T passage: the whole Mid lane to the Doors gap
@@ -782,7 +785,7 @@ function warmBots(sim, frozen) {
 const MEMS = new WeakMap();
 export function memOf(sim) {
   let m = MEMS.get(sim);
-  if (!m) { m = { hist: { A: 0, B: 0, mid: 0 }, cur: { A: 0, B: 0, mid: 0 }, styles: {}, round: 0 }; MEMS.set(sim, m); }
+  if (!m) { m = { hist: { A: 0, B: 0, mid: 0 }, cur: { A: 0, B: 0, mid: 0 }, styles: {}, round: 0, t: null }; MEMS.set(sim, m); }
   return m;
 }
 function memAdd(sim, zone, w) {
@@ -855,6 +858,7 @@ export function botKillHook(sim, v, a, weapon, hs) {
     if (rl && rl.roam) { bump('ctRoam.died'); if (!tb.members().some(q => q !== v && dist2(q.pos.x, q.pos.z, v.pos.x, v.pos.z) < 15)) bump('ctRoam.diedAlone'); }
   }
   if (!enemyKill) return;
+  tb.deathCall(v, a, weapon);
   tb.report('hit', a.pos.x, a.pos.z, a.id, 1, a.vel.x, a.vel.z, a.pos.y);
   if (v.team === 'T' && BOT_TUNING.tPlantMemory && tb.tac() >= 1) tb.thrNote('hit', a.pos.x, a.pos.z, a.id, a.vel.x, a.vel.z, a.pos.y, [v.pos.x, v.pos.z]);   // (batch D: the place the mate fell and the killer's heading stay news for thrLife s)
   for (const q of sim.players.values()) if (q.alive && q.brain && q.team === v.team) q.brain.mateDied(v, a);
@@ -867,6 +871,7 @@ export function botKillHook(sim, v, a, weapon, hs) {
 class TeamBrain {
   constructor(sim, team) { this.sim = sim; this.team = team; this.reset(); }
   reset() {
+    if (this.team === 'T') this.tRoundEnd();
     this.round = this.sim.roundNum; this.live = null;
     if (this.team === 'T' && (this.round === 1 || this.round === this.sim.swapRound || this.round === this.sim.periodStart() + 1)) this.lastLongOpening = 0;
     this.claims = new Map(); this.deaths = [];
@@ -900,6 +905,79 @@ class TeamBrain {
     this.coverIntel = { A: [], B: [] }; this.coverUntil = 0;
     this.sfLast = -99; this.sfDone = false; this.sfSupT = -99; this.sfT = null;   // smoke-on-fire: the last event (CT), the T team's one roll per round, the last support request, the T branch in progress
     this.hk = {}; this.rkPlan = null; this.ctbAt = {}; this.rotLog = [];   // batch C: ctHoldSites bump gate, the split retake plan, the anti-bait return gate, the rotation log
+    this.coSaid = new Map(); this.coNext = 0; this.hsOn = false;   // callouts: what was called per place (time, count), the next allowed call
+    this.earlyCT = { A: new Set(), B: new Set() }; this.tStart = null; this.plantedSite = null;   // tSiteMemory: CTs seen per site early in the round, the score at the start, the site the bomb went down on
+    if (this.team === 'T') this.chooseSiteT();
+  }
+  // ---- tSiteMemory: the T side's memory of this half. Per site: rounds hit and won (decayed 0.8 a round), how many CTs
+  // showed up there in the first 35 s (smoothed), and the last sites hit. Read by chooseSiteT at the next freeze.
+  tMem() {
+    const m = memOf(this.sim), rn = this.sim.roundNum;
+    if (!m.t || rn < m.t.round || (rn !== m.t.round && (rn === this.sim.swapRound || rn === 1))) m.t = { A: { n: 0, w: 0 }, B: { n: 0, w: 0 }, stack: { A: 0, B: 0 }, last: [], round: rn };
+    return m.t;
+  }
+  tRoundEnd() {
+    const P = this.plan, S = this.tStart;
+    if (!P || !S || P.rush === 'Pistol Mid' || this.sim.roundNum === this.sim.swapRound) return;   // (a round played by the other half's Ts teaches this half nothing)
+    const M = this.tMem(), site = this.plantedSite || P.cur, win = this.sim.score.T > S.score;
+    for (const k of ['A', 'B']) { M[k].n *= 0.8; M[k].w *= 0.8; M.stack[k] = M.stack[k] * 0.6 + this.earlyCT[k].size * 0.4; }
+    M[site].n += 1; if (win) M[site].w += 1;
+    M.last.push(site); if (M.last.length > 3) M.last.shift();
+    bump('tSite.' + site + (win ? '.win' : '.loss'));
+  }
+  chooseSiteT() {
+    const sim = this.sim;
+    if (!BOT_TUNING.tSiteMemory || this.tac() < 1 || !sim.plan) return;
+    const M = this.tMem(), L = M.last, sc = {};
+    for (const s of ['A', 'B']) {
+      const rate = (M[s].w + 0.5) / (M[s].n + 1);   // smoothed win rate (no rounds = 0.5)
+      const rep = L.length >= 2 && L[L.length - 1] === s && L[L.length - 2] === s ? 0.45 : L[L.length - 1] === s ? 0.12 : 0;   // a team that hits the same site every round is read
+      sc[s] = rate - 0.12 * M.stack[s] - rep;
+    }
+    const pA = Math.min(0.8, Math.max(0.2, 1 / (1 + Math.exp(-3 * (sc.A - sc.B)))));
+    sim.plan.site = Math.random() < pA ? 'A' : 'B';
+    bump('tSite.pick.' + sim.plan.site);
+  }
+  // ---- callouts: a bot tells its human teammates where enemies are (team chat; the client may speak it). One call at a
+  // time, at most every 2 s; a place is called again only after 8 s or when more enemies show up there.
+  callouts() {
+    if (!BOT_TUNING.callouts || !this.hasHuman()) return;
+    const sim = this.sim, t = sim.time;
+    if (t < this.coNext) return;
+    const groups = new Map();
+    for (const c of this.contacts) {
+      if (t - c.t > 1.2 || c.h || !c.id || (c.kind !== 'see' && c.kind !== 'hit')) continue;
+      const q = sim.players.get(c.id);
+      if (!q || !q.alive || q.team === this.team) continue;
+      const name = calloutAt(c.x, c.z, c.y ?? heightAt(c.x, c.z));
+      if (!name) continue;
+      let g = groups.get(name);
+      if (!g) { g = { ids: new Set(), x: c.x, z: c.z }; groups.set(name, g); }
+      g.ids.add(c.id);
+    }
+    for (const [name, g] of groups) {
+      const prev = this.coSaid.get(name), n = g.ids.size;
+      if (prev && t - prev.t < 8 && n <= prev.n) continue;
+      let sp = null, bd = Infinity;
+      for (const q of this.members()) { const d = dist2(q.pos.x, q.pos.z, g.x, g.z); if (d < bd) { bd = d; sp = q; } }
+      if (!sp) return;
+      const awp = [...g.ids].some(id => sniperOf(sim.players.get(id)));
+      const text = `${n > 1 ? n : 'One'} ${name}${awp ? ', AWP' : ''}`;
+      sim.emit({ type: 'chat', id: sp.id, name: sp.name, team: this.team, text, tm: 1, co: 1 });
+      this.coSaid.set(name, { t, n }); this.coNext = t + 2;
+      bump('callout.see');
+      return;
+    }
+  }
+  // a bot just died to an enemy: what killed it and where, and how hurt the killer is (the dead player saw the fight)
+  deathCall(v, a, weapon) {
+    if (!BOT_TUNING.callouts || !this.hasHuman() || !v.brain) return;
+    const W = WEAPONS[weapon], where = calloutAt(a.pos.x, a.pos.z, a.pos.y);
+    const text = `${W ? W.name : 'Killed'} ${where}${a.hp < 100 ? `, ${a.hp} HP` : ''}`;
+    this.sim.emit({ type: 'chat', id: v.id, name: v.name, team: this.team, text, tm: 1, co: 1 });
+    const prev = this.coSaid.get(where);
+    this.coSaid.set(where, { t: this.sim.time, n: Math.max(1, prev && this.sim.time - prev.t < 8 ? prev.n : 0) });   // (no "One <place>" right after it)
+    bump('callout.death');
   }
   // run 4 (econ, Normal / Hard): the enemy has lost two rounds in a row, so it is probably on pistols / SMGs: a full-buy team plays it safe (CT: off-angle holds, no early
   // peeks / jobs / pushes; T: one group, one route, regroup waits) - judged from the score only, never from the enemy's buy
@@ -1030,7 +1108,7 @@ class TeamBrain {
     if (sim.phase !== 'live') return;
     if (BOT_TUNING.fireDedupe && this.team === 'CT') this.noteNades();
     if (this.live !== sim.liveStart) { this.live = sim.liveStart; this.team === 'CT' ? this.setupCT() : this.setupT(); }
-    if (t >= this.nextEval) { this.nextEval = t + 0.25 + (1 - this.tac()) * 0.5; /* easy bots digest intel slowly */ if (BOT_TUNING.allyFire) this.scanAllyFire(); if (BOT_TUNING.footsteps) this.scanFootsteps(); this.humanSight(); this.team === 'CT' ? this.evaluateCT() : this.evaluateT(); }
+    if (t >= this.nextEval) { this.nextEval = t + 0.25 + (1 - this.tac()) * 0.5; /* easy bots digest intel slowly */ if (BOT_TUNING.allyFire) this.scanAllyFire(); if (BOT_TUNING.footsteps) this.scanFootsteps(); this.humanSightMarked(); this.callouts(); this.team === 'CT' ? this.evaluateCT() : this.evaluateT(); }
   }
   // enemies a human teammate can see are "spotted" for the team (like the CS radar)
   humanSight() {
@@ -1054,6 +1132,8 @@ class TeamBrain {
       if (fight) this.mateEngaged(h, fight[0]);   // after every visible enemy is reported (the swing check sees the whole group)
     }
   }
+  // (callouts: the reports of humanSight are what the human already sees, no call for them)
+  humanSightMarked() { this.hsOn = true; try { this.humanSight(); } finally { this.hsOn = false; } }
 
   // --- intel
   // vx/vz: the enemy's heading when it was seen / shot at us (0 when unknown): the suspects extrapolate along it
@@ -1063,7 +1143,8 @@ class TeamBrain {
     const zone = heardZone || zoneOf(x, z);
     const last = id ? this.known.get(id) : null;
     if (last && last.kind === kind && t - last.t < 0.4 && (this.tac() < 1 || last.zone === zone)) { last.x = x; last.z = z; last.vx = vx; last.vz = vz; if (y !== undefined) last.y = y; return; }
-    const c = { kind, x, z, id, w, t, zone, vx, vz, y };
+    const c = { kind, x, z, id, w, t, zone, vx, vz, y, h: this.hsOn };
+    if (this.team === 'T' && id && (kind === 'see' || kind === 'hit') && zone && t - this.sim.liveStart < 35) for (const s of ['A', 'B']) if ((zone.w[s] || 0) >= 0.7) this.earlyCT[s].add(id);
     if (this.team === 'CT' && id && (kind === 'see' || kind === 'hit') && !(last && last.kind === kind && t - last.t < 3)) memAdd(this.sim, zone, 0.4);
     this.contacts.push(c);
     if (id) this.known.set(id, c);
@@ -3068,6 +3149,7 @@ class TeamBrain {
   // --- T plan
   setupT() {
     const sim = this.sim, t = sim.time;
+    this.tStart = { score: sim.score.T };
     const real = sim.plan.site, other = real === 'A' ? 'B' : 'A';
     const r = Math.random();
     const antiT = this.antiEco() && !this.hasHuman() && Math.random() < 0.6;
@@ -3122,6 +3204,7 @@ class TeamBrain {
   evaluateT() {
     const P = this.plan, sim = this.sim, t = sim.time;
     if (!P) return;
+    if (sim.bomb && !this.plantedSite) this.plantedSite = sim.bomb.site;
     this.pmEval();
     if (P.bait) { if (!P.bait.decided) this.baitRead(P.bait); else if (P.bait.out === 'rotate' && !P.bait.counted && sim.bomb) { P.bait.counted = true; if (sim.bomb.site === P.bait.site) bump('bait.rotateDone'); } }
     if (t >= P.switchAt) {
