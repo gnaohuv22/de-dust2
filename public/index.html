@@ -183,6 +183,13 @@
   .buyItem.off.owned { color: #bbb; }
   .buyItem.owned { outline: 1px solid #8ee07a; }
   #buyRefund[aria-pressed=true] { background: #e3bc72; color: #17130d; }
+  #buyReason { min-height: 18px; margin: 2px 0 6px; color: #ff8a70; font-size: 13px; }
+  #buyTeam { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-top: 10px; padding-top: 8px; border-top: 1px solid #3a3f47; font-size: 12.5px; color: #bbb; }
+  #buyTeam .tm { white-space: nowrap; } #buyTeam .tm b { color: #eee; font-weight: 600; } #buyTeam .tm .mo { color: #8ee07a; margin-left: 4px; } #buyTeam .tm .gun { color: #f0c674; margin-left: 4px; }
+  #buyTeam .tm.dead { opacity: 0.45; } #buyTeam .sum { margin-left: auto; color: #ddd; white-space: nowrap; }
+  #dropTags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .dropTag { position: absolute; left: 0; top: 0; font-size: 12px; color: #fff; background: rgba(0,0,0,0.5); padding: 1px 6px; border-radius: 3px; white-space: nowrap; text-shadow: 0 1px 1px #000; }
+  .dropTag small { color: #bbb; } .dropTag em { display: block; font-style: normal; font-size: 10.5px; color: #9ab; text-align: center; } .dropTag em.mine { color: #8ee07a; }
   /* scoreboard (Tab): CS:GO-like team sections, CT blue / T orange */
   #scoreboard { background: rgba(0,0,0,0.35); }
   #scoreboard .panel { width: min(940px, 98vw); min-width: 0; max-width: 98vw; padding: 10px 12px 8px; background: rgba(12,14,17,0.9); border-color: #3a3a3a; }
@@ -407,6 +414,7 @@
   <div id="lowHp"></div>
   <div id="dmgDir"></div>
   <div id="center"></div>
+  <div id="dropTags"></div>
   <div id="hint"></div>
   <div id="notice"></div>
   <div id="progressLbl" class="hidden"></div>
@@ -574,7 +582,7 @@
       <div class="keys">
         <div><b>WASD</b>move</div><div><b>Mouse</b>aim</div><div><b>LMB</b>fire / plant (C4)</div><div><b>RMB</b>scope / zoom · fire mode (Glock, FAMAS) · R8 fan</div>
         <div><b>R</b>reload</div><div><b>Space</b>jump</div><div><b>C / Ctrl</b>crouch</div><div><b>Shift</b>walk (quiet)</div>
-        <div><b>1 2 3 5</b>weapon slots</div><div><b>4</b>grenades (again = next)</div><div><b>Q / Wheel</b>switch weapon</div><div><b>B</b>buy menu</div>
+        <div><b>1 2 3 5</b>weapon slots</div><div><b>4</b>grenades (again = next)</div><div><b>Q / Wheel</b>switch weapon</div><div><b>B</b>buy menu (R in it = rebuy last)</div><div><b>J</b>ask the team for a drop</div>
         <div><b>E</b>defuse / pick up</div><div><b>G</b>drop weapon</div><div><b>Tab</b>scoreboard</div><div><b>Y</b>chat</div>
         <div><b>Grenade</b>hold LMB/RMB, release</div><div><b>Knife</b>LMB slash · RMB heavy stab</div>
         <div><b>M</b>map overview</div><div><b>F</b>inspect weapon</div>
@@ -650,8 +658,12 @@
   <div class="panel">
     <div class="row" style="justify-content:space-between"><h1 style="font-size:26px">BUY MENU</h1><div style="display:flex;align-items:baseline;gap:22px"><div style="font-size:22px;color:#8ee07a;font-variant-numeric:tabular-nums">$<span id="buyMoney"></span></div><div id="buyTimerBox"><span id="buyTimer">-</span></div></div></div>
     <div class="sub" id="buyHint">Right-click an item to refund it, or choose Refund and click the item.</div>
+    <div id="buyReason"></div>
     <div class="buyGrid" id="buyGrid"></div>
+    <div id="buyTeam"></div>
     <div class="row" style="margin-top:10px">
+      <button type="button" id="buyRebuy" class="secondary">Rebuy last (R)</button>
+      <button type="button" id="buyDropReq" class="secondary">Request a drop (J)</button>
       <button type="button" id="buyRefund" class="secondary" aria-pressed="false">Refund</button>
       <button id="buyClose" class="secondary">Close (B / Esc)</button>
     </div>

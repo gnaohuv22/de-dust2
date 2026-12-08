@@ -275,6 +275,8 @@ export class Game {
     });
     document.getElementById('buyClose').onclick = () => this.resume();
     document.getElementById('buyRefund').onclick = () => this.hud.setRefundMode(!this.hud.refundMode);
+    document.getElementById('buyRebuy').onclick = () => this.rebuy();
+    document.getElementById('buyDropReq').onclick = () => this.requestDrop();
   }
 
   // Esc that reached the page as a keydown, i.e. the pointer was not locked (menu open, or the lock
@@ -327,6 +329,7 @@ export class Game {
       case 'KeyG': this.ds++; break;
       case 'KeyE': this.useHeld = true; this.us++; break;
       case 'KeyY': case 'Enter': this.openChat(); break;
+      case 'KeyJ': this.requestDrop(); break;
     }
   }
 
@@ -363,7 +366,61 @@ export class Game {
     } else if (e.code === 'Backspace') {
       e.preventDefault();
       this.hud.buySelect(-1);
+    } else if (e.code === 'KeyR' && !e.repeat) { e.preventDefault(); this.rebuy(); }
+    else if (e.code === 'KeyJ' && !e.repeat) { e.preventDefault(); this.requestDrop(); }
+  }
+  // the gun the sim's pick-up would take: the nearest within reach (sim.updatePickups), not reserved for someone else
+  nearDrop() {
+    const s = this.snap, b = this.body;
+    let best = null, bd = Infinity;
+    for (const d of s.drops) {
+      if (d.kind !== 'gun' || (d.f && d.f !== this.myId) || Math.abs(d.y - b.y) > 1.5) continue;
+      const dist = Math.hypot(d.x - b.x, d.z - b.z);
+      if (dist <= PICKUP_RADIUS && dist < bd) { bd = dist; best = d; }
     }
+    return best;
+  }
+  // floating labels over the guns on the floor near me (name, ammo, who it is for), in sight only
+  updateDropTags(cam) {
+    const box = this.dropTagBox || (this.dropTagBox = document.getElementById('dropTags'));
+    if (!box) return;
+    const s = this.snap, me = this.me, pool = this.dropTagPool || (this.dropTagPool = []);
+    let n = 0;
+    if (s && me && me.alive && !this.ui) {
+      const e = cam.position, w = window.innerWidth, h = window.innerHeight, v = this.tmpTag || (this.tmpTag = new THREE.Vector3());
+      const names = new Map(s.players.map(p => [p.id, p.name]));
+      for (const d of s.drops) {
+        if (d.kind !== 'gun' || n >= 8) continue;
+        const dx = d.x - e.x, dy = d.y + 0.25 - e.y, dz = d.z - e.z, dist = Math.hypot(dx, dy, dz);
+        if (dist > 7 || dist < 0.3) continue;
+        v.set(d.x, d.y + 0.25, d.z).project(cam);
+        if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+        if (raycast(e.x, e.y, e.z, dx / dist, dy / dist, dz / dist, dist - 0.2)) continue;
+        let el = pool[n];
+        if (!el) { el = document.createElement('div'); el.className = 'dropTag'; box.appendChild(el); pool[n] = el; }
+        const W = WEAPONS[d.w];
+        const who = d.f ? (d.f === this.myId ? '<em class="mine">for you</em>' : `<em>for ${escapeHtml(names.get(d.f) || '?')}</em>`) : '';
+        const html = `${escapeHtml(W ? W.name : d.w)}${d.mag != null && W && W.slot <= 2 ? ` <small>${d.mag}/${d.res}</small>` : ''}${who}`;
+        if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
+        el.style.transform = `translate(${((v.x + 1) / 2 * w).toFixed(0)}px, ${((1 - v.y) / 2 * h).toFixed(0)}px) translate(-50%, -100%)`;
+        el.style.opacity = String(Math.min(1, (7 - dist) / 2));
+        el.hidden = false; n++;
+      }
+    }
+    for (let i = n; i < pool.length; i++) pool[i].hidden = true;
+  }
+  // ask the team for a primary (sim.requestDrop): the gun is the last primary I bought, else the team rifle
+  requestDrop() {
+    const me = this.me;
+    if (!me || !me.alive) return;
+    if (me.i1) { this.hud.notice('You already have a primary', this.time); return; }
+    this.conn.send({ t: 'dropreq', w: this.prefPrimary || undefined });
+  }
+  // buy again what I bought last round (in that order; items still owned are refused by the sim and skipped)
+  rebuy() {
+    const list = this.lastBuys || [];
+    if (!list.length) { this.hud.notice('Nothing to rebuy yet', this.time); return; }
+    for (const item of list) this.conn.send({ t: 'buy', item });
   }
   closeUi() {
     this.ui = null;
@@ -955,6 +1012,7 @@ export class Game {
     cam.updateMatrixWorld();
     const fwd = this.tmpV.set(0, 0, -1).applyQuaternion(cam.quaternion);
     this.sfx.setListener(cam.position, fwd);
+    this.updateDropTags(cam);
     // view model
     if (me.alive) {
       this.vm.setWeapon(wid, me.team);
@@ -1038,10 +1096,14 @@ export class Game {
     // (no defuse / blast-distance helpers: "Hold E to defuse", "Not enough time to defuse", "Get clear of the bomb")
     else if (canBuy) hint = 'Press B to buy';   // (the buy timer lives in the shop)
     else {
-      const d = s.drops.find(d => d.kind === 'gun' && Math.hypot(d.x - this.body.x, d.z - this.body.z) <= PICKUP_RADIUS && Math.abs(d.y - this.body.y) <= 1.5);   // same reach as the sim's pick-up
-      if (d) hint = `Press E to pick up ${WEAPONS[d.w].name}`;
+      const d = this.nearDrop();
+      if (d) {
+        const W = WEAPONS[d.w], held = me['i' + W.slot];
+        hint = held ? `Press E to swap your ${WEAPONS[held[0]]?.name || 'gun'} for the ${W.name}${d.mag != null ? ` (${d.mag}/${d.res})` : ''}` : `Press E to pick up the ${W.name}`;
+      }
     }
     if (s.phase === 'freeze' && me.alive) hint = 'Press B to buy';
+    if (canBuy && me.alive && !me.i1 && me.money < 2700) hint += ' · J to ask for a drop';
     if (document.pointerLockElement !== this.canvas && !this.ui) hint = 'Click to play';
     hud.hint(hint);
     if (me.pl >= 0) hud.progress('Planting the bomb…', me.pl);
@@ -1056,7 +1118,11 @@ export class Game {
     hud.overview(this.mapOpen && !this.ui, s, rv.p, rv, rv.yaw, this.visibleEnemies);
     if (this.ui === 'buy') {
       if (!me.alive) { this.closeUi(); }
-      else hud.renderBuy(me, canBuy, s.buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }));
+      else {
+        const reason = canBuy ? '' : s.buyLeft <= 0 ? 'Buy time is over' : 'You are outside your buy zone';
+        hud.renderBuy(me, canBuy, s.buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }), reason);
+        hud.renderBuyTeam(s, me);
+      }
     }
     const sb = this.sbEl;
     if (s.phase === 'gameover') sb.classList.remove('hidden');
@@ -1210,8 +1276,9 @@ export class Game {
         break;
       case 'hammer': this.sfx.hammer(mine ? null : this.posOf(e.id)); break;   // R8 cocking before the shot
       case 'switch': if (mine) this.sfx.deploy(); break;
-      case 'sell': if (mine) { this.sfx.buy(); this.scopeLevel = 0; } break;
-      case 'buy': if (mine) { this.sfx.buy(); this.prewarm(e.item); if (e.slot) { this.lastSlot = this.slot; this.slot = e.slot; this.scopeLevel = 0; } } break;
+      case 'sell': if (mine) { this.sfx.buy(); this.scopeLevel = 0; const rb = this.roundBuys || [], i = rb.lastIndexOf(e.item); if (i >= 0) rb.splice(i, 1); } break;
+      case 'buy': if (mine) { (this.roundBuys || (this.roundBuys = [])).push(e.item); if (WEAPONS[e.item]?.slot === 1) this.prefPrimary = e.item; }
+        if (mine) { this.sfx.buy(); this.prewarm(e.item); if (e.slot) { this.lastSlot = this.slot; this.slot = e.slot; this.scopeLevel = 0; } } break;
       case 'pickup':
         this.sfx.pickup(mine ? null : this.posOf(e.id));
         if (e.slot && (mine || e.id === this.specViewId)) {
@@ -1224,7 +1291,7 @@ export class Game {
         }
         break;
       case 'match_start': this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED<small>de_dust2 · first to ' + (Math.floor((this.snap?.maxRounds || 16) / 2) + 1) + ' rounds</small>', 3, t); break;
-      case 'round_start': this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(`ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
+      case 'round_start': if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(`ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
       case 'live': hud.center('GO GO GO!', 1.5, t); if (voice) say('Go go go'); break;
       case 'round_end': {
         if (this.snap) this.lastAliveRound = this.snap.round;   // no "last one alive" over the win banner (the C4 blast kills come after round_end)
@@ -1269,7 +1336,8 @@ export class Game {
         if (voice) say(w.toLowerCase());
         break;
       }
-      case 'chat': hud.chatMsg(e); break;
+      case 'chat': if (!e.tm || (me && me.team === e.team)) hud.chatMsg(e); break;   // (tm: team-only lines, e.g. drop requests)
+      case 'dropreq': if (mine && !e.by) hud.notice(`No teammate can afford to drop you a gun (${WEAPONS[e.w]?.name || '?'})`, t, 2.5); break;
       case 'join': if (!e.bot) hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} joined ${e.team}</i>`); break;
       case 'leave': hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} left</i>`); break;
       case 'team': { const p = this.players.get(e.id); if (p) hud.chat(`<i style="color:#aaa">${escapeHtml(p.name)} joined ${e.team}</i>`); break; }

@@ -539,8 +539,9 @@ export class Hud {
       : 'Right-click an item to refund it, or choose Refund and click the item.';
   }
 
-  renderBuy(me, canBuy, buyLeft, onBuy, onSell) {
+  renderBuy(me, canBuy, buyLeft, onBuy, onSell, reason = '') {
     $('buyMoney').textContent = me.money;
+    if ($('buyReason').textContent !== reason) $('buyReason').textContent = reason;
     const tb = $('buyTimerBox'), left = Math.ceil(buyLeft);
     $('buyTimer').textContent = canBuy ? left : '-'; tb.classList.toggle('low', canBuy && left <= 5); tb.classList.toggle('off', !canBuy);
     const grid = $('buyGrid');
@@ -569,8 +570,10 @@ export class Hud {
         const b = document.createElement('button');
         b.className = 'buyItem' + (owned ? ' owned' : '');
         b.innerHTML = `<b>${list.length}</b><i class="n">${it.name}${have ? ` <em>×${have}</em>` : ''}</i><span>$${price}</span>`;
-        b.title = buyTip(it);
         const canPurchase = canBuy && me.money >= price && !owned;
+        // why it can not be bought, first line of the tooltip
+        const why = this.refundMode || canPurchase ? '' : owned ? (it.type === 'grenade' ? 'Grenade limit reached' : 'Already owned') : !canBuy ? '' : `Need $${price - me.money} more`;
+        b.title = (why ? why + '\n' : '') + buyTip(it);
         if (!(this.refundMode ? canRefund : canPurchase)) b.classList.add('off');
         b.onclick = () => {
           if (this.refundMode) { if (canRefund) onSell(id); }
@@ -587,6 +590,22 @@ export class Hud {
       this.buyLists.push(list);
       grid.appendChild(col);
     });
+  }
+
+  // Team economy under the shop: each teammate's money and primary, the team total, and what a loss pays next round
+  // (CS loss bonus: $1400 + $500 per extra loss in a row, capped at 5).
+  renderBuyTeam(snap, me) {
+    const mates = snap.players.filter(p => p.team === me.team);
+    const streak = (snap.loss && snap.loss[me.team]) || 0;
+    const lossPay = 1400 + 500 * (Math.min(streak + 1, 5) - 1);
+    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay]);
+    const el = $('buyTeam');
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const total = mates.reduce((a, p) => a + p.money, 0);
+    el.innerHTML = mates.map(p => `<span class="tm${p.alive ? '' : ' dead'}"><b>${esc(p.name)}</b><span class="mo">$${p.money}</span>` +
+      `${p.i1 ? `<span class="gun">${esc(WEAPONS[p.i1[0]]?.name || p.i1[0])}</span>` : ''}</span>`).join('') +
+      `<span class="sum">Team $${total} · a loss pays +$${lossPay}</span>`;
   }
 
   // CS:GO-style Tab scoreboard. sbStats: Map id -> { a: assists, mvp } counted by the client from events;

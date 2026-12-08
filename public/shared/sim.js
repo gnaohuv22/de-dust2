@@ -297,6 +297,7 @@ export class Sim {
       case 'buy': this.buy(p, m.item); break;
       case 'sell': this.sell(p, m.item); break;
       case 'chat': this.emit({ type: 'chat', id, name: p.name, team: p.team, text: String(m.text || '').slice(0, 120) }); break;
+      case 'dropreq': this.requestDrop(p, m.w); break;
       case 'cmd': this.command(p, m); break;
     }
   }
@@ -435,6 +436,28 @@ export class Sim {
     if (this.drops.length > 40) this.drops.shift();
     this.emit({ type: 'buy', id: p.id, item, slot: 0 });
     return true;
+  }
+
+  // A player without a primary asks the team for a drop (J / the buy menu): the richest bot teammate who can still buy
+  // and afford the gun (w = the requester's preferred primary, else the team's rifle) buys it and drops it at the
+  // requester's feet (reserved for them, buyDrop). Team-only chat lines say who asked and who answered.
+  requestDrop(p, w) {
+    if (!p.alive || p.inv[1] || !this.canBuy(p)) return;
+    if (this.time < (p.dropReqUntil || 0)) return;
+    p.dropReqUntil = this.time + 3;
+    const W0 = Object.hasOwn(WEAPONS, w || '') ? WEAPONS[w] : null;
+    const item = W0 && W0.slot === 1 && W0.price && (!W0.team || W0.team === p.team) ? w : p.team === 'T' ? 'ak47' : 'm4a1s';
+    const price = WEAPONS[item].price;
+    const say = (q, text) => this.emit({ type: 'chat', id: q.id, name: q.name, team: q.team, text, tm: 1 });
+    say(p, `I need a drop (${WEAPONS[item].name})`);
+    if (this.drops.some(d => d.forId === p.id && this.time < d.forUntil)) return;
+    let giver = null;
+    for (const q of this.players.values()) {
+      if (q === p || !q.bot || !q.alive || q.team !== p.team || q.money < price || !this.canBuy(q)) continue;
+      if (!giver || q.money > giver.money) giver = q;
+    }
+    if (giver && this.buyDrop(giver, item, p)) { say(giver, `Dropping you one: ${WEAPONS[item].name}`); this.emit({ type: 'dropreq', id: p.id, by: giver.id, w: item }); }
+    else this.emit({ type: 'dropreq', id: p.id, by: 0, w: item });
   }
 
   // ------------------------------------------------------------- weapons
@@ -1198,7 +1221,8 @@ export class Sim {
       t: 'snap', time: r2(t), phase: this.phase, left: r2(Math.max(0, this.phaseEnd - t)), round: this.roundNum,
       score: this.score, players, bomb, maxRounds: this.cfg.maxRounds, ot: this.ot, otLen: this.cfg.otRounds,
       buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
-      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z) })),
+      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null) })),
+      loss: { ...this.lossStreak },
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
