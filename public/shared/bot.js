@@ -201,7 +201,8 @@ export const BOT_TUNING = { rushPlays: true, fallback: 'smart', peeks: true, foo
   // duel play (Normal / Hard): cStrafe = counter-strafe (input against the motion) to stop for a rifle shot; swingReact = a target crossing our view fast
   // (a wide swing) takes longer to react to (peeker's advantage); offAngle = a holder that got a kill steps off that angle for a moment instead of re-peeking it
   cStrafe: true, swingReact: true, offAngle: true,
-  ffAware: true, bodyAvoid: true,   // bodyAvoid: player collision - pass a teammate's body on its free side, a standing teammate steps aside (bodySteer)
+  ffAware: true, bodyAvoid: true, goalSpread: true,   // goalSpread: a hold spot a teammate already stands on / is nearer to is taken: hold a free cell beside it (spreadGoal)
+    // bodyAvoid: player collision - pass a teammate's body on its free side, a standing teammate steps aside (bodySteer)
     // grenade friendly fire (sim.cfg.nadeFriendlyFire): teammates' HE / fire count as hazards, and no HE / molotov onto a teammate (ffVeto)
   // T default 2 (Hard): defPlay = each default post is a varied spot near the post that still sees its lane, with info jiggles out of it; defStage = the committed
   // default regroups at the last stretch before the scouted site and goes in together; siteSweep = Ts reaching a quiet site split up (clear the corners / hold a
@@ -4273,9 +4274,13 @@ export class Bot {
         if (this.lastSeenPos) this.lookAt(this.lastSeenPos, dt, 6);
       } else {
         this.objective(dt);
-        if (this.yieldReq && t < this.yieldReq.until && BOT_TUNING.bodyAvoid && !p.planting && !p.defusing && !this.throwing && walkable(p.pos.x + this.yieldReq.x * 0.8, p.pos.z + this.yieldReq.z * 0.8)) {
-          this.wish = { x: this.yieldReq.x, z: this.yieldReq.z, speed: 2.5, jump: false };   // (bodyAvoid: a teammate is pushing into us: a step aside)
+        if (this.yieldReq && t < this.yieldReq.until && BOT_TUNING.bodyAvoid && !p.planting && !p.defusing && !this.throwing) {
+          if (walkable(p.pos.x + this.yieldReq.x * 0.8, p.pos.z + this.yieldReq.z * 0.8)) this.wish = { x: this.yieldReq.x, z: this.yieldReq.z, speed: 2.5, jump: false };   // (bodyAvoid: a teammate is pushing into us: a step aside)
+          else if (BOT_TUNING.goalSpread) this.yieldAway(this.yieldReq);   // (no room to the side - a door gap, a 1-cell corridor: hold somewhere off its way instead)
         }
+        const YM = this.yieldMove;   // (the walk to the yieldAway cell: also for holds 'where I stand' - ecoWait / grpWait - that have no fixed spot to move)
+        if (YM && (t > YM.until || this.exMode !== 'hold' || p.planting || p.defusing || this.throwing || (this.enemy && this.visible))) this.yieldMove = null;
+        else if (YM) { const dx = YM.pt[0] - p.pos.x, dz = YM.pt[1] - p.pos.z, d = Math.hypot(dx, dz); if (d > 0.3) this.wish = { x: dx / d, z: dz / d, speed: Math.min(4, 1 + d * 2), jump: false }; else if (this.wish && this.exMode === 'hold') this.wish = { ...this.wish, speed: 0 }; }
         if (this.ppSpray) this.sprayAt(this.ppSpray, dt);
         this.preFire(dt);
         if (this.pf) { /* the burst owns the aim */ }
@@ -5967,10 +5972,61 @@ export class Bot {
       if (walkable(p.pos.x + sx * 0.8, p.pos.z + sz * 0.8)) { w.x = sx; w.z = sz; bump('body.steer'); }
       if (ahead < 0.9 && q.brain && Math.hypot(q.vel.x, q.vel.z) < 0.5 && !q.planting && !q.defusing && !(q.brain.enemy && q.brain.visible)) {
         if (!q.brain.yieldReq || t > q.brain.yieldReq.until) bump('body.yield');
-        q.brain.yieldReq = { x: -this.wish.z * -side, z: this.wish.x * -side, until: t + 0.5 };   // (the other way from where we pass)
+        q.brain.yieldReq = { x: -this.wish.z * -side, z: this.wish.x * -side, until: t + 0.5, from: [p.pos.x, p.pos.z], dir: [this.wish.x, this.wish.z] };   // (the other way from where we pass)
       }
       break;
     }
+  }
+  // goalSpread (player collision): two bots sent to one hold spot press into each other. The spot belongs to the teammate standing on it
+  // or nearer to it; the other holds the best free cell 1-1.8 m beside it (walkable, same floor, sees the spot, sees the watch if it can).
+  spreadGoal(goal, watch) {
+    const p = this.p, sim = this.sim, t = sim.time, k = goal[0] + ',' + goal[1], S = this.spread;
+    if (S && S.k === k && t < S.until) return S.pt;
+    const dMe = dist2(p.pos.x, p.pos.z, goal[0], goal[1]), mates = [];
+    let taken = false;
+    for (const q of sim.players.values()) {
+      if (q === p || !q.alive || q.team !== p.team || Math.abs(q.pos.y - p.pos.y) > 2) continue;
+      mates.push(q);
+      const dq = dist2(q.pos.x, q.pos.z, goal[0], goal[1]), g = q.brain && q.brain.pathGoal;
+      if ((dq < 0.7 && Math.hypot(q.vel.x, q.vel.z) < 1) || (g && dist2(g[0], g[1], goal[0], goal[1]) < 0.6 && dq < dMe)) taken = true;
+    }
+    if (!taken) { this.spread = { k, pt: null, until: t + 0.5 }; return null; }
+    const gh = heightAt(goal[0], goal[1]), w = watch && watch[0];
+    let best = null, bs = -Infinity;
+    for (const r of [1.0, 1.4, 1.8]) for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2, x = goal[0] + Math.cos(a) * r, z = goal[1] + Math.sin(a) * r;
+      if (!walkable(x, z) || Math.abs(heightAt(x, z) - gh) > 0.5) continue;
+      if (mates.some(q => dist2(q.pos.x, q.pos.z, x, z) < 0.9 || (q.brain && q.brain.pathGoal && dist2(q.brain.pathGoal[0], q.brain.pathGoal[1], x, z) < 0.9))) continue;
+      if (!sim.los([goal[0], gh + 1.5, goal[1]], [x, gh + 1.5, z])) continue;
+      const sees = w ? sim.los([x, gh + 1.62, z], [w[0], heightAt(w[0], w[1]) + 1.5, w[1]]) : false;
+      const sc = (sees ? 3 : 0) - r - dist2(p.pos.x, p.pos.z, x, z) * 0.15;
+      if (sc > bs) { bs = sc; best = [x, z]; }
+    }
+    bump(best ? 'body.spread' : 'body.spreadNone');
+    this.spread = { k, pt: best, until: t + (best ? 3 : 1) };
+    return best;
+  }
+  // goalSpread: a standing holder a teammate presses into with no room to step aside (a door gap) holds the nearest free cell off the passer's way
+  // (5 m along its walk, >= 1.1 m from it, not back through the passer) for 4 s, through the same spread slot the hold goal reads
+  yieldAway(Y) {
+    const p = this.p, sim = this.sim, t = sim.time;
+    if (!Y.from || this.exMode !== 'hold' || (this.yieldMove && t < this.yieldMove.until)) return;
+    const [fx, fz] = Y.from, [dx, dz] = Y.dir, h = heightAt(p.pos.x, p.pos.z), g = this.pathGoal || [p.pos.x, p.pos.z];
+    let best = null, bs = Infinity;
+    for (const r of [1.2, 1.8, 2.4, 3.0]) for (let i = 0; i < 16; i++) {
+      const a = i / 16 * Math.PI * 2, x = p.pos.x + Math.cos(a) * r, z = p.pos.z + Math.sin(a) * r;
+      if (!walkable(x, z) || Math.abs(heightAt(x, z) - h) > 0.5) continue;
+      if ((x - p.pos.x) * dx + (z - p.pos.z) * dz < -0.3) continue;
+      const rx = x - fx, rz = z - fz, al = Math.max(0, Math.min(5, rx * dx + rz * dz));
+      if (Math.hypot(rx - dx * al, rz - dz * al) < 1.1) continue;
+      if (!sim.los([p.pos.x, h + 1.5, p.pos.z], [x, h + 1.5, z])) continue;
+      const sc = r + dist2(x, z, g[0], g[1]) * 0.3;
+      if (sc < bs) { bs = sc; best = [x, z]; }
+    }
+    bump(best ? 'body.yieldAway' : 'body.yieldNone');
+    if (!best) return;
+    this.yieldMove = { pt: best, until: t + 3 };
+    if (this.holdKey) this.spread = { k: this.holdKey, pt: best, until: t + 4, yield: true };
   }
   ffVeto(T) {
     const W = WEAPONS[T.id], p = this.p, sim = this.sim;
@@ -7137,6 +7193,8 @@ export class Bot {
     if (this.leakFix && (this.leakFix.g !== gkey || t > this.leakFix.until)) this.leakFix = null;
     // stepped off the spot to stop leaking a limb to a known enemy (threatLeak): stand there instead, carefully
     if (this.leakFix && this.leakFix.pt && o.mode === 'hold') o = { ...o, goal: this.leakFix.pt, precise: true, tol: Math.min(o.tol || 0.9, 0.6) };
+    if (BOT_TUNING.goalSpread && o.mode === 'hold' && !o.precise && this.sk.tac >= 1) { this.holdKey = o.goal[0] + ',' + o.goal[1]; const g2 = this.spreadGoal(o.goal, o.watch); if (g2) o = { ...o, goal: g2 }; }
+    else this.holdKey = null;
     const { goal, mode, watch } = o;
     this.exMode = mode;
     const W = WEAPONS[sim.curWeaponId(p)];
