@@ -311,3 +311,25 @@ export function penetrate(hit, dir, budget) {
   if (obstruction) return null;
   return { ...exit, len: exit.t, cost: hit.density * exit.t };
 }
+
+// Player-vs-player collision: bodies are upright cylinders (PHYS.radius, stand / crouch height). After a move,
+// pushOutOfBodies moves b out of every other body it overlaps (horizontally, where their heights overlap) and drops
+// the velocity heading into it, so nobody walks through another player's model. A push the world would block is
+// skipped (no shoving a player into a wall). others: [{x, y, z, crouch}] (b itself must not be in the list).
+export function pushOutOfBodies(b, others) {
+  const P = PHYS, min = P.radius * 2;
+  const hb = b.crouch ? P.headCrouch : P.headStand;
+  for (const o of others) {
+    const ho = o.crouch ? P.headCrouch : P.headStand;
+    if (b.y >= o.y + ho - 0.05 || o.y >= b.y + hb - 0.05) continue;   // one is above the other
+    let dx = b.x - o.x, dz = b.z - o.z, d = Math.hypot(dx, dz);
+    if (d >= min) continue;
+    const push = min - d;
+    if (d < 1e-4) { dx = 1; dz = 0; } else { dx /= d; dz /= d; }   // exactly stacked: any direction
+    const nx = b.x + dx * push, nz = b.z + dz * push;
+    const step = b.onGround ? P.stepH : P.airStepH;
+    if (!blockedAt(nx, nz, b.y, step, P.radius, hb)) { b.x = nx; b.z = nz; }
+    const into = b.vx * dx + b.vz * dz;
+    if (into < 0) { b.vx -= into * dx; b.vz -= into * dz; }
+  }
+}

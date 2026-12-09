@@ -2,7 +2,7 @@
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
-import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
 const DEG = Math.PI / 180;
@@ -12,7 +12,7 @@ const BOT_NAMES = ['Albert', 'Crusher', 'Dusty', 'Elvis', 'Finn', 'Gunner', 'Han
 export const DEFAULTS = {
   freezeTime: 15, roundTime: 115, bombTime: 40, plantTime: 3.2, defuseTime: 10, defuseKitTime: 5,
   buyTime: 20, roundEndDelay: 5, maxRounds: 16, startMoney: 800, maxMoney: 16000,
-  quota: 5, difficulty: 'normal', friendlyFire: false,
+  quota: 5, difficulty: 'normal', friendlyFire: false, nadeFriendlyFire: true,   // (nadeFriendlyFire: HE and fire hurt teammates too; bullets / knife follow friendlyFire)
   otRounds: 6, otMoney: 10000,   // overtime: MR3 periods with $10,000 at the start of every OT half (otRounds 0 = a draw stays a draw)
   penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
 };
@@ -666,7 +666,7 @@ export class Sim {
       for (const q of this.players.values()) {
         if (!q.alive || Math.abs(q.pos.y - f.y) > 1.2) continue;
         if (!f.set.has(Math.floor(q.pos.z) * SIZE + Math.floor(q.pos.x))) continue;
-        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire) continue;
+        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire && !this.cfg.nadeFriendlyFire) continue;
         this.damage(q, owner, W.damage * 0.2, 'chest', W, null, 'fire');
         if (q.alive && q.team === 'T' && owner?.brain && owner.team === 'CT' && this.phase === 'live' && !this.bomb) {
           teamBrain(this, 'CT').noteLongBurn(f, q);
@@ -690,7 +690,7 @@ export class Sim {
       this.emit(ev);
       for (const q of this.players.values()) {
         if (!q.alive) continue;
-        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire) continue;
+        if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire && !this.cfg.nadeFriendlyFire) continue;
         const cy = q.pos.y + 1.0, d = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z);
         if (d > W.radius) continue;
         const o = [g.x, g.y + 0.15, g.z];
@@ -1127,6 +1127,13 @@ export class Sim {
     return false;
   }
 
+  // the other living players as collision bodies (pushOutOfBodies)
+  bodiesExcept(p) {
+    const out = [];
+    for (const q of this.players.values()) if (q !== p && q.alive) out.push({ x: q.pos.x, y: q.pos.y, z: q.pos.z, crouch: !!q.crouch });
+    return out;
+  }
+
   // ------------------------------------------------------------- main loop
   update(dt) {
     this.time += dt;
@@ -1155,6 +1162,7 @@ export class Sim {
         if (tm < 1 && wish.speed > 0) wish = { ...wish, speed: wish.speed * tm };
         const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch };
         moveBody(b, canMove ? wish : { x: 0, z: 0, speed: 0, jump: false }, dt);
+        pushOutOfBodies(b, this.bodiesExcept(p));   // (player collision: no walking through another model)
         p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam;
       }
       if (p.pos.y < -20) { this.kill(p, null, 'world', false); continue; }

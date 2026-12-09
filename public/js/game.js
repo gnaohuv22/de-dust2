@@ -11,7 +11,7 @@ import { Hud, XH_DEFAULT, gearText } from './hud.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
-import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
+import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
 import { PICKUP_RADIUS } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
@@ -746,7 +746,8 @@ export class Game {
     if (me.alive) {
       // fixed sub-steps for consistent physics
       let rem = dt;
-      while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); rem -= st; if (b.landed > 6) this.sfx.land(null, floorSurfaceAt(b.x, b.z, b.y)); }
+      const bodies = this.otherBodies();   // (player collision: the other living players where we see them)
+      while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); pushOutOfBodies(b, bodies); rem -= st; if (b.landed > 6) this.sfx.land(null, floorSurfaceAt(b.x, b.z, b.y)); }
       const hs = Math.hypot(b.vx, b.vz);
       if (b.onGround && hs > 3.2 && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc = 0; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
     }
@@ -764,6 +765,18 @@ export class Game {
     if (W.inacc) this.shotInacc *= Math.exp(-dt / W.inacc.recover);
     if (this.rezoom && this.time >= this.rezoomAt) { if (WEAPONS[wid].scope && me.alive) this.scopeLevel = this.rezoom; this.rezoom = 0; }
     if (!me.alive) this.scopeLevel = 0;
+  }
+
+  // the other living players as collision bodies, at the positions their models are drawn (what we walk into)
+  otherBodies() {
+    const out = [], s = this.snap;
+    if (!s) return out;
+    for (const p of s.players) {
+      if (!p.alive || p.id === this.myId) continue;
+      const m = this.models.get(p.id), r = m && m.root.position;
+      out.push(r ? { x: r.x, y: r.y, z: r.z, crouch: !!p.crouch } : { x: p.x, y: p.y, z: p.z, crouch: !!p.crouch });
+    }
+    return out;
   }
 
   sendInput() {
