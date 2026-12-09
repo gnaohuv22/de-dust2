@@ -579,6 +579,14 @@ TACTICS.longOpening = {
   trade: [65.25, 59.75],
   wait: [64.25, 61.25],
   exit: [66.25, 53.25],
+  // longPop (bot.js): two pop-flashes from flashFrom (standing eye), found by searching throws with the real grenade physics and
+  // scoring the pop with the sim's blind rule: CT eyes at TACTICS.ctPlan.long.holds / fall watching the doors blinded, no T in the
+  // tunnel (entry at `cover`, trade, thrower) blinded. flash1 = best on the doors-side holds, flash2 = best on the deep spots, 4 m+ apart.
+  // With two flashes the second follows right after the first and the entry swings on the second pop (both pop before anyone is out).
+  flash1: { yaw: -0.3659, pitch: 0, str: 1, pop: [69.72, 2.53, 53.35] },   // (worst case over +-0.25 m stance / +-0.02 rad aim: 3.9 s on the holds, 2.2 s deep, no T)
+  flash2: { yaw: -0.3659, pitch: 0, str: 1, pop: [69.72, 2.53, 53.35] },   // (no other throw is that robust: the same pop again re-blinds ~1 s later)
+  cover: [66.0, 54.5],     // the entry's last covered spot: the pop is not visible from it
+  minPop: 9.5,             // the first pop is not before this (s of the round) unless a CT is known at Long: the CTs are in place by then
 };
 // Set a crossfire from the CT side. Even the forward positions keep the
 // squad on this side of the narrow gap between the Mid door leaves.

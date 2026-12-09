@@ -44,6 +44,7 @@ const SKILLS = {
     go: 0.7, goCT: 0.357, pass: [3.5, 6.5], passMid: [5, 10], micro: [2.2, 4], repoMin: 4, fb: [0.6, 1.4], smokeHold: 0.3, smokeWait: [1.5, 3], peekRate: 2, jumpPeek: 0.25,
     probe: 0.45, probeCd: [5, 9], sret: 0.9, srelo: 0.7, rail: 0.9, dgGate: 2.0, wsw: [5, 7] },
 };
+const LONG_ZONES = new Set(['longA', 'longside', 'ldoors']);   // (longPop: a CT known here times the first pop)
 const SOUND_ZONES = { A: ['longA', 'longside', 'ldoors', 'short', 'stairs', 'ashort'], B: ['upper', 'tunent', 'btun'] };   // (fix 4, soundRot: the TACTICS.zones a site is approached through)
 const SHORT_ZONES = new Set(['cat', 'short', 'stairs', 'ashort']);
 const B_TUNNEL = TACTICS.entries.find(entry => entry.name === 'B Tunnel');
@@ -63,6 +64,15 @@ const RETREAT_T = 12;                                // Ts start backing out of 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const dist2 = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+// a walkable cell within r of (cx, cz), at least rmin away, whose eye sees the target (head height); null when none of the tries does
+function losSpot(sim, cx, cz, r, target, rmin = 0, tries = 14) {
+  for (let i = 0; i < tries; i++) {
+    const c = randomWalkableIn({ x0: cx - r, z0: cz - r, x1: cx + r, z1: cz + r }), d = dist2(c[0], c[1], cx, cz);
+    if (d > r * 1.3 || d < rmin) continue;
+    if (sim.los([c[0], heightAt(c[0], c[1]) + 1.62, c[1]], [target[0], heightAt(target[0], target[1]) + 1.5, target[1]])) return c;
+  }
+  return null;
+}
 const inR = (r, x, z) => x >= r[0] && x < r[2] && z >= r[1] && z < r[3];
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const FIRE_NADE = { T: 'molotov', CT: 'incgrenade' };
@@ -184,7 +194,23 @@ export const BOT_TUNING = { rushPlays: true, fallback: 'smart', peeks: true, foo
   ecoLess: true, ecoFullT: 3300, ecoFullCT: 3500, ecoForce: 2300,
   // callouts = bots tell a human teammate in team chat (and voice) where they see enemies and what killed them;
   // tSiteMemory = Normal / Hard T bots pick the site from what this half taught them (wins per site, CTs seen early per site, not the same site again and again)
-  callouts: true, tSiteMemory: true };
+  callouts: true, tSiteMemory: true,
+  // longPop = the T Long opening uses the baked pop-flashes (TACTICS.longOpening.flash1 / flash2, the second one ~1 s later when the thrower has two),
+  // times the first pop to the CTs being at Long, and swings the entry from its covered spot as the flash pops (off = the old planned throw and walk-out)
+  longPop: true,
+  // duel play (Normal / Hard): cStrafe = counter-strafe (input against the motion) to stop for a rifle shot; swingReact = a target crossing our view fast
+  // (a wide swing) takes longer to react to (peeker's advantage); offAngle = a holder that got a kill steps off that angle for a moment instead of re-peeking it
+  cStrafe: true, swingReact: true, offAngle: true,
+  ffAware: true, bodyAvoid: true,   // bodyAvoid: player collision - pass a teammate's body on its free side, a standing teammate steps aside (bodySteer)
+    // grenade friendly fire (sim.cfg.nadeFriendlyFire): teammates' HE / fire count as hazards, and no HE / molotov onto a teammate (ffVeto)
+  // T default 2 (Hard): defPlay = each default post is a varied spot near the post that still sees its lane, with info jiggles out of it; defStage = the committed
+  // default regroups at the last stretch before the scouted site and goes in together; siteSweep = Ts reaching a quiet site split up (clear the corners / hold a
+  // CT rotation exit off-angle for a pick / cover) instead of all walking to one spot
+  // (defJiggle: the info jiggles out of the post; off: a lone T jiggling with no trade gave the CTs free opening picks, T rounds 62% -> 50% in the bench)
+  defPlay: true, defJiggle: false, defStage: true, siteSweep: true, sweepClear: false,
+  // tDefault = Hard Ts (full / force buys, ~half the rounds that are no rush / bait / Long play) open with a default: spread to safe info posts (Long, Top Mid, B tunnels, Mid),
+  // read the CTs, and commit together to the site that showed fewer of them - at 28-38 s, or 2 s after an opening pick, or at once after losing two (planDefault / defaultEval)
+  tDefault: true, tDefaultP: 0.6 };
 // batch B data: where a T AWPer holds a lane (all walkable, LOS to every watch point standing: maprework/bots/rotate/awpprobe.mjs), where a CT AWPer may hold, the Mid rectangle a smoke counts in
 const T_AWP = {
   mid: [{ pos: mapTacticPoint(44.5, 52.5), watch: [mapTacticPoint(43.5, 28.5), mapTacticPoint(44, 31), mapTacticPoint(44.5, 36)] }, { pos: mapTacticPoint(43.5, 56.5), watch: [mapTacticPoint(43.5, 28.5), mapTacticPoint(44, 31), mapTacticPoint(44.5, 36)] }],   // Top Mid / the T passage: the whole Mid lane to the Doors gap
@@ -858,6 +884,15 @@ export function botKillHook(sim, v, a, weapon, hs) {
     if (rl && rl.roam) { bump('ctRoam.died'); if (!tb.members().some(q => q !== v && dist2(q.pos.x, q.pos.z, v.pos.x, v.pos.z) < 15)) bump('ctRoam.diedAlone'); }
   }
   if (!enemyKill) return;
+  { const sj = (b) => b && b.sweep && b.sweep.round === sim.liveStart && b.sweep.job0;   // (siteSweep counters: kills / deaths of the bots on a sweep job this round)
+    const ka = sj(a.brain), kv = sj(v.brain);
+    if (ka) bump('sweep.kill.' + ka); if (kv) bump('sweep.death.' + kv); }
+  if (BOT_TUNING.offAngle && a.brain && a.brain.sk.tac >= 1 && (a.brain.holding || (a.team === 'T' && sim.bomb)) && !a.brain.urgent() && WEAPONS[weapon] && !WEAPONS[weapon].melee) {
+    // a holder that just got a kill: the trade is coming at this exact spot, so off the angle for a moment and take the swing from somewhere else
+    const B = a.brain;
+    B.offAngle = { until: sim.time + rnd(1.3, 2.4), x: v.pos.x, z: v.pos.z };
+    B.retreat = null; bump('duel.offAngle');
+  }
   tb.deathCall(v, a, weapon);
   tb.report('hit', a.pos.x, a.pos.z, a.id, 1, a.vel.x, a.vel.z, a.pos.y);
   if (v.team === 'T' && BOT_TUNING.tPlantMemory && tb.tac() >= 1) tb.thrNote('hit', a.pos.x, a.pos.z, a.id, a.vel.x, a.vel.z, a.pos.y, [v.pos.x, v.pos.z]);   // (batch D: the place the mate fell and the killer's heading stay news for thrLife s)
@@ -3192,7 +3227,9 @@ class TeamBrain {
     if (longGroup.length >= 2 || P0.rush === 'Long rush') this.lastLongOpening = sim.roundNum;
     if (this.tac() >= 1 && P0.cur === 'A' && !P0.bait && P0.switchAt === Infinity && longGroup.length >= 2) {
       const ready = longGroup.filter(q => !sniperOf(q));
-      const thrower = ready.find(q => q.nades.flashbang > 0 && ready.some(o => o !== q && !o.c4));
+      // (longPop: the thrower is the rear of the group - the furthest from the Long entry - and one with two flashes first; the others swing and trade)
+      const rear = BOT_TUNING.longPop ? ready.slice().sort((a, b) => (b.nades.flashbang >= 2) - (a.nades.flashbang >= 2) || dist2(b.pos.x, b.pos.z, ...LONG_ENTRY) - dist2(a.pos.x, a.pos.z, ...LONG_ENTRY)) : ready;
+      const thrower = rear.find(q => q.nades.flashbang > 0 && ready.some(o => o !== q && !o.c4));
       const entry = ready.filter(q => !q.c4 && q !== thrower).sort((a, b) => b.pos.x - a.pos.x)[0];
       if (thrower && entry) {
         const trade = ready.find(q => q !== entry && q !== thrower && !q.c4) || thrower;
@@ -3200,11 +3237,113 @@ class TeamBrain {
           trade: trade.id, until: t + 17, popAt: 0, nextTry: t, tries: 0 };
       }
     }
+    const kind = this.roundKind();
+    if (BOT_TUNING.tDefault && sim.cfg.difficulty === 'hard' && (kind === 'full' || kind === 'force') && !antiT && !P0.rush && !P0.bait && !P0.longExec &&
+        style !== 'fake' && bots.length >= 3 && Math.random() < BOT_TUNING.tDefaultP) this.planDefault(bots);
+  }
+  // ---- tDefault: the info-first opening (Hard). Posts are the first via points of the routes (the edge of each area, still on
+  // the T side) - Long (covered spot in the doors), Top Mid, the B tunnels entrance, Mid - filled in that order of value, nearest bot
+  // first; the C4 carrier takes the B or Top Mid post (never alone on Long / Mid). No lurk, no route until the commit.
+  planDefault(bots) {
+    const P = this.plan, R = TACTICS.routes, D = TACTICS.longOpening;
+    const viaOf = (site, name) => (R[site].find(r => r.name === name) || {}).via;
+    const posts = [
+      { key: 'B', pos: viaOf('B', 'tunnels')[0], watch: [viaOf('B', 'tunnels')[1]], safe: true },
+      { key: 'long', pos: D.cover, watch: [D.exit], safe: false },
+      { key: 'top', pos: viaOf('A', 'short')[0], watch: [viaOf('A', 'short')[1], viaOf('B', 'mid')[0]], safe: true },
+      { key: 'mid', pos: viaOf('B', 'mid')[0], watch: [viaOf('B', 'mid')[1]], safe: false },
+      { key: 'B2', pos: viaOf('B', 'tunnels')[0], watch: [viaOf('B', 'tunnels')[1]], safe: true },
+    ];
+    const free = bots.slice(), out = new Map();
+    const carrier = free.find(q => q.c4);
+    for (const post of posts) {
+      if (!free.length) break;
+      let pickQ = null, bd = Infinity;
+      for (const q of free) {
+        if (q === carrier && !post.safe) continue;
+        const d = dist2(q.pos.x, q.pos.z, post.pos[0], post.pos[1]);
+        if (d < bd) { bd = d; pickQ = q; }
+      }
+      if (!pickQ) continue;
+      free.splice(free.indexOf(pickQ), 1);
+      out.set(pickQ.id, post);
+    }
+    for (const q of bots) {
+      const r = this.roles.get(q.id), post = out.get(q.id);
+      if (!r) continue;
+      r.def = post ? { pos: post.pos, watch: post.watch, key: post.key } : { pos: posts[0].pos, watch: posts[0].watch, key: 'B' };
+      if (BOT_TUNING.defPlay) { const v = losSpot(this.sim, r.def.pos[0], r.def.pos[1], 2.5, r.def.watch[0]); r.def.home = r.def.pos; if (v) { r.def.pos = v; bump('tDefault.vary'); } }   // (not the same cell every round)
+      r.lurk = null;
+    }
+    P.style = 'default'; P.switchAt = Infinity;
+    P.def = { commitAt: this.sim.liveStart + (BOT_TUNING.defStage ? rnd(30, 40) : rnd(28, 38)), done: false, pickAt: 0, ctDead0: teamBrain(this.sim, 'CT').deaths.length };
+    BOT_STATS.tPlans.default = (BOT_STATS.tPlans.default || 0) + 1;
+  }
+  // the CTs the default found per site: unique CTs seen / heard (zone weights), our deaths there (x1.5), CTs we killed there (-1)
+  defaultRead() {
+    const sim = this.sim, t = sim.time, E = { A: 0, B: 0 };
+    for (const c of this.recentEnemies(20)) for (const s of ['A', 'B']) E[s] += (c.zone?.w[s] || 0) * (c.kind === 'see' || c.kind === 'hit' ? 1 : 0.6);
+    for (const d of this.deaths) if (t - d.t < 30) { const z = zoneOf(d.x, d.z); for (const s of ['A', 'B']) E[s] += 1.5 * (z?.w[s] || 0); }
+    for (const d of teamBrain(sim, 'CT').deaths) if (t - d.t < 30) { const z = zoneOf(d.x, d.z); for (const s of ['A', 'B']) E[s] -= (z?.w[s] || 0); }
+    return E;
+  }
+  defaultEval() {
+    const P = this.plan, D = P.def, sim = this.sim, t = sim.time;
+    const ctDead = teamBrain(sim, 'CT').deaths.length - D.ctDead0, lost = this.deaths.length;
+    if (ctDead > 0 && !D.pickAt) D.pickAt = t;   // an opening pick: go while they are a player down
+    const why = t >= D.commitAt ? 'time' : D.pickAt && t >= D.pickAt + 2 ? 'pick' : lost >= 2 ? 'lost' : sim.phaseEnd - t < 70 ? 'late' : null;
+    if (!why) return;
+    const E = this.defaultRead(), site = Math.abs(E.A - E.B) < 0.4 ? sim.plan.site : E.A < E.B ? 'A' : 'B';
+    D.done = true; D.why = why; P.site = P.cur = site; P.rotated = true;   // (a committed default does not rotate again on the usual stall rule)
+    for (const q of this.members()) {
+      const r = this.roles.get(q.id);
+      if (!r) continue;
+      // the route of the site whose first via point is nearest to where the bot stands (the Long post goes Long, the B post goes tunnels...)
+      let best = null, bd = Infinity;
+      for (const R of TACTICS.routes[site]) { const d = pathLenVia([q.pos.x, q.pos.z], [], R.via[R.via.length - 1]); if (d < bd) { bd = d; best = R; } }
+      r.def = null; r.route = best ? best.via.slice() : []; r.lurk = null;
+      while (r.route.length > 1 && dist2(q.pos.x, q.pos.z, r.route[0][0], r.route[0][1]) < 3) r.route.shift();
+      // defStage: the last via before the site is where this bot waits for the rest (a route already that close has no stage)
+      r.goAt = 0; r.stage = BOT_TUNING.defStage && why === 'time' && r.route.length >= 2 ? this.coverStage(r.route, site) : null;
+    }
+    if (BOT_TUNING.defStage && why === 'time') { D.stageBy = t + 6; D.go = 0; }   // (a timed commit regroups before the hit; after a pick / two losses the team goes at once - waiting there cost default rounds 53% -> 39%)
+    bump('tDefault.commit.' + why); bump('tDefault.site.' + site);
+  }
+  // defStage: where a committed bot waits - the latest via before the site that no CT hold / peek spot of that site sees (eye to chest), else a hidden cell
+  // within 4 m of it; the via itself as a last resort. The stage is inserted into the route (it may be a new cell next to a via).
+  coverStage(route, site) {
+    const sim = this.sim, eyes = (HOLDS[site] || []).map(h => h.pos).concat(TACTICS.peeks.filter(k => k.area === site).map(k => k.pos), SPOTS[site].hold);
+    const hidden = (c) => eyes.every(e => !sim.los([e[0], heightAt(e[0], e[1]) + 1.62, e[1]], [c[0], heightAt(c[0], c[1]) + 1.1, c[1]]));
+    for (let i = route.length - 2; i >= 0; i--) {
+      if (hidden(route[i])) return route[i];
+      for (let k = 0; k < 14; k++) {
+        const c = randomWalkableIn({ x0: route[i][0] - 4, z0: route[i][1] - 4, x1: route[i][0] + 4, z1: route[i][1] + 4 });
+        if (dist2(c[0], c[1], route[i][0], route[i][1]) <= 4.5 && hidden(c) && isFinite(pathLenVia(c, [], route[i]))) { route.splice(i + 1, 0, c); bump('tDefault.stageCover'); return c; }
+      }
+    }
+    bump('tDefault.stageOpen');
+    return route[route.length - 2];
   }
   evaluateT() {
     const P = this.plan, sim = this.sim, t = sim.time;
     if (!P) return;
     if (sim.bomb && !this.plantedSite) this.plantedSite = sim.bomb.site;
+    if (P.def && !P.def.done) { this.defaultEval(); return; }
+    if (P.def && P.def.stageBy && !P.def.go) {   // defStage: everyone at its stage (or out of time / already fighting at the site): go together
+      const D = P.def, mem = this.members();
+      const ready = mem.every(q => { const r = this.roles.get(q.id); return !r || !r.stage || !r.route.includes(r.stage) || dist2(q.pos.x, q.pos.z, r.stage[0], r.stage[1]) < 3.5; });
+      const sc = center(SITES[P.cur]), fight = mem.some(q => q.brain && q.brain.enemy && q.brain.visible && dist2(q.pos.x, q.pos.z, sc[0], sc[1]) < 28);   // (a fight at the site itself; a duel elsewhere on the map is no reason to go early)
+      if (ready || fight || t >= D.stageBy || sim.phaseEnd - t < 35) {
+        D.go = t; bump('tDefault.go.' + (ready ? 'ready' : fight ? 'fight' : 'time'));
+        // one hit, not a trickle: a bot with a shorter way left waits that much longer at its stage (<= 6 s), so the group reaches the site together
+        if (!fight) {
+          const sc = center(SITES[P.cur]), rem = new Map();
+          for (const q of mem) { const r = this.roles.get(q.id); if (r && r.stage && r.route.includes(r.stage) && dist2(q.pos.x, q.pos.z, r.stage[0], r.stage[1]) < 3.5) { const L = pathLenVia([q.pos.x, q.pos.z], r.route.slice(r.route.indexOf(r.stage) + 1), sc); if (isFinite(L)) rem.set(q.id, L); } }
+          const mx = Math.max(0, ...rem.values());
+          for (const [id, L] of rem) { const r = this.roles.get(id); r.goAt = t + Math.min(3, (mx - L) / 5); }
+        }
+      }
+    }
     this.pmEval();
     if (P.bait) { if (!P.bait.decided) this.baitRead(P.bait); else if (P.bait.out === 'rotate' && !P.bait.counted && sim.bomb) { P.bait.counted = true; if (sim.bomb.site === P.bait.site) bump('bait.rotateDone'); } }
     if (t >= P.switchAt) {
@@ -3323,6 +3462,8 @@ class TeamBrain {
 const FIRE_CLEAR = NADE.fireRadius + 2.5;            // post-plant fire targets stay this far from the bomb (flames + landing error)
 const FIRE_DPS = WEAPONS.molotov.damage;            // the sim ticks damage*0.2 every 0.2 s
 const HE_AVOID = WEAPONS.hegrenade.radius + 1;
+// do a teammate's HE / molotov hurt us (sim.cfg.nadeFriendlyFire: grenades hurt the own team even with bullet friendly fire off)
+const nadeFF = (sim) => !!(sim.cfg.friendlyFire || sim.cfg.nadeFriendlyFire);
 const HZ = new WeakMap();
 const wallBlocked = (a, b) => {
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz);
@@ -4122,6 +4263,7 @@ export class Bot {
       if (this.sret && this.smokeRetreatAct(dt)) { this.pfEnd(); return this.wish; }   // shot through a smoke: into cover first
       if (this.sfr && this.smokeFireAct(dt)) { this.pfEnd(); return this.wish; }   // a T smoke put out our molotov: hold the cloud, then burst / ask for help (smokeFireCT)
       if (BOT_TUNING.tMemory && p.team === 'T' && this.sk.tac >= 1) this.memLook();
+      if (this.offAngle && this.offAngleAct(dt)) { this.pfEnd(); return this.wish; }
       if (this.predFire(dt)) return this.wish;
       const ws = p.inv[p.slot];
       const danger = t - this.lastSeen < 5 || (this.alert && t < this.alertUntil);
@@ -4131,6 +4273,9 @@ export class Bot {
         if (this.lastSeenPos) this.lookAt(this.lastSeenPos, dt, 6);
       } else {
         this.objective(dt);
+        if (this.yieldReq && t < this.yieldReq.until && BOT_TUNING.bodyAvoid && !p.planting && !p.defusing && !this.throwing && walkable(p.pos.x + this.yieldReq.x * 0.8, p.pos.z + this.yieldReq.z * 0.8)) {
+          this.wish = { x: this.yieldReq.x, z: this.yieldReq.z, speed: 2.5, jump: false };   // (bodyAvoid: a teammate is pushing into us: a step aside)
+        }
         if (this.ppSpray) this.sprayAt(this.ppSpray, dt);
         this.preFire(dt);
         if (this.pf) { /* the burst owns the aim */ }
@@ -4352,7 +4497,7 @@ export class Bot {
     bump('idleT.secs.' + cause, 0.25);
     const team = this.team, role = team && team.roles.get(p.id);
     const exempt = (sim.bomb && !sim.bomb.done) || this.saving || p.planting || p.defusing || sim.phaseEnd - t < 8 || (team && team.recent(5).length > 0) || (t - this.lastSeen < 5)
-      || (role && role.lurk && dist2(p.pos.x, p.pos.z, role.lurk[0], role.lurk[1]) < 3 && t - sim.liveStart < 45);
+      || (role && role.lurk && dist2(p.pos.x, p.pos.z, role.lurk[0], role.lurk[1]) < 3 && t - sim.liveStart < 45) || (role && role.def) || ((this.idleWhy === 'defStage' || this.idleWhy === 'sweep') && t - this.idleWhyAt < 1);
     if (!exempt && dur >= (cause === 'none' ? 8 : 14)) this.idleRelease(cause);
   }
   idleRelease(cause) {
@@ -4475,6 +4620,19 @@ export class Bot {
   }
 
   // the most recent breadcrumb the threat can't see (or the oldest one) to fall back to
+  // offAngle: after a kill from a held angle, step back out of the line from where the victim fell (the trader's swing comes from there) and wait with the
+  // aim on that line; the hold resumes after ~2 s. Ends at once on a planted / defused bomb that needs us, low time, or nowhere to step to.
+  offAngleAct(dt) {
+    const O = this.offAngle, p = this.p, t = this.sim.time;
+    if (t > O.until || this.urgent()) { this.offAngle = null; return false; }
+    const pt = O.pt || (O.pt = this.retreatPoint());   // (one step back, not a walk down the whole trail)
+    if (!pt) { this.offAngle = null; return false; }
+    const W = WEAPONS[this.sim.curWeaponId(p)];
+    if (dist2(p.pos.x, p.pos.z, pt[0], pt[1]) > 0.6) this.navigate(pt, W);
+    else this.wish = { x: 0, z: 0, speed: 0, jump: false };
+    this.lookAt({ x: O.x, y: heightAt(O.x, O.z) + 1.5, z: O.z }, dt, 8);
+    return true;
+  }
   retreatPoint() {
     const p = this.p, t = this.sim.time;
     if (this.retreat && t < this.retreat.until) return this.retreat.pt;
@@ -4511,7 +4669,7 @@ export class Bot {
     for (const f of sim.fires) {
       if (Math.abs(y - f.y) >= 1.2 || !f.set.has(k)) continue;
       const o = sim.players.get(f.owner);
-      if (o && o !== p && o.team === p.team && !sim.cfg.friendlyFire) continue;
+      if (o && o !== p && o.team === p.team && !nadeFF(sim)) continue;
       return f;
     }
     return null;
@@ -4679,7 +4837,7 @@ export class Bot {
         known = t; this.nadeKnown.set(g.id, t);
       }
       if (t - known < this.sk.react * 0.4 && !(g.kind === 'flash' && g.team === p.team)) continue;   // (a teammate's flash is called out)
-      const friendly = g.team === p.team && g.owner !== p.id && !sim.cfg.friendlyFire;
+      const friendly = g.team === p.team && g.owner !== p.id && !nadeFF(sim);
       if (g.kind === 'he') {
         if (friendly || ttb > 2.5) continue;
         const d3 = Math.hypot(g.x - p.pos.x, g.y - (p.pos.y + 1), g.z - p.pos.z);
@@ -4960,6 +5118,7 @@ export class Bot {
   }
 
   longFlash(play) {
+    if (BOT_TUNING.longPop && this.sk.tac >= 1) { this.longPopFlash(play); return; }
     const p = this.p, sim = this.sim, t = sim.time, D = TACTICS.longOpening;
     if (play.thrower !== p.id || play.popAt || t < play.nextTry ||
         dist2(p.pos.x, p.pos.z, ...D.flashFrom) > 0.32 || Math.hypot(p.vel.x, p.vel.z) > 0.25) return;
@@ -4976,6 +5135,28 @@ export class Bot {
     play.nextTry = t + 0.8;
     if (this.startThrow('flashbang', { x, y: heightAt(x, z) + 2.2, z }, 'T Long opening flash')) this.throwing.longExec = play;
     else play.tries++;
+  }
+
+  // longPop: the thrower (the rear of the Long group) pops the baked flash over the doors once the entry waits at its covered spot,
+  // as soon as a CT is known at Long or at minPop; with a second flash it pops flash2 on the deep spots ~1 s after the first.
+  longPopFlash(play) {
+    const p = this.p, sim = this.sim, t = sim.time, D = TACTICS.longOpening;
+    if (play.thrower !== p.id || this.throwing || t < play.nextTry || !(p.nades.flashbang > 0)) return;
+    if (dist2(p.pos.x, p.pos.z, ...D.flashFrom) > 0.3 || Math.hypot(p.vel.x, p.vel.z) > 0.4) return;   // (the baked throw holds within 0.25 m)
+    let sol;
+    if (!play.popAt) {
+      const entry = sim.players.get(play.entry);
+      if (!entry || dist2(entry.pos.x, entry.pos.z, ...D.cover) > 1.4) return;
+      const fire = sim.fires.find(f => sim.players.get(f.owner)?.team === 'CT' && dist2(f.x, f.z, ...D.exit) < NADE.fireRadius + 1);
+      if (fire && fire.until > t + WEAPONS.flashbang.fuse + 0.6) { play.until = Math.max(play.until, Math.min(sim.liveStart + 23, fire.until + 1)); return; }
+      const known = this.team.recent(5).some(c => c.zone && LONG_ZONES.has(c.zone.name) && (c.kind === 'see' || c.kind === 'hit' || c.kind === 'step' || c.kind === 'shot'));
+      if (!known && t + WEAPONS.flashbang.fuse + 0.7 < sim.liveStart + D.minPop) return;   // (~0.7 s from here to the release)
+      sol = D.flash1; play.why = known ? 'known' : 'timed'; play.dbl = p.nades.flashbang >= 2;
+    } else if (!play.f2 && play.dbl) { play.f2 = true; sol = D.flash2; }
+    else return;
+    play.nextTry = t + 0.8;
+    const [x, y, z] = sol.pop;
+    this.throwing = { id: 'flashbang', target: { x, y, z }, yaw: sol.yaw, pitch: sol.pitch, t0: t, primed: 0, why: 'T Long pop flash', str: sol.str, crouch: false, longExec: play, longPop: true };
   }
 
   longFollowUp(role) {
@@ -5027,6 +5208,7 @@ export class Bot {
     }
     const long = !bomb && p.team === 'T' && this.longOpening();
     if (long && !long.popAt) { this.longFlash(long); return; }
+    if (long && BOT_TUNING.longPop && this.sk.tac >= 1 && long.dbl && !long.f2 && long.thrower === p.id) { this.longFlash(long); if (this.throwing) return; }
     if (p.team === 'T' && bomb && this.knowsDefuse(bomb) && !this.defuseNade) {
       // the defuse can be heard: burn / frag the bomb
       const d = dist2(p.pos.x, p.pos.z, bomb.x, bomb.z);
@@ -5467,6 +5649,7 @@ export class Bot {
       }
       if (t >= p.nextFire) {
         if (this.dupLate(T)) return;
+        if (this.ffVeto(T)) return;
         if (this.flashVeto(T)) return;
         this.holdPin(T); T.primed = t;
       }
@@ -5478,9 +5661,11 @@ export class Bot {
     this.throwing = null;
     this.nadeCd = t + rnd(3, 6);
     if (T.id === 'flashbang') this.flashAwayStart(T);
-    if (T.longExec) {
+    if (T.longExec && T.longExec.popAt && T.longPop) { T.longExec.goAt = t + WEAPONS.flashbang.fuse; bump('longOpening.flash2'); }
+    else if (T.longExec) {
       T.longExec.popAt = t + WEAPONS.flashbang.fuse;
       bump('longOpening.flash');
+      if (T.longPop) { T.longExec.goAt = T.longExec.dbl ? Infinity : T.longExec.popAt; bump('longOpening.pop.' + (T.longExec.why || '?')); }
     } else if (T.id === 'flashbang' && BOT_TUNING.flashPlay) this.flashPeek(T);
     if (T.longBurn) {
       T.longBurn.used = true;
@@ -5764,6 +5949,50 @@ export class Bot {
     return { goal: N.pt, mode: 'hold', watch: [[N.ev.x, N.ev.z]], tol: 1 };
   }
   // fireDedupe: the last look before the pin comes out - a teammate (the human) may have thrown at this way in while we walked / aimed. True = the throw is dropped (the grenade stays in the inventory)
+  // ffAware: with grenade friendly fire on, the last look before the pin comes out: an HE bursting within 70% of its radius of a teammate, or a molotov
+  // whose pool (the sim's own flood fill) reaches a teammate or ourselves, is not thrown (the grenade stays; another try in 2 s)
+  // bodyAvoid (player collision, sim pushOutOfBodies): a teammate's body right ahead on the way (< 1.6 m, within 0.75 m of the line) is passed on its free
+  // side instead of pushed against; a standing bot teammate is asked to step aside (yieldReq) when we are already pressing into it
+  bodySteer() {
+    const p = this.p, sim = this.sim, w = this.wish, t = sim.time;
+    for (const q of sim.players.values()) {
+      if (q === p || !q.alive || q.team !== p.team || Math.abs(q.pos.y - p.pos.y) > 1.2) continue;
+      const rx = q.pos.x - p.pos.x, rz = q.pos.z - p.pos.z, ahead = rx * w.x + rz * w.z;
+      if (ahead <= 0 || ahead > 1.6) continue;
+      const lat = rx * -w.z + rz * w.x;   // (+: the body is to the left of the way)
+      if (Math.abs(lat) > 0.75) continue;
+      const side = lat > 0 ? -1 : 1, k = (0.75 - Math.abs(lat)) / 0.75 * 1.2;
+      let sx = w.x + -w.z * side * k, sz = w.z + w.x * side * k;
+      const L = Math.hypot(sx, sz) || 1; sx /= L; sz /= L;
+      if (walkable(p.pos.x + sx * 0.8, p.pos.z + sz * 0.8)) { w.x = sx; w.z = sz; bump('body.steer'); }
+      if (ahead < 0.9 && q.brain && Math.hypot(q.vel.x, q.vel.z) < 0.5 && !q.planting && !q.defusing && !(q.brain.enemy && q.brain.visible)) {
+        if (!q.brain.yieldReq || t > q.brain.yieldReq.until) bump('body.yield');
+        q.brain.yieldReq = { x: -this.wish.z * -side, z: this.wish.x * -side, until: t + 0.5 };   // (the other way from where we pass)
+      }
+      break;
+    }
+  }
+  ffVeto(T) {
+    const W = WEAPONS[T.id], p = this.p, sim = this.sim;
+    if (!BOT_TUNING.ffAware || !nadeFF(sim) || (W.nade !== 'fire' && W.nade !== 'he')) return false;
+    const fire = W.nade === 'fire', end = simulateThrow(p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z, T.yaw, T.pitch, W.fuse, fire, T.str);
+    if (fire && !(end.burst || end.rest)) return false;
+    let hit = null;
+    if (fire) {
+      const cells = sim.fireCells(end.x, standHeight(end.x, end.z, end.y - NADE.radius), end.z), set = new Set(cells.map ? cells.map(c => c.length ? Math.floor(c[1]) * SIZE + Math.floor(c[0]) : c) : cells);
+      for (const q of sim.players.values()) {
+        if (!q.alive || q.team !== p.team) continue;
+        for (const [ox, oz] of [[0, 0], [0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9]]) if (set.has(Math.floor(q.pos.z + oz) * SIZE + Math.floor(q.pos.x + ox))) { hit = q; break; }
+        if (hit) break;
+      }
+    } else {
+      for (const q of sim.players.values()) if (q.alive && q.team === p.team && q !== p && Math.hypot(q.pos.x - end.x, q.pos.y + 1 - end.y, q.pos.z - end.z) < W.radius * 0.7) { hit = q; break; }
+    }
+    if (!hit) return false;
+    bump('ff.veto.' + W.nade + (hit === p ? '.self' : ''));
+    this.throwing = null; this.nadeCd = sim.time + 2;
+    return true;
+  }
   dupLate(T) {
     const W = WEAPONS[T.id], p = this.p;
     if (!BOT_TUNING.fireDedupe || p.team !== 'CT' || (W.nade !== 'fire' && W.nade !== 'smoke')) return false;
@@ -6123,6 +6352,11 @@ export class Bot {
         // human-ish reaction: some variance, slower for targets at the edge of view or far away
         const far = Math.hypot(best.pos.x - eye[0], best.pos.z - eye[2]) > 35;
         this.reactT = this.sk.react * rnd(0.8, 1.25) + Math.min(1.2, off) * this.sk.periph + (far ? this.sk.react * 0.25 : 0) + Math.max(0, p.flashUntil - t) * 0.8;   // (still a bit white after a flash)
+        if (BOT_TUNING.swingReact && best !== this.enemy && !pre) {   // a wide swing: the target's sideways speed across our view (m/s) at < 30 m; a shoulder-wide walk-out barely counts
+          const bx = best.pos.x - eye[0], bz = best.pos.z - eye[2], bd = Math.hypot(bx, bz) || 1;
+          const lat = Math.abs((best.vel.x * bz - best.vel.z * bx) / bd);
+          if (lat > 3 && bd < 30) { this.reactT += this.sk.react * 0.35 * Math.min(1, (lat - 3) / 2); bump('duel.swingLate'); }
+        }
         this.enemy = best;
         const a = Math.random() * Math.PI * 2, mag = this.sk.err * rnd(0.6, 1.4) * (pre ? 0.5 : 1);
         this.errYaw = Math.cos(a) * mag; this.errPitch = Math.sin(a) * mag * 0.6;
@@ -6294,6 +6528,10 @@ export class Bot {
     if (this.strafes && !legMode && (dgf ? !shooting && (!dgHead || p.shotInacc > dgLim * 1.8) : (!shooting || W.type === 'pistol' || W.type === 'smg'))) {
       if (t > this.strafeUntil) { this.strafeDir = -this.strafeDir; this.strafeUntil = t + rnd(0.25, 0.7); }
       this.wish = { x: Math.cos(p.yaw) * this.strafeDir, z: -Math.sin(p.yaw) * this.strafeDir, speed: moveSpeed(W, c.scoped), jump: false };
+    } else if (BOT_TUNING.cStrafe && sk.tac >= 1 && !steady && !out && !(this.wish && this.wish.speed > 0) && speed > W.speed * 0.25 && t - this.seenAt > this.reactT - 0.2) {
+      // counter-strafe: about to shoot while still sliding: push against the motion so the stop takes ~0.07 s instead of ~0.2 s of friction
+      this.wish = { x: -p.vel.x / speed, z: -p.vel.z / speed, speed: Math.min(speed, W.speed), jump: false };
+      bump('duel.cStrafe');
     }
     if (out) this.retreatFight(BS, W, dist, ready && err < tol * 2);
   }
@@ -7888,7 +8126,8 @@ export class Bot {
   }
   tGo(o) {
     if (!BOT_TUNING.tMemory || this.sk.tac < 1) return o;
-    const w = this.noWait ? null : this.tGate(o.goal);
+    const DC = BOT_TUNING.defStage && this.team.plan && this.team.plan.def && this.team.plan.def.done;   // (a committed default: the hit is on, no memory gates on the way)
+    const w = this.noWait || DC ? null : this.tGate(o.goal);
     if (w) { this.idleWhy = 'gate'; this.idleWhyAt = this.sim.time; return w; }
     if (this.gateLook && this.sim.time < this.gateLook.until && !o.look) return { ...o, look: this.gateLook.pt };
     return o;
@@ -7919,6 +8158,68 @@ export class Bot {
   // (HOLDS[site], eyes at 1.62 m; the site is mostly in view of the holds in it, so the count is high for any cell) / mark seeing its torso beyond the second is a crossfire
   // (-0.35 each), and the walk from here (-0.04 / m). cur = the spot held now (a re-pick must beat it by 1.0). Returns { c, sc, seen, ex, poor } or null (no better spot).
   // poor = sees no watch point or is seen by 3/4 or more of the holds (and marks).
+  // defPlay: the default post. Every 5-10 s (calm, hp > 60) a short info jiggle 2-3 m towards the lane (the step that shows the most of it),
+  // and every ~15 s a new spot near the post; a CT heard / seen near the post's lane makes the next jiggle come sooner
+  defPostGoal(D) {
+    const p = this.p, t = this.sim.time, PR = pace(this.sk).peekRate;
+    if (!D.next) { D.next = t + rnd(4, 8) / PR; D.shift = t + rnd(12, 18); }
+    if (D.peekUntil && t < D.peekUntil) return { goal: D.peek, mode: 'hold', watch: D.watch, tol: 0.6 };
+    const calm = !(this.enemy && t - this.lastSeen < 3) && t - this.lastDamaged > 3 && p.hp > 60 && !p.reloadEnd;
+    if (BOT_TUNING.defJiggle && t > D.next && calm && dist2(p.pos.x, p.pos.z, D.pos[0], D.pos[1]) < 1.6) {
+      D.next = t + rnd(5, 10) / PR;
+      const w = D.watch[0], dx = w[0] - D.pos[0], dz = w[1] - D.pos[1], d = Math.hypot(dx, dz) || 1, k = rnd(2, 3);
+      const pk = losSpot(this.sim, D.pos[0] + dx / d * k, D.pos[1] + dz / d * k, 1.2, w);
+      if (pk) { D.peek = pk; D.peekUntil = t + rnd(0.8, 1.5); bump('tDefault.jiggle'); return { goal: pk, mode: 'hold', watch: D.watch, tol: 0.6 }; }
+    }
+    if (t > D.shift && calm) {
+      D.shift = t + rnd(12, 18);
+      const v = losSpot(this.sim, (D.home || D.pos)[0], (D.home || D.pos)[1], 2.5, D.watch[0]);
+      if (v) { D.pos = v; bump('tDefault.shift'); }
+    }
+    return null;
+  }
+  // siteSweep: the first non-carrier T on a quiet site (no CT seen there for 5 s) clears its corners (two unclaimed CT hold spots, gun on each); the
+  // next holds a CT rotation exit off-angle for the pick; the rest (and a sweeper whose corners are clear) cover from a tAngle spot. A contact ends a job.
+  sweepGoal(site) {
+    const p = this.p, sim = this.sim, t = sim.time, team = this.team;
+    // (only after a default: its scouting is what says the site is quiet; in an exec the CTs are there, just hidden - the sweep cost those rounds 54% -> 43%)
+    if (sim.bomb || !(team.plan && team.plan.def && team.plan.def.done)) return null;
+    const SW = team.sweep && team.sweep.site === site && team.sweep.round === sim.liveStart ? team.sweep : (team.sweep = { site, round: sim.liveStart, n: 0, claimed: new Set(), exits: new Set() });
+    let J = this.sweep && this.sweep.round === sim.liveStart && this.sweep.site === site ? this.sweep : null;
+    if (!J) {
+      if (dist2(p.pos.x, p.pos.z, ...center(SITES[site])) > 16) return null;
+      const hot = [...team.recentEnemies(5)].some(c => (c.kind === 'see' || c.kind === 'hit') && (c.zone?.w[site] || 0) >= 0.7);
+      if (hot) return null;
+      const k = SW.n++, x = Math.random();
+      const job = BOT_TUNING.sweepClear ? (k === 0 ? 'clear' : k === 1 ? (x < 0.7 ? 'hunt' : 'clear') : k === 2 ? (x < 0.5 ? 'hunt' : 'cover') : 'cover')
+        : (k === 1 || (k === 2 && x < 0.4) ? 'hunt' : 'cover');   // (sweepClear off: no corner-clearing walks - they pulled Ts off the planter; the 2nd arrival (and sometimes the 3rd) hunts)
+      J = this.sweep = { round: sim.liveStart, site, job, list: [], until: t + 25 };
+      if (job === 'clear') {
+        const corners = SPOTS[site].hold.concat((HOLDS[site] || []).map(h => h.pos)).filter(c => !SW.claimed.has(c[0] + ',' + c[1]));
+        corners.sort((a, b) => dist2(a[0], a[1], p.pos.x, p.pos.z) - dist2(b[0], b[1], p.pos.x, p.pos.z));
+        for (const c of corners.slice(0, 2)) { SW.claimed.add(c[0] + ',' + c[1]); J.list.push(c); }
+      } else if (job === 'hunt') {
+        const exits = SPOTS[site].watchT.filter(e => !SW.exits.has(e[0] + ',' + e[1]));
+        const e = exits.length ? exits[Math.floor(Math.random() * exits.length)] : null;
+        const sp = e ? losSpot(sim, e[0], e[1], 9, e, 4, 20) : null;
+        if (sp) { SW.exits.add(e[0] + ',' + e[1]); J.spot = sp; J.exit = e; } else J.job = 'cover';
+      }
+      J.job0 = J.job; bump('sweep.' + J.job);
+    }
+    if (t > J.until || (this.enemy && this.visible) || t - this.lastDamaged < 1) J.job = 'cover';
+    if (J.job === 'clear') {
+      while (J.list.length && dist2(p.pos.x, p.pos.z, J.list[0][0], J.list[0][1]) < 3) J.list.shift();
+      if (!J.list.length) { J.job = 'cover'; bump('sweep.cleared'); return null; }
+      const c = J.list[0];
+      this.idleWhy = 'sweep'; this.idleWhyAt = t;
+      return { goal: c, mode: 'move', tol: 2.5, look: c };
+    }
+    if (J.job === 'hunt') {
+      this.idleWhy = 'sweep'; this.idleWhyAt = t;
+      return { goal: J.spot, mode: 'hold', watch: [J.exit], tol: 0.8 };
+    }
+    return null;
+  }
   tAngle(site, cur) {
     const p = this.p, team = this.team, S = SITES[site], watch = SPOTS[site].watchT, holds = HOLDS[site] || [], marks = team.marks(0.4);
     const score = (c) => {
@@ -7952,6 +8253,17 @@ export class Bot {
       if (!this.guardSpot) this.guardSpot = randomWalkableIn({ x0: Math.floor(bomb.x - 7), z0: Math.floor(bomb.z - 7), x1: Math.ceil(bomb.x + 7), z1: Math.ceil(bomb.z + 7) });
       return { goal: this.guardSpot, mode: 'hold', watch: SPOTS[bomb.site].watchT };
     }
+    if (role && role.def && !(sim.drops.some(d => d.kind === 'c4') && this.nearestTo(sim.drops.find(d => d.kind === 'c4')))) {
+      this.idleWhy = 'default'; this.idleWhyAt = t;
+      if (BOT_TUNING.defPlay && this.sk.tac >= 1) { const dg = this.defPostGoal(role.def); if (dg) return dg; }
+      return { goal: role.def.pos, mode: 'hold', watch: role.def.watch, tol: 1.2 };
+    }
+    { const DF = team.plan && team.plan.def;   // defStage: hold the stage until the team goes
+      if (DF && DF.stageBy && (!DF.go || (role && role.goAt > t)) && role && role.stage && role.route.includes(role.stage) && dist2(p.pos.x, p.pos.z, role.stage[0], role.stage[1]) < 3) {
+        const nx = role.route[role.route.indexOf(role.stage) + 1] || center(SITES[site]);
+        this.idleWhy = 'defStage'; this.idleWhyAt = t;
+        return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [nx], tol: 50 };
+      } }
     const long = this.longOpening();
     if (long) {
       const goal = this.longOpeningGoal(long, role);
@@ -7959,6 +8271,7 @@ export class Bot {
     }
     if (role && role.noise) { const ng = this.noiseGoal(role); if (ng) { this.idleWhy = 'noise'; this.idleWhyAt = t; return ng; } }   // (smokeFireT fake-stay)
     if (role && BOT_TUNING.awpHoldT && role.awpT === undefined && !p.c4 && !this.c4p && sniperOf(p) && t - sim.liveStart > 0.3) this.planAwpT(role);   // (batch B: once per AWPer and round, after the C4 pass)
+    if (role && role.awpT && BOT_TUNING.defStage && team.plan && team.plan.def && team.plan.def.done) { role.awpT = null; bump('tDefault.awpJoin'); }   // (the AWPer joins the committed hit)
     if (role && role.awpT) { const ao = this.awpTGoal(role); if (ao) { this.idleWhy = 'awpHold'; this.idleWhyAt = t; return ao; } }
     { const tpk = this.tunnelPick(role); if (tpk) return tpk; }
     // approach route via points (dropped once passed)
@@ -8040,6 +8353,7 @@ export class Bot {
       }
       if (!(this.c4Ban && this.c4Ban.id === drop.id && t < this.c4Ban.until)) return { goal: [drop.x, drop.z], gy: drop.y, mode: 'move', tol: 0.4 };
     }
+    if (BOT_TUNING.siteSweep && this.sk.tac >= 1 && !p.c4 && !via) { const sw = this.sweepGoal(site); if (sw) return sw; }
     // the bomb is about to go down: cover the planter from a spot that watches the retake lanes onto it, body hidden
     const PC = BOT_TUNING.plantSetup && this.tacRoll ? team.plantCtx() : null;
     if (PC && PC.site === site && PC.id !== p.id && dist2(p.pos.x, p.pos.z, PC.x, PC.z) < 32 && !(role && role.lurk && t - sim.liveStart < 45)) {
@@ -8079,14 +8393,18 @@ export class Bot {
     const p = this.p, sim = this.sim, t = sim.time, D = TACTICS.longOpening;
     const entry = p.id === play.entry, trader = p.id === play.trade;
     const lead = sim.players.get(play.entry);
-    const delay = entry || !lead?.alive ? 0 : trader ? 0.45 : 1;
-    const heldEntry = !entry && lead?.alive && dist2(lead.pos.x, lead.pos.z, ...D.entry) < 1.35;
-    if (!play.popAt || t < play.popAt + delay || (heldEntry && t < play.popAt + 2.5)) {
-      const lineup = p.id === play.thrower && !play.popAt;
-      const spot = lineup ? D.flashFrom : entry ? D.entry : trader ? D.trade : D.wait;
+    const pop = BOT_TUNING.longPop && this.sk.tac >= 1;
+    // (longPop: the entry swings out of its covered spot just after the pop, the trade 0.35 s behind, the rest 0.8 s)
+    const delay = entry ? (pop ? 0.05 : 0) : !lead?.alive ? 0 : trader ? (pop ? 0.35 : 0.45) : (pop ? 0.8 : 1);
+    const entrySpot = pop ? D.cover : D.entry;
+    const heldEntry = !entry && lead?.alive && dist2(lead.pos.x, lead.pos.z, ...entrySpot) < 1.35;
+    const go = !play.popAt ? Infinity : !pop ? play.popAt : Math.min(play.goAt ?? play.popAt, play.popAt + 2);
+    if (!play.popAt || t < go + delay || (heldEntry && t < go + 2.5)) {
+      const lineup = p.id === play.thrower && (!play.popAt || (pop && play.dbl && !play.f2 && p.nades.flashbang > 0));
+      const spot = lineup ? D.flashFrom : entry ? entrySpot : trader ? D.trade : D.wait;
       return { goal: spot, mode: 'hold', watch: [D.exit], tol: lineup ? 0.22 : 0.65, precise: lineup };
     }
-    if (dist2(p.pos.x, p.pos.z, ...D.exit) > 1.25) return { goal: D.exit, mode: 'move', tol: 1.2, look: D.flashTarget };
+    if (dist2(p.pos.x, p.pos.z, ...D.exit) > 1.25) return { goal: D.exit, mode: 'move', tol: 1.2, look: pop ? TACTICS.ctPlan.long.holds[trader ? 1 : 0].pos : D.flashTarget };   // (longPop: pre-aim the near Long holds while swinging)
     role.longDone = true;
     if (isLongEntry(role.route[0])) role.route.shift();
     bump('longOpening.exit.' + (entry ? 'entry' : trader ? 'trade' : 'team'));
@@ -8481,6 +8799,7 @@ export class Bot {
     }
     const dx = wp[0] - p.pos.x, dz = wp[1] - p.pos.z, d = Math.hypot(dx, dz) || 1;
     this.wish = { x: dx / d, z: dz / d, speed: moveSpeed(W, false), jump: false };
+    if (BOT_TUNING.bodyAvoid) this.bodySteer();
     // Tight waypoints need precise steering, but don't call for a quiet approach on their own.
     const tight = wp[2] === 'tight';
     if (!(this.unstick && t < this.unstick.until)) {
