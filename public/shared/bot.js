@@ -8401,8 +8401,12 @@ export class Bot {
     const go = !play.popAt ? Infinity : !pop ? play.popAt : Math.min(play.goAt ?? play.popAt, play.popAt + 2);
     if (!play.popAt || t < go + delay || (heldEntry && t < go + 2.5)) {
       const lineup = p.id === play.thrower && (!play.popAt || (pop && play.dbl && !play.f2 && p.nades.flashbang > 0));
-      const spot = lineup ? D.flashFrom : entry ? entrySpot : trader ? D.trade : D.wait;
-      return { goal: spot, mode: 'hold', watch: [D.exit], tol: lineup ? 0.22 : 0.65, precise: lineup };
+      let spot = lineup ? D.flashFrom : entry ? entrySpot : trader ? D.trade : D.wait;
+      if (spot === D.wait && D.waitOut && !play.popAt) {   // (the rest wait outside the neck, one cell each, so the thrower can walk through to its lineup)
+        const rest = [...play.ids].filter(id => id !== play.entry && id !== play.trade && id !== play.thrower);
+        spot = D.waitOut[Math.max(0, rest.indexOf(p.id)) % D.waitOut.length];
+      }
+      return { goal: spot, mode: 'hold', watch: [D.exit], tol: lineup ? 0.22 : spot === D.cover ? 0.3 : 0.65, precise: lineup || spot === D.cover };   // (the entry parks exactly on its cover: half a metre off it Long sees it)
     }
     if (dist2(p.pos.x, p.pos.z, ...D.exit) > 1.25) return { goal: D.exit, mode: 'move', tol: 1.2, look: pop ? TACTICS.ctPlan.long.holds[trader ? 1 : 0].pos : D.flashTarget };   // (longPop: pre-aim the near Long holds while swinging)
     role.longDone = true;
