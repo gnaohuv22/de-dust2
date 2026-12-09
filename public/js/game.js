@@ -935,7 +935,30 @@ export class Game {
           this.visibleEnemies.add(q.id); break;
         }
       }
+      this.trackC4(s, me, eyes);
     }
+  }
+
+  // CT radar: where the team last saw the C4 (carried, dropped or planted). Shown solid while seen,
+  // fades after 3 s out of sight; cleared once a CT looks at the last-known spot and it is gone.
+  trackC4(s, me, eyes) {
+    if (me.team !== 'CT' || s.phase === 'freeze') { this.c4Seen = null; this.hud.c4Seen = null; return; }
+    const planted = s.bomb && s.bomb.st === 'planted';
+    const sees = (x, y, z) => eyes.some(p => {
+      const a = [p.x, p.y + 1.6, p.z], b = [x, y, z], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz);
+      return d < 25 && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d) && !(s.smokes || []).some(k => smokeSolid(k.age, k.left) && smokeSegBlocks(a, b, k));
+    });
+    let pos = null;
+    if (planted) { if (sees(s.bomb.x, s.bomb.y + 0.15, s.bomb.z)) pos = s.bomb; }
+    else {
+      const carrier = s.players.find(p => p.alive && p.c4);
+      if (carrier) { if (this.visibleEnemies.has(carrier.id)) pos = carrier; }
+      else for (const d of s.drops) if (d.kind === 'c4' && sees(d.x, d.y + 0.15, d.z)) { pos = d; break; }
+    }
+    if (pos) this.c4Seen = { x: pos.x, y: pos.y ?? 0, z: pos.z, planted: !!planted, t: this.time };
+    else if (this.c4Seen && (this.c4Seen.planted !== !!planted ||
+      this.time - this.c4Seen.t > 1 && sees(this.c4Seen.x, this.c4Seen.y + 0.15, this.c4Seen.z))) this.c4Seen = null;
+    this.hud.c4Seen = this.c4Seen ? { ...this.c4Seen, at: performance.now() - (this.time - this.c4Seen.t) * 1000 } : null;
   }
 
   // stop looking through another player (respawn, free camera): show their model again, drop the spectator view model

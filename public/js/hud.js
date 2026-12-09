@@ -74,7 +74,7 @@ export class Hud {
     this.el = $('hud');
     this.radarBg = makeRadarCanvas(3);
     this.radarCtx = $('radarCanvas').getContext('2d');
-    this.bPhase = 0; this.bT = 0; this.dKey = [-1, -1, -1]; this.dStr = ['', '', '']; this.bombSpotted = false;   // C4 pulse phase / cached distance labels
+    this.bPhase = 0; this.bT = 0; this.dKey = [-1, -1, -1]; this.dStr = ['', '', '']; this.bombSpotted = false; this.c4Seen = null; this.mA = 1;   // C4 pulse phase / cached distance labels
     this.centerUntil = 0;
     this.centerOn = true; this.hitOn = true;   // the first tick clears #center and the hitmarker left over from the last match
     this.lastMoney = null;
@@ -363,7 +363,7 @@ export class Hud {
     g.fillRect(-4.4, -2.5, 1.5, 1.8); g.fillRect(-2.5, -2.5, 1.5, 1.8); g.fillRect(-0.6, -2.5, 1.5, 1.8);   // timer segments
     g.fillStyle = led ? '#ff2a1a' : '#601812';
     g.beginPath(); g.arc(4.1, -1.4, 1.5, 0, 7); g.fill();            // LED
-    if (led) { g.globalAlpha = 0.35; g.beginPath(); g.arc(4.1, -1.4, 3.2, 0, 7); g.fill(); }
+    if (led) { g.globalAlpha = (0.35) * this.mA; g.beginPath(); g.arc(4.1, -1.4, 3.2, 0, 7); g.fill(); }
     g.restore();
   }
   // C4 on the ground (pulsing, amber ring) or planted (red rings pulsing faster as the timer runs down, blue arc while defusing)
@@ -372,18 +372,18 @@ export class Hud {
     g.save();
     if (planted) {
       g.strokeStyle = '#ff2a1a'; g.lineWidth = Math.max(1.5, s * 0.22);
-      g.globalAlpha = (1 - ph) * 0.9; g.beginPath(); g.arc(x, y, s * (1.2 + ph * 1.8), 0, 7); g.stroke();
-      g.globalAlpha = 0.6; g.lineWidth = Math.max(1, s * 0.15); g.beginPath(); g.arc(x, y, s * 1.35, 0, 7); g.stroke();
+      g.globalAlpha = ((1 - ph) * 0.9) * this.mA; g.beginPath(); g.arc(x, y, s * (1.2 + ph * 1.8), 0, 7); g.stroke();
+      g.globalAlpha = (0.6) * this.mA; g.lineWidth = Math.max(1, s * 0.15); g.beginPath(); g.arc(x, y, s * 1.35, 0, 7); g.stroke();
       if (bomb && bomb.def && bomb.dp >= 0) {
-        g.globalAlpha = 1; g.lineWidth = Math.max(2, s * 0.3); g.strokeStyle = 'rgba(0,0,0,0.6)'; g.beginPath(); g.arc(x, y, s * 1.55, 0, 7); g.stroke();
+        g.globalAlpha = (1) * this.mA; g.lineWidth = Math.max(2, s * 0.3); g.strokeStyle = 'rgba(0,0,0,0.6)'; g.beginPath(); g.arc(x, y, s * 1.55, 0, 7); g.stroke();
         g.strokeStyle = '#4aa8ff'; g.beginPath(); g.arc(x, y, s * 1.55, -1.5708, -1.5708 + 6.2832 * Math.min(1, bomb.dp)); g.stroke();
       }
-      g.globalAlpha = 1;
+      g.globalAlpha = (1) * this.mA;
       this.bombIcon(g, x, y, s, ph < 0.25);
     } else {
       const p = 0.5 + 0.5 * Math.sin(performance.now() / 260);
-      g.strokeStyle = '#ffb02e'; g.lineWidth = Math.max(1, s * 0.2); g.globalAlpha = 0.3 + 0.5 * p;
-      g.beginPath(); g.arc(x, y, s * (1.3 + 0.35 * p), 0, 7); g.stroke(); g.globalAlpha = 1;
+      g.strokeStyle = '#ffb02e'; g.lineWidth = Math.max(1, s * 0.2); g.globalAlpha = (0.3 + 0.5 * p) * this.mA;
+      g.beginPath(); g.arc(x, y, s * (1.3 + 0.35 * p), 0, 7); g.stroke(); g.globalAlpha = (1) * this.mA;
       this.bombIcon(g, x, y, s * (1 + 0.08 * p), p > 0.6);
     }
     g.restore();
@@ -392,6 +392,9 @@ export class Hud {
     g.font = `700 ${10 * k}px Bahnschrift, Segoe UI, Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.lineWidth = 3 * k; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(text, x, y); g.fillStyle = '#fff'; g.fillText(text, x, y);
   }
+  // opacity of the CT's last-seen C4 marker: solid while seen (and 3 s after), then fades to a faint last-known mark
+  c4Alpha(age) { return age <= 3 ? 1 : Math.max(0.3, 1 - (age - 3) / 1.5 * 0.7); }
+
   // C4 on the radar in screen space: at its place when inside the circle, otherwise clamped to the edge with a pointer + distance
   radarBomb(g, myPos, cx, cy, half, scale, cs, sn, u, planted, b, slot) {
     const dx = (b.x - myPos.x) * scale, dz = (b.z - myPos.z) * scale;
@@ -458,6 +461,9 @@ export class Hud {
     let slot = 0;
     if (tView) for (const d of snap.drops) if (d.kind === 'c4' && slot < 2) this.radarBomb(g, myPos, cx, cy, half, scale, cs, sn, u, false, d, slot++);
     if (bomb && (this.bombSpotted || tView)) this.radarBomb(g, myPos, cx, cy, half, scale, cs, sn, u, true, bomb, 2);
+    // CT: last place the team saw the carried or dropped C4, fading once out of sight for 3 s
+    const c4 = !tView && !bomb && this.c4Seen;
+    if (c4) { g.globalAlpha = this.mA = this.c4Alpha((performance.now() - c4.at) / 1000); this.radarBomb(g, myPos, cx, cy, half, scale, cs, sn, u, false, c4, 0); g.globalAlpha = this.mA = 1; }
     // me
     g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = u * 0.8;
     g.beginPath(); g.moveTo(cx, cy - 7 * u); g.lineTo(cx + 5 * u, cy + 5 * u); g.lineTo(cx - 5 * u, cy + 5 * u); g.closePath(); g.fill(); g.stroke();
@@ -507,6 +513,8 @@ export class Hud {
       for (const p of snap.players) if (p.c4 && p.alive && p.team === 'T' && p.id !== me.id) this.bombIcon(g, X(p.x) + 8 * dpr, Y(p.z) - 8 * dpr, 5 * dpr, false);
       for (const d of snap.drops) if (d.kind === 'c4') { this.bombMark(g, X(d.x), Y(d.z), 8 * dpr, false, null); this.bombLabel(g, 'C4', X(d.x), Y(d.z) - 17 * dpr, dpr); }
     }
+    const c4 = me.team !== 'T' && !(snap.bomb && snap.bomb.st === 'planted') && this.c4Seen;
+    if (c4) { g.globalAlpha = this.mA = this.c4Alpha((performance.now() - c4.at) / 1000); this.bombMark(g, X(c4.x), Y(c4.z), 8 * dpr, false, null); this.bombLabel(g, 'C4', X(c4.x), Y(c4.z) - 17 * dpr, dpr); g.globalAlpha = this.mA = 1; }
     if (snap.bomb && snap.bomb.st === 'planted' && (this.bombSpotted || me.team === 'T')) {
       this.bombMark(g, X(snap.bomb.x), Y(snap.bomb.z), 9 * dpr, true, snap.bomb);
       this.bombLabel(g, Math.ceil(snap.bomb.left) + 's', X(snap.bomb.x), Y(snap.bomb.z) - 19 * dpr, dpr);
