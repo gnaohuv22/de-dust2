@@ -2,6 +2,7 @@
 // the metre grid is a view of the walkable surfaces for radar and bot queries.
 import { SIZE, STEP_HEIGHT, MAP_SCALE, scaleMapPoint, floorLevels, meshGround, meshRaycast } from './map-mesh.js';
 import { navNodes, nearestNode } from './map-nav.js';
+import { LINEUPS } from './lineups.js';
 export { SIZE } from './map-mesh.js';
 export { findPath, distField, lineWalkable } from './map-nav.js';
 
@@ -571,6 +572,12 @@ referenceTactics.laneHolds = {
 
 export const SPOTS = translateTactics(referenceSpots);
 export const TACTICS = translateTactics(referenceTactics);
+// regenerated grenade lineup cells (tools/gen-lineups.mjs, map coordinates: not translated) replace the baked ones
+if (!globalThis.__NO_LINEUPS) {
+  for (const e of TACTICS.entries) Object.assign(e, LINEUPS.entries[e.name] || {});
+  for (const [site, o] of Object.entries(LINEUPS.earlyUtil)) if (TACTICS.earlyUtil[site]) Object.assign(TACTICS.earlyUtil[site], o);
+  for (const [site, L] of Object.entries(LINEUPS.plantUtil)) L.forEach((o, i) => { if (TACTICS.plantUtil[site]?.[i]) Object.assign(TACTICS.plantUtil[site][i], o); });
+}
 // Loaded-map points for the Long Doors flash and the two players in the tunnel.
 TACTICS.longOpening = {
   flashFrom: [63.25, 60.25],
