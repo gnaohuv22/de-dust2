@@ -18,10 +18,11 @@ const ringPivot = new THREE.Vector3(...RING).sub(new THREE.Vector3(...GRIP)).mul
 
 // KARAMBIT by AvnisT, CC BY 4.0. See public/licenses/karambit.txt.
 const modelUrl = new URL('../../assets/weapons/karambit.glb', import.meta.url);
+globalThis.boot?.add();
 const karambit = typeof document === 'undefined' ? null : await new GLTFLoader().loadAsync(modelUrl.href).catch(error => {
   console.warn('Using the fallback karambit because the GLB could not load.', error);
   return null;
-});
+}).finally(() => globalThis.boot?.done('the knife'));
 const assetGrip = new THREE.Vector3(0.287, 1.55, 5.29);
 const assetRing = new THREE.Vector3(0.287, 0.55, 6.85);
 const assetTip = new THREE.Vector3(0.287, -0.04, -3.52);

@@ -16,9 +16,12 @@ async function readAsset(name) {
     const { readFile } = await import('node:fs/promises');
     return readFile(url, 'utf8');
   }
+  globalThis.boot?.add();
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Map asset ${name}: HTTP ${response.status}`);
-  return response.text();
+  const text = await response.text();
+  globalThis.boot?.done('the map');
+  return text;
 }
 
 const [obj, mtl] = await Promise.all([readAsset('de_dust2.obj'), readAsset('de_dust2.mtl')]);

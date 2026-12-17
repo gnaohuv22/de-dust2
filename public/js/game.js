@@ -10,6 +10,7 @@ import { Sfx, say } from './audio.js';
 import { Hud, XH_DEFAULT, gearText } from './hud.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
+import { TouchControls } from './touch.js';
 import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
@@ -75,6 +76,7 @@ const WARM_NOW = ['knife', 'glock', 'usp', 'p2000', 'c4'];
 const WARM_IDLE = ['p90', 'ak47', 'm4a4', 'm4a1s', 'awp', 'deagle', 'galil', 'famas', 'p250', 'tec9', 'fiveseven', 'cz75', 'mac10', 'mp9', 'ump45',
   'hegrenade', 'flashbang', 'smokegrenade', 'molotov', 'incgrenade', 'ssg08', 'mp7', 'sg553', 'aug', 'elite', 'revolver', 'mp5sd',
   'bizon', 'nova', 'xm1014', 'mag7', 'sawedoff', 'negev', 'm249', 'g3sg1', 'scar20'];
+export const WARM_GUNS = [...WARM_NOW, ...WARM_IDLE];
 const quality = () => QUALITY[settings.quality] || QUALITY.medium;
 
 // display refresh rate, measured while the menu is idle, so dynamic resolution knows what "smooth" means
@@ -147,7 +149,7 @@ export class Game {
     this.running = true;
     window.__game = this;
     // compile the shaders before the first frame (in parallel where the browser can, instead of ~40 programs compiled one by one
-    // inside the first render), with the opening guns built; then start the loop and warm the other guns in idle time
+    // inside the first render) with every gun built, and draw everything once (warmDraw); then start the loop
     this.frameN = 0;
     this.warmUp().catch((e) => console.warn('shader warm-up', e)).then(() => {
       if (!this.running) return;
@@ -155,20 +157,56 @@ export class Game {
       this.last = performance.now();
       requestAnimationFrame((t) => this.frame(t));
     });
-    this.idleWarm();   // starts on the loading screen (after warmUp's synchronous part built the opening guns)
+    this.idleWarm();   // (a fallback: warmUp built every gun already, so the queue is normally empty)
   }
 
   // ------------------------------------------------------------------ shader / gun warm-up
   async warmUp() {
     const r = this.renderer, sets = [];
     const vmGuns = new THREE.Group(), tp = new THREE.Group();
-    for (const id of WARM_NOW) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
-    const pm = new PlayerModel('T', '', false); pm.setWeapon('glock'); tp.add(pm.root);   // the character material, third-person guns
+    // every gun, first- and third-person (~0.4 s on a desktop): building them later, mid-round, is what made the first rounds stutter
+    for (const id of [...WARM_NOW, ...WARM_IDLE]) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
+    const pms = ['T', 'CT'].map((team) => { const pm = new PlayerModel(team, '', false); pm.setWeapon('ak47'); tp.add(pm.root); return pm; });   // the characters
     try { sets.push(r.compile(this.scene, this.camera)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(tp, this.camera, this.scene)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(vmGuns, this.vm.camera, this.vm.scene)); } catch (e) { console.warn(e); }
-    pm.dispose();
     await this.programsReady(sets, 5000);
+    if (this.running) { try { this.warmDraw(tp, vmGuns); } catch (e) { console.warn('warm draw', e); } }
+    for (const pm of pms) pm.dispose();
+  }
+  // Draw everything once into a single pixel while the loading screen is up: every hidden effect, both characters and every gun,
+  // with the shadow pass. Compiling a shader is not the whole cost: Safari (iPad / iPhone / Mac) and some GPU drivers only finish
+  // a material's GPU state, and upload its textures, the first time it is really drawn, which used to cost a hitch each time
+  // something showed up for the first time in the first minute of play.
+  warmDraw(tp, vmGuns) {
+    const r = this.renderer, fx = this.fx, undo = [];
+    const set = (o, k, v) => { undo.push([o, k, o[k]]); o[k] = v; };
+    // one of each short-lived effect, far under the map (they fade out before the round starts)
+    const P = new THREE.Vector3(0, -400, 0), N = new THREE.Vector3(0, 1, 0);
+    try {
+      fx.muzzle(P); fx.impact(P, N, 0); fx.impact(P, N, 1); fx.heExplosion(P); fx.fireBreak(P, false); fx.flashBurst(P);
+      fx.smokePop(P); fx.dropMag(P); fx.tracer(P, new THREE.Vector3(0, -399, 0));
+    } catch (e) { console.warn('fx warm', e); }
+    this.scene.add(tp); this.vm.scene.add(vmGuns);
+    for (const root of [this.scene, this.vm.scene]) root.traverse((o) => {
+      if (!o.visible) set(o, 'visible', true);
+      if (o.frustumCulled) set(o, 'frustumCulled', false);
+      if (o.isInstancedMesh && o.count === 0) set(o, 'count', 1);
+      const g = o.geometry;
+      if (g && g.drawRange.count === 0) set(g.drawRange, 'count', Infinity);
+      if (g && g.isInstancedBufferGeometry && !g.instanceCount) set(g, 'instanceCount', 1);
+    });
+    if (r.shadowMap.enabled) r.shadowMap.needsUpdate = true;
+    r.setScissorTest(true); r.setScissor(0, 0, 1, 1);
+    try {
+      r.clear(); r.render(this.scene, this.camera);
+      r.clearDepth(); r.render(this.vm.scene, this.vm.camera);
+    } finally {
+      r.setScissorTest(false);
+      for (let i = undo.length - 1; i >= 0; i--) { const [o, k, v] = undo[i]; o[k] = v; }
+      this.scene.remove(tp); this.vm.scene.remove(vmGuns);
+      fx.clearHoles();
+    }
   }
   // resolves once every program of the compiled materials has linked (KHR_parallel_shader_compile), or at once without it
   programsReady(sets, maxMs) {
@@ -228,42 +266,20 @@ export class Game {
     on(this.canvas, 'mousedown', (e) => {
       this.sfx.resume();
       if (document.pointerLockElement !== this.canvas) { if (!this.ui || this.ui === 'pause') this.lock(); return; }
-      if (this.inspector.on) return;
-      if (e.button === 0) {
-        if (this.me && !this.me.alive) { this.cycleSpec(1); return; }
-        this.fireHeld = true; this.fGuard = false; if (!this.defuseLocked()) this.fs++;   // (defuse lock: the press is not even sent; inspecting stays allowed)
-      } else if (e.button === 2) {
-        if (this.me && !this.me.alive) { this.cycleSpec(-1); return; }
-        const W = WEAPONS[this.curWeapon()];
-        if (W.type === 'grenade') this.altHeld = true;
-        else if (W.melee || W.revolver) { this.altHeld = true; if (!this.defuseLocked()) this.as++; }   // heavy knife stab / R8 hammer fanning
-        else if (W.burst) this.as++;   // Glock / FAMAS: toggle burst fire (the sim flips the mode and emits 'mode')
-        else this.toggleScope();
-      }
+      this.mouseButton(e.button);
     });
-    on(window, 'mouseup', (e) => { if (e.button === 0) this.fireHeld = false; if (e.button === 2) this.altHeld = false; });
+    on(window, 'mouseup', (e) => this.mouseUp(e.button));
     on(document, 'mousemove', (e) => {
       if (document.pointerLockElement !== this.canvas) return;
-      const mx = Math.max(-300, Math.min(300, e.movementX)), my = Math.max(-300, Math.min(300, e.movementY));
-      const zf = Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG);
-      const k = settings.sens * 0.022 * DEG * zf * (this.scopeLevel > 0 ? settings.zoomSens : 1);
-      this.yaw = wrapAngle(this.yaw - mx * k);
-      this.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, this.pitch - my * k));
-      this.mouseDX += mx; this.mouseDY += my;
+      this.look(e.movementX, e.movementY);
     });
     on(window, 'wheel', (e) => {
       if (document.pointerLockElement !== this.canvas) return;
       if (this.inspector.on) { this.inspector.wheel(e.deltaY); return; }
-      const order = [1, 2, 3, 4, 5].filter(s => this.hasSlot(s));
-      const i = order.indexOf(this.slot);
-      this.setSlot(order[(i + (e.deltaY > 0 ? 1 : -1) + order.length) % order.length]);
+      this.cycleSlot(e.deltaY > 0 ? 1 : -1);
     }, { passive: true });
     on(window, 'keydown', (e) => this.keyDown(e));
-    on(window, 'keyup', (e) => {
-      this.keys.delete(e.code);
-      if (e.code === 'KeyE') this.useHeld = false;
-      if (e.code === 'Tab') { e.preventDefault(); document.getElementById('scoreboard').classList.add('hidden'); }
-    });
+    on(window, 'keyup', (e) => this.keyUp(e));
     on(window, 'beforeunload', (e) => { if (this.running) { e.preventDefault(); e.returnValue = ''; } });
     on(window, 'blur', () => { this.keys.clear(); this.fireHeld = false; this.useHeld = false; this.altHeld = false; });
 
@@ -277,6 +293,44 @@ export class Game {
     document.getElementById('buyRefund').onclick = () => this.hud.setRefundMode(!this.hud.refundMode);
     document.getElementById('buyRebuy').onclick = () => this.rebuy();
     document.getElementById('buyDropReq').onclick = () => this.requestDrop();
+    this.touch = new TouchControls(this);
+    (this.unbind ||= []).push(() => this.touch.dispose());
+  }
+
+  // a mouse button (or the touch FIRE / AIM buttons) pressed while playing
+  mouseButton(button) {
+    if (this.inspector.on) return;
+    if (button === 0) {
+      if (this.me && !this.me.alive) { this.cycleSpec(1); return; }
+      this.fireHeld = true; this.fGuard = false; if (!this.defuseLocked()) this.fs++;   // (defuse lock: the press is not even sent; inspecting stays allowed)
+    } else if (button === 2) {
+      if (this.me && !this.me.alive) { this.cycleSpec(-1); return; }
+      const W = WEAPONS[this.curWeapon()];
+      if (W.type === 'grenade') this.altHeld = true;
+      else if (W.melee || W.revolver) { this.altHeld = true; if (!this.defuseLocked()) this.as++; }   // heavy knife stab / R8 hammer fanning
+      else if (W.burst) this.as++;   // Glock / FAMAS: toggle burst fire (the sim flips the mode and emits 'mode')
+      else this.toggleScope();
+    }
+  }
+  mouseUp(button) { if (button === 0) this.fireHeld = false; if (button === 2) this.altHeld = false; }
+  // turn the view by a mouse movement (counts; touch drags are scaled into counts)
+  look(dx, dy) {
+    const mx = Math.max(-300, Math.min(300, dx)), my = Math.max(-300, Math.min(300, dy));
+    const zf = Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG);
+    const k = settings.sens * 0.022 * DEG * zf * (this.scopeLevel > 0 ? settings.zoomSens : 1);
+    this.yaw = wrapAngle(this.yaw - mx * k);
+    this.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, this.pitch - my * k));
+    this.mouseDX += mx; this.mouseDY += my;
+  }
+  cycleSlot(dir) {
+    const order = [1, 2, 3, 4, 5].filter(s => this.hasSlot(s));
+    const i = order.indexOf(this.slot);
+    this.setSlot(order[(i + dir + order.length) % order.length]);
+  }
+  keyUp(e) {
+    this.keys.delete(e.code);
+    if (e.code === 'KeyE') this.useHeld = false;
+    if (e.code === 'Tab') { e.preventDefault(); document.getElementById('scoreboard').classList.add('hidden'); }
   }
 
   // Esc that reached the page as a keydown, i.e. the pointer was not locked (menu open, or the lock
@@ -347,7 +401,7 @@ export class Game {
   openBuy() {
     if (!this.me || !this.me.alive) return;
     this.ui = 'buy';
-    document.exitPointerLock();
+    document.exitPointerLock?.();   // (iPhone / iPad Safari has no pointer lock at all)
     document.getElementById('buyMenu').classList.remove('hidden');
     this.fireHeld = false;
     this.hud.buySelect(-1);
@@ -591,6 +645,7 @@ export class Game {
     if (!this.running) return;
     requestAnimationFrame((t) => this.frame(t));
     this.frameN++;
+    this.touch.update();
     // cap at 60 fps on high-refresh screens (default; settings.fpsCap 'display' draws every animation frame): skip animation
     // frames that come too early (wall clock, since the rAF timestamp does not always advance on frames that draw nothing)
     const FRAME = 1000 / 60, wall = performance.now(), since = wall - (this.capT ?? -1e9);
@@ -726,15 +781,15 @@ export class Game {
     // plant, so the body / eye / hitbox here are crouched too, whatever the keys say; the stance follows the keys again the frame the plant ends)
     const planting = wid === 'c4' && this.fireHeld && this.inSite() && s.phase === 'live' && b.onGround;
     const crouch = this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight') || (this.crouch && !canStand(b.x, b.z, b.y)) || (planting && BOT_TUNING.plantCrouch);
-    const walk = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const walk = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touch.walk;
     this.crouch = crouch; this.walk = walk;
     const defusing = this.useHeld && me.team === 'CT' && s.bomb && s.bomb.st === 'planted' && this.bombDist() < 1.8;
     this.updateFireGuard(planting || this.defuseLocked());
     const canMove = me.alive && s.phase !== 'freeze' && !planting && !defusing;
     let wx = 0, wz = 0;
     if (canMove && !this.ui) {
-      const f = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-      const rt = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+      const f = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0) + this.touch.my;
+      const rt = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0) + this.touch.mx;
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
       wx = -sy * f + cy * rt; wz = -cy * f - sy * rt;
       const l = Math.hypot(wx, wz); if (l > 0) { wx /= l; wz /= l; }
@@ -1086,7 +1141,10 @@ export class Game {
     hud.tick(t);
     const wid = this.curWeapon(), W = WEAPONS[wid];
     const burst = this.curBurst();
-    hud.vitals(me, s, t, { slot: this.slot, wid, nade: this.nadeSel, burst });
+    // dead: the HUD shows the watched player (killcam / spectating): their health, armour, weapons and ammo; the money stays mine
+    const sp = !me.alive && this.rvT && this.rvT.alive ? this.rvT : null;
+    if (sp) hud.vitals(sp.team === me.team ? sp : { ...sp, money: me.money }, s, t, { slot: sp.slot, wid: sp.w, nade: sp.ng, burst: !!sp.fm }, true);
+    else hud.vitals(me, s, t, { slot: this.slot, wid, nade: this.nadeSel, burst });
     const scoped = this.scopeLevel > 0;
     // current inaccuracy in screen pixels (crosshair spread, scope blur); a burst-mode Glock opens it up
     const focal = (window.innerHeight / 2) / Math.tan(this.camera.fov / 2 * DEG);
@@ -1140,8 +1198,8 @@ export class Game {
     }
     if (s.phase === 'freeze' && me.alive) hint = 'Press B to buy';
     if (canBuy && me.alive && !me.i1 && me.money < 2700) hint += ' · J to ask for a drop';
-    if (document.pointerLockElement !== this.canvas && !this.ui) hint = 'Click to play';
-    hud.hint(hint);
+    if (document.pointerLockElement !== this.canvas && !this.ui && !this.touch.active) hint = 'Click to play';
+    hud.hint(this.touch.hint(hint));
     if (me.pl >= 0) hud.progress('Planting the bomb…', me.pl);
     else if (s.bomb && s.bomb.def === this.myId) hud.progress('Defusing…', s.bomb.dp);
     else hud.progress('', null);
@@ -1246,9 +1304,7 @@ export class Game {
           // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
           if (e.ap) { this.hitP = Math.min(25, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
           if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
-        } else if (e.a === this.myId) {
-          hud.hitmarker(e.part === 'head', t);
-        } else if (e.part === 'head') this.sfx.headshot(this.posOf(e.v));
+        } else if (e.a !== this.myId && e.part === 'head') this.sfx.headshot(this.posOf(e.v));   // (no hit marker on my own hits)
         break;
       }
       case 'kill': {

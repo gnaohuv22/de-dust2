@@ -1,0 +1,28 @@
+# dependencies / logs
+node_modules/
+*.log
+npm-debug.log*
+
+# secrets: never commit
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# Cloudflare tunnel credentials / config
+.cloudflared/
+cert.pem
+
+# local Claude Code settings (machine-specific)
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

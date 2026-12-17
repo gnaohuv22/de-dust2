@@ -205,6 +205,10 @@ export const BOT_TUNING = { rushPlays: true, fallback: 'smart', peeks: true, foo
   // longPop = the T Long opening uses the baked pop-flashes (TACTICS.longOpening.flash1 / flash2, the second one ~1 s later when the thrower has two),
   // times the first pop to the CTs being at Long, and swings the entry from its covered spot as the flash pops (off = the old planned throw and walk-out)
   longPop: true,
+  // longFast = the Ts reach the Long Doors before the CT holders are set (T cover ~6.5 s, CT holds 5-9 s): the pop goes up as soon as the entry is on its cover and the thrower on
+  // its lineup (no wait for minPop / the CTs to be in place), and the group goes without the flash when the thrower is late (the entry waited longFastWait s on its cover,
+  // or the round is longFastCap s old). Off = the old timing: the Ts sat in the doors until ~10-15 s and exited at 15-23 s, after the CTs had set up.
+  longFast: true, longFastWait: 1.2, longFastCap: 8.5,
   // duel play (Normal / Hard): cStrafe = counter-strafe (input against the motion) to stop for a rifle shot; swingReact = a target crossing our view fast
   // (a wide swing) takes longer to react to (peeker's advantage); offAngle = a holder that got a kill steps off that angle for a moment instead of re-peeking it
   cStrafe: true, swingReact: true, offAngle: true,
@@ -6026,7 +6030,21 @@ export class Bot {
     if (play.popAt) return sim.time < play.popAt + 5 ? play : null;
     if (sim.time >= play.until || play.tries >= 2 || !sim.players.get(play.entry)?.alive) return null;
     const thrower = sim.players.get(play.thrower);
+    if (BOT_TUNING.longFast && BOT_TUNING.longPop && this.sk.tac >= 1 && this.longFastGo(play, thrower)) return play;
     return thrower?.alive && thrower.nades.flashbang > 0 ? play : null;
+  }
+  // longFast: the group is early and the flash is not ready (the thrower still on its way / blocked in the neck): the entry waits at most longFastWait s on its
+  // cover, the group at most until longFastCap s of the round, then they swing without it (the CTs are still running in). A CT molotov on the exit still holds them.
+  longFastGo(play, thrower) {
+    const sim = this.sim, t = sim.time, D = TACTICS.longOpening, entry = sim.players.get(play.entry);
+    if (thrower?.brain?.throwing?.longExec === play) return false;   // (the pop is on its way)
+    if (entry && dist2(entry.pos.x, entry.pos.z, ...D.cover) < 1.4) { if (!play.coverAt) play.coverAt = t; } else play.coverAt = 0;
+    const late = play.coverAt ? t - play.coverAt >= BOT_TUNING.longFastWait : false;
+    if (!late && t - sim.liveStart < BOT_TUNING.longFastCap && thrower?.alive && thrower.nades.flashbang > 0) return false;
+    if (sim.fires.some(f => sim.players.get(f.owner)?.team === 'CT' && f.until > t + 0.5 && dist2(f.x, f.z, ...D.exit) < NADE.fireRadius + 1)) return false;
+    play.popAt = t; play.goAt = t; play.why = 'noflash';
+    bump('longOpening.noflash.' + (late ? 'wait' : 'cap'));
+    return true;
   }
 
   longFlash(play) {
@@ -6062,7 +6080,7 @@ export class Bot {
       const fire = sim.fires.find(f => sim.players.get(f.owner)?.team === 'CT' && dist2(f.x, f.z, ...D.exit) < NADE.fireRadius + 1);
       if (fire && fire.until > t + WEAPONS.flashbang.fuse + 0.6) { play.until = Math.max(play.until, Math.min(sim.liveStart + 23, fire.until + 1)); return; }
       const known = this.team.recent(5).some(c => c.zone && LONG_ZONES.has(c.zone.name) && (c.kind === 'see' || c.kind === 'hit' || c.kind === 'step' || c.kind === 'shot'));
-      if (!known && t + WEAPONS.flashbang.fuse + 0.7 < sim.liveStart + D.minPop) return;   // (~0.7 s from here to the release)
+      if (!known && !BOT_TUNING.longFast && t + WEAPONS.flashbang.fuse + 0.7 < sim.liveStart + D.minPop) return;   // (~0.7 s from here to the release; longFast: no wait for the CTs to set up)
       sol = D.flash1; play.why = known ? 'known' : 'timed'; play.dbl = p.nades.flashbang >= 2;
     } else if (!play.f2 && play.dbl) { play.f2 = true; sol = D.flash2; }
     else return;

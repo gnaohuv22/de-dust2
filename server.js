@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Sim, LagComp } from './public/shared/sim.js';
 import { diffSnap } from './public/shared/netcodec.js';
@@ -54,7 +55,28 @@ if (STATS) {
   }, 5000).unref();
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon',
+  '.glb': 'model/gltf-binary', '.obj': 'text/plain; charset=utf-8', '.mtl': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
+// Static files are kept in memory with an ETag (and a gzipped copy of the text formats), so a reload re-downloads nothing that
+// did not change: the browser asks "If-None-Match" and gets an empty 304. The map, textures, models and three.js (assets/, vendor/)
+// may also be reused for a day without asking at all; the code and the page are always revalidated, so an update shows at once.
+const GZIP = new Set(['.html', '.js', '.css', '.json', '.obj', '.mtl', '.glb', '.svg', '.txt']);
+const fileCache = new Map();   // path -> { mtimeMs, size, etag, data, gz }
+function staticFile(file, cb) {
+  fs.stat(file, (err, stat) => {
+    if (err || !stat.isFile()) { cb(err || new Error('not a file')); return; }
+    const hit = fileCache.get(file);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) { cb(null, hit); return; }
+    fs.readFile(file, (err2, data) => {
+      if (err2) { cb(err2); return; }
+      const etag = '"' + crypto.createHash('sha1').update(data).digest('base64url').slice(0, 20) + '"';
+      const entry = { mtimeMs: stat.mtimeMs, size: stat.size, etag, data, gz: null };
+      if (GZIP.has(path.extname(file)) && data.length > 1024) entry.gz = zlib.gzipSync(data, { level: 6 });
+      fileCache.set(file, entry);
+      cb(null, entry);
+    });
+  });
+}
 
 function lanIPs() {
   const out = [];
@@ -73,10 +95,21 @@ const server = http.createServer((req, res) => {
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(ROOT, p));
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
-  fs.readFile(file, (err, data) => {
+  staticFile(file, (err, f) => {
     if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
+    const rel = path.relative(ROOT, file).split(path.sep)[0];
+    const headers = {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': rel === 'assets' || rel === 'vendor' ? 'public, max-age=86400' : 'no-cache',
+      ETag: f.etag, Vary: 'Accept-Encoding',
+    };
+    if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, headers); res.end(); return; }
+    const gz = f.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    if (gz) headers['Content-Encoding'] = 'gzip';
+    const body = gz ? f.gz : f.data;
+    headers['Content-Length'] = body.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : body);
   });
 });
 

@@ -1327,8 +1327,9 @@ export const RELOAD_TPL = {
   tube: [['a', 0.2, 0.3], ['b', 1.68, 0.8], ['b0', 0.2, 0.3], ['b1', 0.12, 0.1], ['b2', 0.1, 1], ['e', 0.25, 1.5]],
   tubeTac: [['a', 0.2, 0.3], ['b', 1.68, 1.5], ['e', 0.25, 2]],
   r8: [['l', 0.15, 0.3], ['c', 0.12, 0.3], ['u', 0.14, 0.2], ['d', 0.1, 0.8], ['p', 0.22, 1.5], ['r', 0.22, 0], ['i', 0.1, 1], ['c1', 0.18, 0.2], ['x', 0.08, 1], ['e', 0.25, 2]],
-  dual: [['g', 0.15, 0.2], ['o', 0.12, 0], ['a', 0.3, 2.5], ['n', 0.3, 0], ['s', 0.07, 1.5], ['b1', 0.06, 0.6], ['e', 0.25, 1]],
-  dualTac: [['g', 0.15, 0.2], ['o', 0.12, 0], ['a', 0.3, 2.5], ['n', 0.3, 0], ['s', 0.07, 1.5], ['e', 0.25, 1.5]],
+  // (dual: the holds sit where the guns are in view - the tilt while the empties fall, the fresh mags seated - not in the dip)
+  dual: [['g', 0.15, 0.9], ['o', 0.12, 0.2], ['a', 0.3, 1.1], ['n', 0.3, 0.3], ['s', 0.07, 1.2], ['b1', 0.06, 0.6], ['e', 0.25, 1]],
+  dualTac: [['g', 0.15, 0.9], ['o', 0.12, 0.2], ['a', 0.3, 1.1], ['n', 0.3, 0.3], ['s', 0.07, 1.4], ['e', 0.25, 1.3]],
 };
 // the template for a weapon's family (empty reload) and the tactical one (rounds still chambered: no closing step)
 export const RELOAD_TAC = { mag: 'magTac', pistol: 'pistolTac', sniper: 'sniperTac', hk: 'magTac', tube: 'tubeTac', dual: 'dualTac' };

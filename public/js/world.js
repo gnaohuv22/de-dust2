@@ -4,9 +4,15 @@ import { navNodes } from '../shared/map-nav.js';
 import { PLANT_ZONES } from '../shared/map.js';
 
 const imageLoader = new THREE.ImageLoader();
+// every map texture is downloaded and decoded before the menu shows (decode(): Safari would otherwise decode each one on the
+// main thread the first time it is drawn)
+globalThis.boot?.add(geometryGroups.size);
 const images = await Promise.all([...geometryGroups.keys()].map(async id => {
   const url = materials.get(`material_${id}`);
-  return [id, await imageLoader.loadAsync(url)];
+  const img = await imageLoader.loadAsync(url);
+  try { await img.decode?.(); } catch { /* decoded on upload instead */ }
+  globalThis.boot?.done('textures');
+  return [id, img];
 }));
 
 function buildMesh(part, materialIndex, mapMaterials) {

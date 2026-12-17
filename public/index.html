@@ -8,10 +8,28 @@
 <script>
   if (/[?&]autostart=offline(&|$|#)/.test(location.search)) document.documentElement.classList.add('autostart');
   window.addEventListener('contextmenu', (event) => event.preventDefault(), { capture: true });
+  // boot progress: the modules register each asset they wait for (boot.add) and tick it off (boot.done); the menu removes the screen
+  window.boot = {
+    n: 0, d: 0, last: '',
+    add(k = 1) { this.n += k; this.draw(); },
+    done(label) { this.d++; if (label) this.last = label; this.draw(); },
+    draw() {
+      const bar = document.getElementById('bootBar'); if (!bar) return;
+      bar.style.width = (this.n ? Math.min(100, this.d / this.n * 100) : 4).toFixed(1) + '%';
+      document.getElementById('bootLbl').textContent = this.n ? `Loading ${this.last || 'assets'} · ${this.d} / ${this.n}` : 'Loading…';
+    },
+  };
 </script>
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 <style>
   * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+  #boot { position: fixed; inset: 0; z-index: 3000; background: #0d0b08; color: #e9dcc0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; font-family: system-ui, sans-serif; transition: opacity .35s; }
+  #boot.gone { opacity: 0; pointer-events: none; }
+  #boot .bt { font-size: 34px; font-weight: 800; letter-spacing: .3em; color: #ffd27a; }
+  #boot .bb { width: min(320px, 70vw); height: 4px; border-radius: 2px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  #boot .bb i { display: block; height: 100%; width: 4%; background: #ffd27a; transition: width .15s; }
+  #boot #bootLbl { font-size: 13px; opacity: .65; }
   input[type=text], input[type=number] { -webkit-user-select: text; user-select: text; }
   :root { --font-chat: 'Segoe UI', Arial, sans-serif; --font-ui: Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Segoe UI', Arial, sans-serif; }   /* UI = Bahnschrift (lean, sturdy DIN, ships with Windows); chat / notices / kill feed keep the old Segoe UI */
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: var(--font-ui); color: #fff; }
@@ -112,10 +130,6 @@
   #progress > div { height: 100%; background: #e9b44c; width: 0%; }
   #progressLbl { position: absolute; top: calc(62% - 22px); left: 50%; transform: translateX(-50%); font-size: 14px; }
   #chCanvas { position: absolute; left: 50%; top: 50%; width: 320px; height: 320px; margin: -160px 0 0 -160px; }
-  #hitmarker { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px; opacity: 0; transition: opacity 0.05s; }
-  #hitmarker::before, #hitmarker::after { content: ''; position: absolute; left: 12px; top: 0; width: 2px; height: 26px; background: #fff; transform: rotate(45deg); box-shadow: 0 0 2px #000; }
-  #hitmarker::after { transform: rotate(-45deg); }
-  #hitmarker.hs::before, #hitmarker.hs::after { background: #ff4040; }
   #scopeCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #smokeOv { position: absolute; inset: 0; background: rgb(168,164,156); opacity: 0; }
   #flashImg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; filter: brightness(1.6) contrast(0.7); }
@@ -389,10 +403,14 @@
 </style>
 </head>
 <body>
+<div id="boot"><div class="bt">DUST II</div><div class="bb"><i id="bootBar"></i></div><div id="bootLbl">Loading…</div></div>
+<script>window.boot.draw();</script>
 <canvas id="view"></canvas>
 
 <!-- HUD -->
 <div id="hud" class="hidden">
+  <!-- first: the scope surround is the bottom layer, every HUD widget (radar, kill feed, scores...) draws over it -->
+  <canvas id="scopeCanvas" class="hidden"></canvas>
   <div id="burnOv"><i></i><i></i></div>
   <div id="smokeOv"></div>
   <canvas id="flashImg"></canvas>
@@ -407,9 +425,7 @@
   </div>
   <div id="roundInfo"></div>
   <div id="killfeed"></div>
-  <canvas id="scopeCanvas" class="hidden"></canvas>
   <canvas id="chCanvas"></canvas>
-  <div id="hitmarker"></div>
   <div id="damage"></div>
   <div id="lowHp"></div>
   <div id="dmgDir"></div>

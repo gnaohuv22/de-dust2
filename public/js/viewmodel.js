@@ -273,7 +273,7 @@ export class ViewModel {
     this.P = { tilt: 0, roll: 0, drop: 0, magOut: 0, magRock: 0, magVis: true, lh: null, lhRot: 0, bolt: 0, boltRot: 0, slide: 0, pump: 0, lock: 0, jolt: 0, pos: false, posA: [0, 0, 0, 0, 0, 0], cover: 0, beltVis: true, crane: 0, cylSpin: 0 };
     this.foreHome = new THREE.Vector3(); this.R = { rel: 'none', rock: false, lock: false };
     this.TE = scheduleReload(RELOAD_TPL.mag, 2.5, {}); this.TT = scheduleReload(RELOAD_TPL.magTac, 2.5, {}); this.sec = 0.4;   // reload phase tables (empty / tactical), fractions per second
-    this.D = [{ y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }, { y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }];   // dual reload pose per gun
+    this.D = [{ x: 0, y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }, { x: 0, y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }];   // dual reload pose per gun
     // draw: action clock dk (0..1 over drawDur), phase table DT (DRAW_TPL), live pose DS, the pose frozen when the
     // draw was cut short DC (fades over DRAW_CUT from cutT = 0), their mix DQ (read by update)
     this.dk = 1; this.lastDk = 1; this.drawDur = 0.5; this.raiseSec = 0.3; this.DT = scheduleReload(DRAW_TPL.c4, 0.5, {});
@@ -953,18 +953,25 @@ export class ViewModel {
     this.cross(k, T.g, 'magrelease'); this.cross(k, T.o - 0.05 * sec, 'magout'); this.cross(k, T.o, 'dropmag');
     this.cross(k, T.s - 0.02 * sec, 'magin'); if (rel === 'none') this.cross(k, T.s + 0.1 * sec, 'magtap');
   }
-  // Dual Berettas reload, per gun (i = 0 right, 1 left, which lags a little): tilt both inward so the
-  // empties drop, dip out of view for fresh mags, come back up with them seated, release the slides
+  // Dual Berettas reload, per gun (i = 0 right, 1 left, which lags a little), kept on screen: both roll inward and
+  // the empties slide out and fall (held long enough to see them go), the guns dip to the belt for the fresh mags
+  // (shallow: the slides stay in view, muzzles down and spread a little), come back up with the new mags sliding
+  // home (a seat jolt), then the slides snap forward on an empty reload and the guns settle with a small kick-up.
   dualPose(k, i) {
-    const T = this.rkEmpty ? this.TE : this.TT, sec = this.sec, u = k - i * 0.12 * sec;
+    const T = this.rkEmpty ? this.TE : this.TT, sec = this.sec, u = k - i * 0.12 * sec, s = i ? -1 : 1;
     const tilt = eo(0, T.g, u) * (1 - eio(T._a, T.a, u)), down = eio(T._a, T.a, u) * (1 - eio(T._n, T.n, u));
+    const seat = jolt(T.s - 0.02 * sec, 0.2 * sec, u), snap = this.rkEmpty ? jolt(T.b1, 0.22 * sec, u) : 0;
+    const settle = eo(T._e, T.e, u) * (1 - eio(T.e, T.e + 0.08 * sec, u));   // a brief roll-out as the guns come back to the hold
     let magOut = 0, magVis = true;
     if (u < T.o) magOut = 0.12 * ei(T._o, T.o, u);
     else if (u < T._n) magVis = false;
     else magOut = 0.1 * (1 - eo(T._n, T.n, u)) * (1 - ei(T._s, T.s, u));
     const rel = this.rkEmpty ? 1 - eo(T.b1, T.b1 + 0.04 * sec, u) : 0;   // slides locked back until the release
     const D = this.D[i];
-    D.y = 0.03 * tilt - 0.3 * down; D.rx = 0.3 * tilt - 0.4 * down + 0.03 * jolt(T.s, 0.14 * sec, u) + 0.03 * jolt(T.b1 + 0.02 * sec, 0.12 * sec, u) + 0.02 * jolt(T.o, 0.2 * sec, u); D.rz = (i ? -1 : 1) * 0.65 * tilt;
+    D.x = s * 0.035 * down;
+    D.y = 0.03 * tilt - 0.13 * down + 0.012 * seat + 0.01 * snap;
+    D.rx = 0.3 * tilt - 0.55 * down + 0.06 * seat + 0.07 * snap + 0.02 * jolt(T.o, 0.2 * sec, u) + 0.05 * settle;
+    D.rz = s * (0.65 * tilt + 0.25 * down - 0.12 * settle);
     D.magOut = magOut; D.magVis = magVis; D.slide = 0.03 * rel;
     return D;
   }
@@ -1252,7 +1259,7 @@ export class ViewModel {
         this.cross(k, T.s - 0.02 * sec + off, 'magin'); if (this.rkEmpty) this.cross(k, T.b1 + off, 'sliderelease');
       }
       g.position.copy(this.gunHome[i]);
-      g.position.z += kk * 0.05; g.position.y += kk * 0.01 + (D ? D.y : 0) + 0.02 * tw;
+      g.position.z += kk * 0.05; g.position.y += kk * 0.01 + (D ? D.y : 0) + 0.02 * tw; g.position.x += D ? D.x : 0;
       g.rotation.set(kk * 0.14 + (D ? D.rx : 0) + 0.25 * tw, i ? -0.05 : 0.05, (i ? 1 : -1) * kk * 0.04 + (D ? D.rz : 0) + (i ? -0.7 : 0.7) * tw);
       if (gu.slide) { gu.slide.position.copy(gu.slide.userData.home); gu.slide.position.z += Math.max(0.035 * pulse(sT, 0.08), 0.03 * (D ? 0 : this.lockK)) + (D ? D.slide : 0); }
       if (gu.mag) { gu.mag.position.copy(gu.mag.userData.home).addScaledVector(DOWN, D ? D.magOut : 0); gu.mag.visible = D ? D.magVis : true; }

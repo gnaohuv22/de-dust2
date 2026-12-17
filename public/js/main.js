@@ -1,5 +1,6 @@
 // Menu wiring: offline (in-tab simulation) or LAN (server.js) games.
-import { Game, settings, saveSettings, QUALITY } from './game.js';
+import { Game, settings, saveSettings, QUALITY, WARM_GUNS } from './game.js';
+import { warmGun, hasGunTemplate } from './models.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
 import { LocalConnection, WsConnection } from './net.js';
 import { createMenuBackground, getRadar } from './menubg.js';
@@ -7,6 +8,22 @@ import { SIZE } from '../shared/map.js';
 
 const $ = (id) => document.getElementById(id);
 let game = null, leaveTimer = 0;
+
+// every asset is in (the imports above waited for the map, its textures and the knife model): drop the boot screen
+{ const b = $('boot'); if (b) { b.classList.add('gone'); setTimeout(() => b.remove(), 400); } }
+// while the menu is up, build the gun models (first- and third-person) one per idle moment, so starting a match only has to
+// compile them; a match that starts first builds whatever is left on its loading screen
+{
+  const ids = WARM_GUNS.slice();
+  const idle = typeof requestIdleCallback === 'function' ? (cb) => requestIdleCallback(cb, { timeout: 200 }) : (cb) => setTimeout(cb, 30);
+  const step = () => {
+    if (game || !ids.length) return;
+    const id = ids.shift();
+    try { if (!hasGunTemplate(id, true)) warmGun(id, true); if (!hasGunTemplate(id)) warmGun(id); } catch (e) { console.warn('warm', id, e); }
+    idle(step);
+  };
+  idle(step);
+}
 
 $('nameInput').value = settings.name || 'Player' + Math.floor(Math.random() * 900 + 100);
 $('serverInput').value = location.host || 'localhost:8080';

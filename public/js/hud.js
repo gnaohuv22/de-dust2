@@ -76,11 +76,10 @@ export class Hud {
     this.radarCtx = $('radarCanvas').getContext('2d');
     this.bPhase = 0; this.bT = 0; this.dKey = [-1, -1, -1]; this.dStr = ['', '', '']; this.bombSpotted = false; this.c4Seen = null; this.mA = 1;   // C4 pulse phase / cached distance labels
     this.centerUntil = 0;
-    this.centerOn = true; this.hitOn = true;   // the first tick clears #center and the hitmarker left over from the last match
+    this.centerOn = true;   // the first tick clears #center left over from the last match
     this.lastMoney = null;
     this.moneyDeltaUntil = 0;
     this.xh = { ...XH_DEFAULT };
-    this.hitT = 0;
     this.chCanvas = $('chCanvas'); this.chCtx = this.chCanvas.getContext('2d'); this.chKey = '';
     this.scCanvas = $('scopeCanvas'); this.scCtx = this.scCanvas.getContext('2d'); this.scKey = ''; this.scopeOn = false; this.scopeAt = 0;
     this.ammoKey = ''; this.slotKey = '';
@@ -90,8 +89,8 @@ export class Hud {
   show(v) { this.el.classList.toggle('hidden', !v); if (!v) this.burnOff(); }
   setCrosshair(xh) { this.xh = { ...XH_DEFAULT, ...xh }; this.xhKey = JSON.stringify(this.xh); this.chKey = ''; }
 
-  vitals(me, snap, now, cur) {
-    if (!me.alive && this.burnT) this.burnOff();   // no flames over the death cam / spectating
+  vitals(me, snap, now, cur, watching = false) {   // watching: me is the player the death cam / spectator view follows
+    if ((!me.alive || watching) && this.burnT) this.burnOff();   // no flames over the death cam / spectating
     setText('hp', me.alive ? me.hp : 0);
     setWidth('hpBar', (me.alive ? me.hp : 0) + '%');
     $('hpBox').classList.toggle('low', me.alive && me.hp <= 25);
@@ -183,7 +182,6 @@ export class Hud {
   tick(now) {
     if (this.centerOn && now > this.centerUntil) { $('center').innerHTML = ''; this.centerOn = false; }
     if (this.noticeUntil && now > this.noticeUntil) { $('notice').style.opacity = 0; this.noticeUntil = 0; }
-    if (this.hitOn && now > this.hitT) { $('hitmarker').style.opacity = 0; this.hitOn = false; }
   }
   hint(text) { if (shown.get('hint') !== text) { shown.set('hint', text); $('hint').textContent = text; } }
   progress(label, frac) {
@@ -287,7 +285,6 @@ export class Hud {
   }
   smokeOverlay(k) { setStyle('smokeOv', 'opacity', (k * 0.97).toFixed(3)); }
 
-  hitmarker(hs, now) { const h = $('hitmarker'); h.classList.toggle('hs', hs); h.style.opacity = 1; this.hitT = now + 0.15; this.hitOn = true; }
   // kind 'hit' (red) or 'fire' (orange burn, lighter: it ticks five times a second)
   damageFlash(amount, kind = 'hit') {
     const d = $('damage'), fire = kind === 'fire', rgb = fire ? '255,110,20' : '255,0,0';
