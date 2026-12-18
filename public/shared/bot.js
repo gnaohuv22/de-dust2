@@ -5033,7 +5033,7 @@ export class Bot {
     this.alertUntil = this.sim.time + 2.5;
   }
   damaged(a, dir, kind) {
-    if (a.team === this.p.team) return;   // friendly fire: no threat to turn to (and no intel)
+    if (!this.sim.foe(this.p, a)) return;   // friendly fire: no threat to turn to (and no intel); in a Deathmatch anyone is a threat
     this.smokeDmg(a, dir, kind);   // (Normal / Hard: shot through a smoke -> smokeRetreatAct)
     if (kind === 'wb' && dir && this.wallOn()) this.wallSignal('hit', dir, null, a);   // (shot through a wall -> wallEvadeAct)
     if (this.team) { this.team.report('hit', a.pos.x, a.pos.z, a.id, 1, a.vel.x, a.vel.z, a.pos.y); this.team.mateEngaged(this.p, a); if (this.p.team === 'CT' && this.p.hp > 0) this.team.supportEvent(this.p, a, 'att', kind); }
@@ -5089,13 +5089,14 @@ export class Bot {
           // the gift is on the floor but not picked up yet (pickups run after think): wait a tick
           if (sim.drops.some(d => d.forId === p.id)) wait = true;
         }
-        if (!wait) { this.bought = true; this.buy(); }
+        if (!wait) { this.bought = true; if (sim.dm()) this.dmBuy(); else this.buy(); }
       }
       if (this.bought && BOT_TUNING.dropRefund) this.refundCheck();
       this.pickWeapon();
       return this.wish;
     }
-    if (BOT_TUNING.idleT && p.team === 'T') this.idleWatch();
+    if (sim.dm() && !this.bought && sim.canBuy(p)) { this.bought = true; this.dmBuy(); this.pickWeapon(); }   // (Deathmatch: buy after every spawn)
+    if (BOT_TUNING.idleT && p.team === 'T' && !sim.dm()) this.idleWatch();
     if (BOT_TUNING.awpShift && this.sk.tac >= 1) this.awpWatch();
     if (BOT_TUNING.dropRefund && sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime + 0.5) this.refundCheck();
     if (BOT_TUNING.econ && this.sk.tac >= 1 && sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime && t >= (this.nextLateGift || 0)) this.lateGift();
@@ -5955,6 +5956,7 @@ export class Bot {
   // no teammate (bot or the human) ahead of us within r m of the line of fire, up to well past the target (bullets carry
   // on); one beside or behind us is fine. r widens by the burst's sweep.
   lineClear(eye, tg, r = 1.1) {
+    if (this.sim.dm()) return true;   // (Deathmatch: nobody to spare in the line)
     const p = this.p, dx = tg[0] - eye[0], dy = tg[1] - eye[1], dz = tg[2] - eye[2], L = Math.hypot(dx, dy, dz) || 1;
     for (const q of this.sim.players.values()) {
       if (q === p || !q.alive || q.team !== p.team) continue;
@@ -7243,6 +7245,52 @@ export class Bot {
   }
 
   // -------------------------------------------------------------- buying
+  // ---- Deathmatch (sim.cfg.mode 'dm', free-for-all)
+  // own side's gear only, the normal prices: the best gun the money buys, then armour, then a grenade or two
+  dmBuy() {
+    const p = this.p, sim = this.sim, T = p.team === 'T', m = () => p.money;
+    const own = (id) => { const W = WEAPONS[id]; return W && (!W.team || W.team === p.team) ? W.price : Infinity; };
+    const tryBuy = (ids, keep = 0) => { for (const id of ids) if (m() - own(id) >= keep && sim.buy(p, id)) return id; return null; };
+    const rifles = T ? ['ak47', 'galil', 'sg553'] : ['m4a1s', 'm4a4', 'famas', 'aug'];
+    if (!p.inv[1]) {
+      if (m() >= 5750 && Math.random() < 0.2) tryBuy(['awp'], 0);
+      if (!p.inv[1]) tryBuy(Math.random() < 0.7 ? rifles.slice(0, 2).concat(rifles.slice(2)) : rifles.slice(1).concat(rifles[0]), 650);
+      if (!p.inv[1]) tryBuy(T ? ['mac10', 'ump45', 'mp7'] : ['mp9', 'ump45', 'mp7'], 650);
+      if (!p.inv[1]) tryBuy(T ? ['mac10'] : ['mp9'], 0);
+    }
+    if (!p.inv[1] && (!p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp'))) tryBuy(['deagle', 'p250'], 0);
+    if (p.armor < 100) tryBuy(m() >= 1000 ? ['helmet'] : ['kevlar'], 0);
+    if (m() >= 600) tryBuy(['flashbang'], 300);
+    if (m() >= 900) tryBuy(['hegrenade'], 300);
+  }
+  // hunt: the enemy last seen (a few s), a shot / grenade heard, a gun worth taking on the floor, else roam the map's lanes
+  dmGoal() {
+    const p = this.p, sim = this.sim, t = sim.time;
+    if (this.lastSeenPos && t - this.lastSeen < 4) {
+      const L = this.lastSeenPos;
+      if (Math.hypot(L.x - p.pos.x, L.z - p.pos.z) > 2) return { goal: [L.x, L.z], mode: 'move', tol: 1.5, look: [L.x, L.z] };
+    }
+    if (this.alert && t < this.alertUntil + 3 && Math.hypot(this.alert.x - p.pos.x, this.alert.z - p.pos.z) > 3) return { goal: [this.alert.x, this.alert.z], mode: 'move', tol: 2, look: [this.alert.x, this.alert.z] };
+    const pk = this.pickupGoal();
+    if (pk) return pk;
+    let R = this.dmRoam;
+    if (!R || R.seq !== p.spawnSeq || t > R.until || Math.hypot(R.pt[0] - p.pos.x, R.pt[1] - p.pos.z) < 3) {
+      sim.dmSpot(p);   // (builds sim.dmSpots once)
+      const spots = sim.dmSpots || [];
+      // somewhere 15-60 m away, nearer the latest fight the team heard of when there is one
+      const c = this.team && this.team.contacts.length ? this.team.contacts[this.team.contacts.length - 1] : null;
+      let best = null, bs = -Infinity;
+      for (let i = 0; i < 8 && spots.length; i++) {
+        const s = spots[Math.floor(Math.random() * spots.length)], d = Math.hypot(s[0] - p.pos.x, s[1] - p.pos.z);
+        if (d < 12) continue;
+        const sc = -Math.abs(d - 35) * 0.3 - (c && t - c.t < 10 ? Math.hypot(s[0] - c.x, s[1] - c.z) * 0.5 : 0) + Math.random() * 6;
+        if (sc > bs) { bs = sc; best = s; }
+      }
+      R = this.dmRoam = { pt: best || [p.pos.x, p.pos.z], until: t + rnd(14, 24), seq: p.spawnSeq };
+    }
+    return { goal: R.pt, mode: 'move', tol: 2.5 };
+  }
+
   buy() {
     const p = this.p, sim = this.sim, T = p.team === 'T';
     const plan = this.team.buyPlan();
@@ -7477,7 +7525,7 @@ export class Bot {
     let best = null, bestScore = Infinity;
     const nY = BOT_TUNING.legAim && BOT_TUNING.aimVisible && this.sk.tac >= 1 ? 4 : 3;   // (legAim: the feet count as a sighting too)
     for (const q of sim.players.values()) {
-      if (!q.alive || q.team === p.team) continue;
+      if (!q.alive || !sim.foe(p, q)) continue;   // (Deathmatch: everyone else)
       const dx = q.pos.x - eye[0], dz = q.pos.z - eye[2], dist = Math.hypot(dx, dz);
       if (dist > 110) continue;
       const cosA = (dx * fwd[0] + dz * fwd[2]) / (dist + 1e-6);
@@ -7730,6 +7778,7 @@ export class Bot {
     const soloSupport = p.team !== 'CT' || !this.team.roles.get(p.id)?.roam;
     const postRetake = p.team === 'CT' && this.sk.tac >= 1 && sim.bomb && !sim.bomb.done;
     if (sim.phase === 'post') { const pl = this.postLoot(); if (pl) return this.execute(pl, dt); }
+    if (sim.dm()) { const g = this.dmGoal(); if (g) this.execute(g, dt); return; }   // (Deathmatch: no team plan, hunt)
     const o = this.saveGoal() || (postRetake ? this.lootRetakeGoal() || this.objectiveCT() : null) || this.lootTradeGoal() || (soloSupport && (this.tradeGoal() || this.allyGoal())) ||
       (p.team === 'T' ? this.swingGoalT() || this.c4PassGoal() || this.pickupGoal() || this.duoGoal() || this.objectiveT() : this.midSmokeGate(this.midCross(this.pickupGoal() || this.duoGoal() || this.objectiveCT())));
     if (postRetake && o && BOT_TUNING.rtClear && !this.saving && !o.look) { const lk = this.rtLook(sim.bomb); if (lk) o.look = lk; }   // (the common post-plant spots are cleared on the way in)

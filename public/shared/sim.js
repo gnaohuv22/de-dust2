@@ -1,6 +1,6 @@
 // Authoritative game simulation: rounds, economy, weapons, damage, C4 and bots.
 // Runs in the browser for offline play and inside server.js for LAN games.
-import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK } from './map.js';
+import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
@@ -15,7 +15,12 @@ export const DEFAULTS = {
   quota: 5, difficulty: 'normal', friendlyFire: false, nadeFriendlyFire: true,   // (nadeFriendlyFire: HE and fire hurt teammates too; bullets / knife follow friendlyFire)
   otRounds: 6, otMoney: 10000,   // overtime: MR3 periods with $10,000 at the start of every OT half (otRounds 0 = a draw stays a draw)
   penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
+  // mode 'dm' = Deathmatch, free-for-all: 5 CT + 5 T but everyone shoots everyone (each side still buys its own gear, the
+  // normal economy: start money + kill rewards), no bomb and no rounds: a dead player respawns after dmRespawn s at a spawn
+  // point away from the others, may buy for dmBuyTime s after each spawn (anywhere), and the match runs dmTime s: most kills wins
+  mode: 'classic', dmTime: 600, dmRespawn: 2, dmBuyTime: 15, dmFreeze: 5,
 };
+export const MODES = ['classic', 'dm'];
 
 const defaultPistol = (team) => team === 'T' ? 'glock' : 'usp';
 // burst = this gun's fire-mode toggle (Glock / FAMAS); it travels with the weapon when dropped
@@ -37,6 +42,8 @@ function smokeDropAt(x, y, z) {
 export class Sim {
   constructor(opts = {}) {
     this.cfg = { ...DEFAULTS, ...opts };
+    if (!MODES.includes(this.cfg.mode)) this.cfg.mode = 'classic';
+    if (this.dm()) this.cfg.friendlyFire = true;   // (everyone is an enemy: bullets hit anyone)
     this.players = new Map();
     this.events = [];
     this.time = 0;
@@ -151,17 +158,18 @@ export class Sim {
     this.drops = [];
     this.nades = []; this.smokes = []; this.fires = [];
     this.phase = 'freeze';
-    this.phaseEnd = this.time + this.cfg.freezeTime;
+    this.phaseEnd = this.time + (this.dm() ? this.cfg.dmFreeze : this.cfg.freezeTime);
     this.plan = { site: Math.random() < 0.5 ? 'A' : 'B' };
     const used = { T: 0, CT: 0 };
     const order = { T: shuffle([...SPAWNS.T.keys()]), CT: shuffle([...SPAWNS.CT.keys()]) };
     for (const p of this.players.values()) {
       p.dmgRound = 0; p.killsRound = 0;
       const k = order[p.team][used[p.team]++ % SPAWNS[p.team].length];
-      this.spawn(p, false, SPAWNS[p.team][k]);
+      if (this.dm()) { p.alive = false; p.respawnAt = 0; this.spawn(p, false, this.dmSpot(p)); }   // (a fresh start for everyone, spread over the map)
+      else this.spawn(p, false, SPAWNS[p.team][k]);
     }
     const ts = [...this.players.values()].filter(p => p.team === 'T');
-    if (ts.length) ts[Math.floor(Math.random() * ts.length)].c4 = true;
+    if (ts.length && !this.dm()) ts[Math.floor(Math.random() * ts.length)].c4 = true;
     this.teamAtStart = { T: ts.length, CT: [...this.players.values()].filter(p => p.team === 'CT').length };
     let ctRole = 0;
     for (const p of this.players.values()) if (p.brain) p.brain.roundStart(p.team === 'CT' ? ctRole++ : 0);
@@ -183,10 +191,11 @@ export class Sim {
       if (!this.hasSlot(p, p.slot)) p.slot = p.inv[1] ? 1 : 2;
     }
     p.alive = true; p.hp = 100; p.c4 = false; p.bought = [];   // purchase log: what can still be refunded
+    p.spawnT = this.time; p.respawnAt = 0;
     const [x, z] = spot;
     p.pos = { x, y: groundAt(x, z, PHYS.radius, heightAt(x, z)), z };
     p.vel = { x: 0, y: 0, z: 0 }; p.onGround = true;
-    const look = SPAWN_LOOK[p.team] || [SIZE / 2, SIZE / 2];
+    const look = this.dm() ? [SIZE / 2, SIZE / 2] : SPAWN_LOOK[p.team] || [SIZE / 2, SIZE / 2];
     p.yaw = Math.atan2(-(look[0] - x), -(look[1] - z)); p.pitch = 0;
     p.reloadEnd = 0; p.planting = 0; p.defusing = 0; p.primed = 0; p.flashUntil = 0; p.knifeAt = 0; p.recoilIdx = 0; p.punchP = 0; p.punchY = 0; p.shotInacc = 0;
     p.burstLeft = 0; p.hammerAt = 0; p.hitP = 0; p.hitY = 0; p.tagUntil = 0; p.airTop = p.pos.y; p.wasAir = false; p.fireGuard = false; p.dlk = 0;
@@ -237,7 +246,7 @@ export class Sim {
   halfLen() { return Math.floor(this.periodLen() / 2); }
   roundInPeriod() { return this.roundNum - this.periodStart(); }
   periodWins(team) { return this.score[team] - this.otBase[team]; }
-  pistolRound() { return !this.ot && (this.roundNum === 1 || this.roundNum === this.halfLen() + 1); }   // OT halves start with $10,000, not a pistol round
+  pistolRound() { return !this.ot && !this.dm() && (this.roundNum === 1 || this.roundNum === this.halfLen() + 1); }   // OT halves start with $10,000, not a pistol round
   lastRoundOfHalf() { const r = this.roundInPeriod(); return r === this.halfLen() || r === this.periodLen(); }
   matchPoint(team) { return this.periodWins(team) === this.halfLen(); }   // one more round win takes the match
 
@@ -277,8 +286,41 @@ export class Sim {
     this.lossStreak = { T: 0, CT: 0 };
   }
 
+  // Deathmatch spawn: the candidate spot (both spawns, the sites' hold spots) farthest from every living player, skipping any a
+  // living player can see; a little randomness among the good ones so the same spot does not come up every time
+  dmSpot(p) {
+    if (!this.dmSpots) {
+      const raw = [...SPAWNS.T, ...SPAWNS.CT, ...(SPOTS.A?.hold || []), ...(SPOTS.B?.hold || [])];
+      for (const site of ['A', 'B']) for (const r of TACTICS.routes?.[site] || []) raw.push(...(r.via || []));   // (the T routes: Long, Short, Mid, the tunnels)
+      for (const site of ['A', 'B']) raw.push(...(TACTICS.lurk?.[site] || []));
+      for (const h of TACTICS.ctPlan?.long?.holds || []) raw.push(h.pos);
+      this.dmSpots = raw.filter(s => Array.isArray(s) && isFinite(s[0]) && isFinite(s[1]) && WALK[Math.floor(s[1]) * SIZE + Math.floor(s[0])] === 1);
+    }
+    const live = [...this.players.values()].filter(q => q.alive && q !== p);
+    let best = null, bestSc = -Infinity;
+    for (const s of this.dmSpots) {
+      const [x, z] = s, y = heightAt(x, z);
+      let near = Infinity, seen = false;
+      for (const q of live) {
+        near = Math.min(near, Math.hypot(q.pos.x - x, q.pos.z - z));
+        if (!seen && Math.hypot(q.pos.x - x, q.pos.z - z) < 60 && this.los([q.pos.x, q.pos.y + 1.6, q.pos.z], [x, y + 1.4, z])) seen = true;
+      }
+      const sc = Math.min(near, 40) - (seen ? 50 : 0) + Math.random() * 8;
+      if (sc > bestSc) { bestSc = sc; best = s; }
+    }
+    return best ? [best[0], best[1]] : SPAWNS[p.team][0];
+  }
+  // Deathmatch over: the most kills wins (ties: fewer deaths)
+  dmEnd() {
+    const ranked = [...this.players.values()].sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths));
+    const top = ranked[0];
+    this.phase = 'gameover';
+    this.phaseEnd = this.time + 10;
+    this.emit({ type: 'gameover', winner: top ? top.team : 'draw', score: { ...this.score }, ot: 0, dm: top ? { id: top.id, name: top.name, kills: top.kills, deaths: top.deaths } : null });
+  }
+
   checkRoundEnd() {
-    if (this.phase !== 'live') return;
+    if (this.phase !== 'live' || this.dm()) return;   // (Deathmatch: no rounds, the clock ends the match)
     const alive = { T: 0, CT: 0 };
     for (const p of this.players.values()) if (p.alive) alive[p.team]++;
     if (this.bomb) {
@@ -337,8 +379,13 @@ export class Sim {
     this.emit({ type: 'info', text: `${p.name}: ${m.c}${m.v !== undefined ? ' ' + m.v : ''}${m.team ? ' ' + m.team : ''}` });
   }
 
+  dm() { return this.cfg.mode === 'dm'; }
+  // are a and b enemies? (Deathmatch: anyone else is)
+  foe(a, b) { return a !== b && (a.team !== b.team || this.cfg.mode === 'dm'); }
+
   canBuy(p) {
     if (!p.alive) return false;
+    if (this.dm()) return (this.phase === 'freeze' || this.phase === 'live') && this.time - (p.spawnT || 0) <= this.cfg.dmBuyTime;   // (anywhere, for a while after each spawn)
     if (this.phase === 'freeze') return true;
     if (this.phase !== 'live' || this.time > this.liveStart + this.cfg.buyTime) return false;
     return inBuyZone(p.team, p.pos.x, p.pos.z);
@@ -814,7 +861,7 @@ export class Sim {
     this.emit(ev);
     // bots hear gunfire (players' teams too); silenced weapons only carry a short distance
     for (const q of this.players.values()) {
-      if (!q.alive || q.team === p.team) continue;
+      if (!q.alive || !this.foe(q, p)) continue;
       const d = Math.hypot(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
       if (W.silenced && d > 14) continue;
       if (q.brain) { q.brain.hear(p); q.brain.shotNear(p, eye, ends); }   // (shotNear: rounds passing close through a smoke, bot-side only)
@@ -952,9 +999,10 @@ export class Sim {
     v.planting = 0; v.defusing = 0; v.reloadEnd = 0;
     v.deathPos = { ...v.pos };
     if (a && a !== v) {
-      if (a.team !== v.team) { a.kills++; a.killsRound++; if (hs) a.hsKills++; a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); }
+      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (hs) a.hsKills++; a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); if (this.dm()) this.score[a.team]++; }
       else { a.kills--; a.money = Math.max(0, a.money - 300); }
     }
+    if (this.dm()) v.respawnAt = this.time + this.cfg.dmRespawn;
     if (this.bomb && this.bomb.defuser === v.id) { this.bomb.defuser = 0; }
     this.dropOnDeath(v);
     const ev = { type: 'kill', k: a ? a.id : 0, v: v.id, w: weapon, hs: !!hs };
@@ -1148,8 +1196,10 @@ export class Sim {
       return;
     }
     if (this.phase === 'freeze' && t >= this.phaseEnd) {
-      this.phase = 'live'; this.liveStart = t; this.phaseEnd = t + this.cfg.roundTime;
+      this.phase = 'live'; this.liveStart = t; this.phaseEnd = t + (this.dm() ? this.cfg.dmTime : this.cfg.roundTime);
       this.emit({ type: 'live' });
+    } else if (this.phase === 'live' && this.dm() && t >= this.phaseEnd) {
+      this.dmEnd();
     } else if (this.phase === 'live' && !this.bomb && t >= this.phaseEnd) {
       this.endRound('CT', 'time');
     } else if (this.phase === 'post' && t >= this.phaseEnd) {
@@ -1158,6 +1208,13 @@ export class Sim {
       this.startMatch();
     }
 
+    if (this.dm() && (this.phase === 'live' || this.phase === 'freeze')) {   // Deathmatch respawns (a player who joined mid-match too)
+      for (const p of this.players.values()) {
+        if (p.alive) continue;
+        if (!p.respawnAt) p.respawnAt = t + this.cfg.dmRespawn;
+        else if (t >= p.respawnAt) { this.spawn(p, true, this.dmSpot(p)); this.emit({ type: 'respawn', id: p.id }); }
+      }
+    }
     for (const p of this.players.values()) {
       if (!p.alive) continue;
       if (p.brain) {
@@ -1211,6 +1268,7 @@ export class Sim {
         id: p.id, name: p.name, team: p.team, bot: p.bot, alive: p.alive, hp: p.hp, armor: p.armor, helmet: p.helmet,
         dr: p.dmgRound, adr: Math.round(p.dmgTotal / Math.max(1, p.rounds)), hk: p.hsKills,
         defuser: p.defuser, money: p.money, kills: p.kills, deaths: p.deaths, ss: p.spawnSeq,
+        ...(this.dm() && p.alive ? { bl: r2(Math.max(0, (p.spawnT || 0) + this.cfg.dmBuyTime - t)) } : {}),   // (Deathmatch: own buy time left after the spawn)
         x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), vx: r2(p.vel.x), vz: r2(p.vel.z),
         yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p),
         mag: ws ? ws.mag : 0, res: ws ? ws.reserve : 0,
@@ -1239,7 +1297,7 @@ export class Sim {
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
-      cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty },
+      cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode },
     };
   }
 }

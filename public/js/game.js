@@ -532,8 +532,10 @@ export class Game {
     this.sfx.empty(null);
   }
   // players the dead local player may watch: living teammates, or anyone alive once the whole team is down
+  dm() { return this.snap?.cfg?.mode === 'dm'; }   // Deathmatch: free-for-all, nobody is a teammate
   specCandidates() {
     const ps = this.snap.players, team = this.me.team;
+    if (this.dm()) return ps.filter(p => p.alive && p.id !== this.myId);
     const mates = ps.some(q => q.alive && q.team === team && q.id !== this.myId);
     return ps.filter(p => p.alive && p.id !== this.myId && (!mates || p.team === team));
   }
@@ -857,7 +859,7 @@ export class Game {
       let m = this.models.get(p.id);
       if (!m || m.team !== p.team) {
         if (m) { this.scene.remove(m.root); m.dispose(); }
-        m = new PlayerModel(p.team, p.name, p.team === me.team && p.id !== this.myId);
+        m = new PlayerModel(p.team, p.name, p.team === me.team && p.id !== this.myId && !this.dm());
         m.root.position.set(p.x, p.y, p.z);
         this.models.set(p.id, m); this.scene.add(m.root);
         m.stepAcc = 0;
@@ -883,7 +885,7 @@ export class Game {
       if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
       m.setWeapon(p.w);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, primed: p.pr, hp: p.hp });
-      if (m.label && p.team === me.team) m.setInfo(gearText(p), p.alive ? p.hp : 0);
+      if (m.label && p.team === me.team && !this.dm()) m.setInfo(gearText(p), p.alive ? p.hp : 0);
       if (!isMe && p.alive && speed > 3.3 && !p.crouch) {
         m.stepAcc += speed * dt;
         if (m.stepAcc > 2.4) { m.stepAcc = 0; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
@@ -968,7 +970,7 @@ export class Game {
     if (this.time > this.nextVis) {
       this.nextVis = this.time + 0.2;
       this.visibleEnemies.clear();
-      const eyes = s.players.filter(p => p.alive && p.team === me.team);
+      const eyes = s.players.filter(p => p.alive && (this.dm() ? p.id === this.myId : p.team === me.team));
       // the planted bomb only shows on a CT's radar once someone on the team has seen it
       if (!(s.bomb && s.bomb.st === 'planted')) this.bombSpotted = false;
       else if (me.team !== 'CT') this.bombSpotted = true;
@@ -981,7 +983,7 @@ export class Game {
       }
       this.hud.bombSpotted = this.bombSpotted;
       for (const q of s.players) {
-        if (!q.alive || q.team === me.team) continue;
+        if (!q.alive || (this.dm() ? q.id === this.myId : q.team === me.team)) continue;
         for (const p of eyes) {
           const a = [p.x, p.y + 1.6, p.z], bq = [q.x, q.y + 1.3, q.z];
           const dx = bq[0] - a[0], dy = bq[1] - a[1], dz = bq[2] - a[2], d = Math.hypot(dx, dy, dz);
@@ -1177,7 +1179,8 @@ export class Game {
     } else { hud.flash(0, 0); this.sfx.setMuffle(0, dt); }
     // hints / progress
     const site = this.inSite();
-    const canBuy = me.alive && s.buyLeft > 0 && (s.phase === 'freeze' || inBuyZone(me.team, this.body.x, this.body.z));
+    const dm = this.dm(), buyLeft = dm ? (me.bl || 0) : s.buyLeft;   // (Deathmatch: own timer from the spawn, anywhere on the map)
+    const canBuy = me.alive && buyLeft > 0 && (dm || s.phase === 'freeze' || inBuyZone(me.team, this.body.x, this.body.z));
     let hint = '';
     // once per plant, when the fuse hits 10 s: a short red banner for everyone (the clock keeps pulsing after it)
     if (s.phase === 'live' && s.bomb && s.bomb.st === 'planted' && s.bomb.left <= 10 && !this.c4Warned) {
@@ -1213,8 +1216,8 @@ export class Game {
     if (this.ui === 'buy') {
       if (!me.alive) { this.closeUi(); }
       else {
-        const reason = canBuy ? '' : s.buyLeft <= 0 ? 'Buy time is over' : 'You are outside your buy zone';
-        hud.renderBuy(me, canBuy, s.buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }), reason);
+        const reason = canBuy ? '' : buyLeft <= 0 ? (dm ? 'Buy time is over (buy again after your next respawn)' : 'Buy time is over') : 'You are outside your buy zone';
+        hud.renderBuy(me, canBuy, buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }), reason);
         hud.renderBuyTeam(s, me);
       }
     }
@@ -1383,7 +1386,7 @@ export class Game {
         }
         break;
       case 'match_start': this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED<small>de_dust2 · first to ' + (Math.floor((this.snap?.maxRounds || 16) / 2) + 1) + ' rounds</small>', 3, t); break;
-      case 'round_start': if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(`ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
+      case 'round_start': if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(this.dm() ? `DEATHMATCH<small>Everyone is an enemy · press B to buy (15 s after each spawn)</small>` : `ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
       case 'live': hud.center('GO GO GO!', 1.5, t); if (voice) say('Go go go'); break;
       case 'round_end': {
         if (this.snap) this.lastAliveRound = this.snap.round;   // no "last one alive" over the win banner (the C4 blast kills come after round_end)
@@ -1423,6 +1426,12 @@ export class Game {
         break;
       }
       case 'gameover': {
+        if (e.dm) {
+          const mine = me && e.dm.id === this.myId;
+          hud.center(`${mine ? 'YOU WIN THE DEATHMATCH' : escapeHtml(e.dm.name) + ' WINS'}<small>${e.dm.kills} kills · ${e.dm.deaths} deaths${me && !mine ? ` — you: ${me.kills} / ${me.deaths}` : ''} — new match in 10s</small>`, 9, t);
+          if (voice) say(mine ? 'you win' : 'match over');
+          break;
+        }
         const w = e.winner === 'draw' ? 'DRAW' : e.winner === 'T' ? 'TERRORISTS WIN THE MATCH' : 'COUNTER-TERRORISTS WIN THE MATCH';
         hud.center(`${w}<small>${e.score.CT} : ${e.score.T}${e.ot ? ` after ${e.ot} overtime${e.ot > 1 ? 's' : ''}` : ''} — new match starts in 10s</small>`, 9, t);
         if (voice) say(w.toLowerCase());
@@ -1451,7 +1460,7 @@ export class Game {
     const me = this.me, s = this.snap;
     this.deadNow.add(e.v);
     if (!me || !me.alive || this.deadNow.has(this.myId) || !s || this.lastAliveRound === s.round) return;
-    if (this.players.get(e.v)?.team !== me.team) return;   // only a teammate's death can leave me alone (no cue on my own kills when solo)
+    if (this.dm() || this.players.get(e.v)?.team !== me.team) return;   // only a teammate's death can leave me alone (no cue on my own kills when solo)
     let mates = 0, foes = 0;
     for (const p of this.players.values()) { if (!p.alive || this.deadNow.has(p.id) || p.id === this.myId) continue; p.team === me.team ? mates++ : foes++; }
     if (mates > 0 || foes === 0) return;

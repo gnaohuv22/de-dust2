@@ -25,6 +25,8 @@ const SIM_OPTS = {
   quota: args.quota !== undefined ? +args.quota : 5,
   difficulty: args.difficulty || 'normal',
   maxRounds: +(args.rounds || 16),
+  mode: args.mode === 'dm' || args.mode === 'deathmatch' ? 'dm' : 'classic',   // --mode dm: Deathmatch, free-for-all
+  dmTime: 60 * (+args.dmtime || 10),                                            // --dmtime <minutes> (Deathmatch length)
 };
 
 // The host usually plays on the same PC: a browser rendering the game (or anything else busy) would otherwise take
@@ -311,6 +313,7 @@ server.listen(PORT, () => {
   console.log(`\n  CS Dust2 server running`);
   console.log(`  Local:   http://localhost:${PORT}`);
   for (const ip of lanIPs()) console.log(`  LAN:     http://${ip}:${PORT}`);
+  console.log(`  Mode: ${SIM_OPTS.mode === 'dm' ? `Deathmatch (${SIM_OPTS.dmTime / 60} min)` : 'classic'}`);
   console.log(`  Bots per team: ${SIM_OPTS.quota}, difficulty: ${SIM_OPTS.difficulty}, rounds: ${SIM_OPTS.maxRounds}`);
   console.log(`  Lag compensation: ${MAX_REWIND ? 'up to ' + MAX_REWIND + ' ms' : 'off'}${LAG_DEBUG ? ' (debug)' : ''}\n`);
 });

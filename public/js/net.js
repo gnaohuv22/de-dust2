@@ -4,8 +4,8 @@ import { applyDelta } from '../shared/netcodec.js';
 
 // Offline: the simulation runs in this tab at a fixed 60 Hz step.
 export class LocalConnection {
-  constructor({ name, team, quota, difficulty, maxRounds }) {
-    this.sim = new Sim({ quota, difficulty, maxRounds });
+  constructor({ name, team, quota, difficulty, maxRounds, mode, dmTime }) {
+    this.sim = new Sim({ quota, difficulty, maxRounds, mode, dmTime });
     const me = this.sim.addPlayer({ name, team });
     this.myId = me.id;
     this.sim.fillBots();

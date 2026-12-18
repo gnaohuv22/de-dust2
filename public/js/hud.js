@@ -427,11 +427,11 @@ export class Hud {
     g.globalAlpha = 1;
     for (const s of snap.smokes || []) { g.fillStyle = 'rgba(210,210,205,0.75)'; g.beginPath(); g.arc(s.x * scale, s.z * scale, 3.4 * scale, 0, 7); g.fill(); }
     for (const f of snap.fires || []) { g.fillStyle = 'rgba(255,120,40,0.7)'; g.beginPath(); g.arc(f.x * scale, f.z * scale, 2.6 * scale, 0, 7); g.fill(); }
-    const tView = me.team === 'T';
+    const tView = me.team === 'T', dm = snap.cfg && snap.cfg.mode === 'dm';
     let carrier = null;
     for (const p of snap.players) {
       if (p.id === me.id || !p.alive) continue;
-      if (p.team === me.team) {
+      if (p.team === me.team && !dm) {
         g.fillStyle = p.team === 'T' ? '#f0c060' : '#5aa0ff'; g.beginPath(); g.arc(p.x * scale, p.z * scale, 3.5 * u, 0, 7); g.fill();
         if (tView && p.c4) carrier = p;
       } else if (visibleIds.has(p.id)) { g.fillStyle = '#ff3030'; g.beginPath(); g.arc(p.x * scale, p.z * scale, 3.5 * u, 0, 7); g.fill(); }
@@ -603,11 +603,14 @@ export class Hud {
     const mates = snap.players.filter(p => p.team === me.team);
     const streak = (snap.loss && snap.loss[me.team]) || 0;
     const lossPay = 1400 + 500 * (Math.min(streak + 1, 5) - 1);
-    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay]);
+    const dm = snap.cfg && snap.cfg.mode === 'dm';
+    $('buyDropReq').classList.toggle('hidden', dm);   // (Deathmatch: no teammates to drop a gun)
+    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay, dm]);
     const el = $('buyTeam');
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     const total = mates.reduce((a, p) => a + p.money, 0);
+    if (dm) { el.innerHTML = `<span class="sum">Deathmatch · kill reward by weapon · buy for 15 s after each respawn</span>`; return; }
     el.innerHTML = mates.map(p => `<span class="tm${p.alive ? '' : ' dead'}"><b>${esc(p.name)}</b><span class="mo">$${p.money}</span>` +
       `${p.i1 ? `<span class="gun">${esc(WEAPONS[p.i1[0]]?.name || p.i1[0])}</span>` : ''}</span>`).join('') +
       `<span class="sum">Team $${total} · a loss pays +$${lossPay}</span>`;
@@ -660,6 +663,7 @@ export class Hud {
 }
 // "Round 7 / 30", "OT2 · Round 2 / 6" (overtime periods count their own rounds), with the last-round-of-half note
 function roundLabel(snap, note = false) {
+  if (snap.cfg && snap.cfg.mode === 'dm') return 'Deathmatch · most kills wins';
   const len = snap.ot ? snap.otLen : snap.maxRounds, r = snap.ot ? snap.round - snap.maxRounds - (snap.ot - 1) * snap.otLen : snap.round;
   const half = Math.floor(len / 2);
   return `${snap.ot ? 'OT' + snap.ot + ' · ' : ''}Round ${r} / ${len}` + (note && r === half ? ' · last round of half' : '');

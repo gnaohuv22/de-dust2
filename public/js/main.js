@@ -55,6 +55,7 @@ $('playOffline').onclick = () => {
   if (game) return;
   startGame(new LocalConnection({
     name: getName(), team: getTeam(), quota: +$('quotaSel').value, difficulty: $('diffSel').value, maxRounds: +$('roundsSel').value,
+    mode: $('modeSel').value, dmTime: DM_MIN[$('roundsSel').value] * 60,
   }));
 };
 
@@ -313,12 +314,17 @@ for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () =
 $('teamSel').addEventListener('change', syncTeam);
 
 const DIFF = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+const DM_MIN = { 6: 5, 16: 10, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
+const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 30: 'Standard (MR15 · 30 rounds)' };
 function syncSummary() {
-  const n = $('quotaSel').value;
+  const n = $('quotaSel').value, dm = $('modeSel').value === 'dm';
   const r = +$('roundsSel').value;
-  $('playSummary').textContent = `${n} v ${n} vs bots · ${DIFF[$('diffSel').value]} · ${r} rounds (MR${Math.floor(r / 2)}, overtime MR3)`;
+  for (const o of $('roundsSel').options) o.textContent = dm ? `${DM_MIN[o.value]} minutes` : RND_TXT[o.value];
+  $('playSummary').textContent = dm
+    ? `Deathmatch · ${n * 2} players, everyone vs everyone · ${DIFF[$('diffSel').value]} · ${DM_MIN[r]} min, most kills wins`
+    : `${n} v ${n} vs bots · ${DIFF[$('diffSel').value]} · ${r} rounds (MR${Math.floor(r / 2)}, overtime MR3)`;
 }
-for (const id of ['quotaSel', 'diffSel', 'roundsSel']) $(id).addEventListener('change', syncSummary);
+for (const id of ['modeSel', 'quotaSel', 'diffSel', 'roundsSel']) $(id).addEventListener('change', syncSummary);
 
 // sheets (LAN / settings / controls)
 let sheet = null, sheetFrom = null;
