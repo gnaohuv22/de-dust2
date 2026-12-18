@@ -1,6 +1,7 @@
 // Authoritative game simulation: rounds, economy, weapons, damage, C4 and bots.
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
+import { DM_PHASES, dmAllowed } from './weapons.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
@@ -15,8 +16,8 @@ export const DEFAULTS = {
   quota: 5, difficulty: 'normal', friendlyFire: false, nadeFriendlyFire: true,   // (nadeFriendlyFire: HE and fire hurt teammates too; bullets / knife follow friendlyFire)
   otRounds: 6, otMoney: 10000,   // overtime: MR3 periods with $10,000 at the start of every OT half (otRounds 0 = a draw stays a draw)
   penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
-  // mode 'dm' = Deathmatch, free-for-all: 5 CT + 5 T but everyone shoots everyone (each side still buys its own gear, the
-  // normal economy: start money + kill rewards), no bomb and no rounds: a dead player respawns after dmRespawn s at a spawn
+  // mode 'dm' = Deathmatch, free-for-all: 5 CT + 5 T but everyone shoots everyone (each side still buys its own gear, all of
+  // it free; the clock is split in four phases that unlock more guns: pistols, light, medium, heavy: DM_PHASES), no bomb and no rounds: a dead player respawns after dmRespawn s at a spawn
   // point away from the others, may buy for dmBuyTime s after each spawn (anywhere), and the match runs dmTime s: most kills wins
   mode: 'classic', dmTime: 600, dmRespawn: 2, dmBuyTime: 15, dmFreeze: 5,
 };
@@ -192,6 +193,7 @@ export class Sim {
     }
     p.alive = true; p.hp = 100; p.c4 = false; p.bought = [];   // purchase log: what can still be refunded
     p.spawnT = this.time; p.respawnAt = 0;
+    if (this.dm()) { p.armor = 100; p.helmet = true; }   // (Deathmatch: every spawn comes with kevlar + helmet)
     const [x, z] = spot;
     p.pos = { x, y: groundAt(x, z, PHYS.radius, heightAt(x, z)), z };
     p.vel = { x: 0, y: 0, z: 0 }; p.onGround = true;
@@ -380,6 +382,11 @@ export class Sim {
   }
 
   dm() { return this.cfg.mode === 'dm'; }
+  // Deathmatch phase 0-3 (pistols, light, medium, heavy): the live clock split in four equal parts
+  dmPhase() {
+    if (this.phase !== 'live') return this.phase === 'gameover' ? DM_PHASES.length - 1 : 0;
+    return Math.max(0, Math.min(DM_PHASES.length - 1, Math.floor((this.time - this.liveStart) / this.cfg.dmTime * DM_PHASES.length)));
+  }
   // are a and b enemies? (Deathmatch: anyone else is)
   foe(a, b) { return a !== b && (a.team !== b.team || this.cfg.mode === 'dm'); }
 
@@ -397,23 +404,26 @@ export class Sim {
     if (W && W.type === 'grenade') {
       if (W.team && W.team !== p.team) return false;
       const have = p.nades[item] || 0;
-      if (p.money < W.price || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
+      const cost = this.dm() ? 0 : W.price;   // (Deathmatch: free)
+      if (p.money < cost || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
       if (W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)) return false;
       p.nades[item] = have + 1;
-      p.money -= W.price; (p.bought || (p.bought = [])).push({ item, cost: W.price });
+      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost });
       if (!p.nadeSel) p.nadeSel = item;
       this.emit({ type: 'buy', id: p.id, item, slot: 0 });
       return true;
     }
     if (W && W.price) {
       if (W.team && W.team !== p.team) return false;
-      if (p.money < W.price) return false;
+      if (this.dm() && !dmAllowed(item, this.dmPhase())) return false;   // (Deathmatch: not unlocked yet)
+      const cost = this.dm() ? 0 : W.price;
+      if (p.money < cost) return false;
       const cur = p.inv[W.slot];
       if (cur && cur.id === item) return false;
       let prevDrop = null;
       if (cur) { this.dropItem(p, W.slot, 0.6); prevDrop = this.drops.find(d => d.ws === cur) || null; }
       const ws = p.inv[W.slot] = newWeapon(item);
-      p.money -= W.price; (p.bought || (p.bought = [])).push({ item, cost: W.price, ws, prev: cur || null, prevDrop });
+      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, ws, prev: cur || null, prevDrop });
       this.switchTo(p, W.slot);
       p.ctl.slot = W.slot;
     } else if (E) {
@@ -421,6 +431,7 @@ export class Sim {
       if (item === 'kevlar') { if (p.armor >= 100) return false; }
       else if (item === 'helmet') { if (p.armor >= 100 && p.helmet) return false; if (p.armor >= 100) cost = 350; }
       else if (item === 'defuser') { if (p.team !== 'CT' || p.defuser) return false; }
+      if (this.dm()) cost = 0;
       if (p.money < cost) return false;
       p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, armor: p.armor, helmet: p.helmet });
       if (item === 'kevlar') p.armor = 100;
@@ -999,7 +1010,7 @@ export class Sim {
     v.planting = 0; v.defusing = 0; v.reloadEnd = 0;
     v.deathPos = { ...v.pos };
     if (a && a !== v) {
-      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (hs) a.hsKills++; a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); if (this.dm()) this.score[a.team]++; }
+      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (hs) a.hsKills++; if (!this.dm()) a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); if (this.dm()) this.score[a.team]++; }
       else { a.kills--; a.money = Math.max(0, a.money - 300); }
     }
     if (this.dm()) v.respawnAt = this.time + this.cfg.dmRespawn;
@@ -1208,6 +1219,15 @@ export class Sim {
       this.startMatch();
     }
 
+    if (this.dm()) {   // a new Deathmatch phase: announce it, and everyone alive may buy again for dmBuyTime s
+      const ph = this.dmPhase();
+      if (this.phase === 'freeze') this.dmPh = 0;
+      else if (this.phase === 'live' && ph !== this.dmPh) {
+        this.dmPh = ph;
+        for (const p of this.players.values()) if (p.alive) { p.spawnT = t; if (p.brain) p.brain.bought = false; }
+        this.emit({ type: 'dmphase', n: ph, name: DM_PHASES[ph].name, note: DM_PHASES[ph].note });
+      }
+    }
     if (this.dm() && (this.phase === 'live' || this.phase === 'freeze')) {   // Deathmatch respawns (a player who joined mid-match too)
       for (const p of this.players.values()) {
         if (p.alive) continue;
@@ -1298,6 +1318,7 @@ export class Sim {
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
       cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode },
+      ...(this.dm() ? { dmPh: this.dmPhase() } : {}),
     };
   }
 }

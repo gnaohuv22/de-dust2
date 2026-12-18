@@ -321,7 +321,7 @@ function syncSummary() {
   const r = +$('roundsSel').value;
   for (const o of $('roundsSel').options) o.textContent = dm ? `${DM_MIN[o.value]} minutes` : RND_TXT[o.value];
   $('playSummary').textContent = dm
-    ? `Deathmatch · ${n * 2} players, everyone vs everyone · ${DIFF[$('diffSel').value]} · ${DM_MIN[r]} min, most kills wins`
+    ? `Deathmatch · ${n * 2} players, everyone vs everyone · ${DIFF[$('diffSel').value]} · ${DM_MIN[r]} min: pistols → light → medium → heavy, all free`
     : `${n} v ${n} vs bots · ${DIFF[$('diffSel').value]} · ${r} rounds (MR${Math.floor(r / 2)}, overtime MR3)`;
 }
 for (const id of ['modeSel', 'quotaSel', 'diffSel', 'roundsSel']) $(id).addEventListener('change', syncSummary);

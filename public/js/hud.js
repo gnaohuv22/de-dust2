@@ -1,6 +1,6 @@
 // DOM heads-up display: vitals, ammo, timer, killfeed, radar, buy menu, scoreboard,
 // canvas crosshair (customisable), sniper scope overlay, flash / smoke screen overlays.
-import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel } from '../shared/weapons.js';
+import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed } from '../shared/weapons.js';
 import { makeRadarCanvas } from './world.js';
 import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
 
@@ -544,13 +544,13 @@ export class Hud {
       : 'Right-click an item to refund it, or choose Refund and click the item.';
   }
 
-  renderBuy(me, canBuy, buyLeft, onBuy, onSell, reason = '') {
+  renderBuy(me, canBuy, buyLeft, onBuy, onSell, reason = '', dmPh = -1) {   // dmPh: the Deathmatch phase (everything free, some guns locked), -1 otherwise
     $('buyMoney').textContent = me.money;
     if ($('buyReason').textContent !== reason) $('buyReason').textContent = reason;
     const tb = $('buyTimerBox'), left = Math.ceil(buyLeft);
     $('buyTimer').textContent = canBuy ? left : '-'; tb.classList.toggle('low', canBuy && left <= 5); tb.classList.toggle('off', !canBuy);
     const grid = $('buyGrid');
-    const sig = JSON.stringify([me.money, me.i1, me.i2, me.armor, me.helmet, me.defuser, canBuy, me.team, me.g, this.buyCat, this.refundMode]);
+    const sig = JSON.stringify([me.money, me.i1, me.i2, me.armor, me.helmet, me.defuser, canBuy, me.team, me.g, this.buyCat, this.refundMode, dmPh]);
     if (grid.dataset.sig === sig) return;
     grid.dataset.sig = sig;
     grid.innerHTML = '';
@@ -566,6 +566,8 @@ export class Hud {
         list.push(id);
         let price = it.price;
         if (id === 'helmet' && me.armor >= 100) price = 350;
+        const locked = dmPh >= 0 && !dmAllowed(id, dmPh);
+        if (dmPh >= 0) price = 0;
         const have = me.g ? me.g[id] || 0 : 0;
         const nadeFull = it.type === 'grenade' && (have >= it.max || nadeTotal >= 4 || (it.nade === 'fire' && me.g && (me.g.molotov || me.g.incgrenade)));
         const held = (me.i1 && me.i1[0] === id) || (me.i2 && me.i2[0] === id) || (id === 'kevlar' && me.armor >= 100) ||
@@ -574,10 +576,10 @@ export class Hud {
         const canRefund = canBuy && (held || have > 0);
         const b = document.createElement('button');
         b.className = 'buyItem' + (owned ? ' owned' : '');
-        b.innerHTML = `<b>${list.length}</b><i class="n">${it.name}${have ? ` <em>×${have}</em>` : ''}</i><span>$${price}</span>`;
-        const canPurchase = canBuy && me.money >= price && !owned;
+        b.innerHTML = `<b>${list.length}</b><i class="n">${it.name}${have ? ` <em>×${have}</em>` : ''}</i><span>${locked ? 'LOCKED' : dmPh >= 0 ? '' : '$' + price}</span>`;
+        const canPurchase = canBuy && me.money >= price && !owned && !locked;
         // why it can not be bought, first line of the tooltip
-        const why = this.refundMode || canPurchase ? '' : owned ? (it.type === 'grenade' ? 'Grenade limit reached' : 'Already owned') : !canBuy ? '' : `Need $${price - me.money} more`;
+        const why = this.refundMode || canPurchase ? '' : owned ? (it.type === 'grenade' ? 'Grenade limit reached' : 'Already owned') : !canBuy ? '' : locked ? `Unlocks in a later phase (now: ${DM_PHASES[dmPh].name})` : `Need $${price - me.money} more`;
         b.title = (why ? why + '\n' : '') + buyTip(it);
         if (!(this.refundMode ? canRefund : canPurchase)) b.classList.add('off');
         b.onclick = () => {
@@ -605,12 +607,12 @@ export class Hud {
     const lossPay = 1400 + 500 * (Math.min(streak + 1, 5) - 1);
     const dm = snap.cfg && snap.cfg.mode === 'dm';
     $('buyDropReq').classList.toggle('hidden', dm);   // (Deathmatch: no teammates to drop a gun)
-    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay, dm]);
+    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay, dm, snap.dmPh]);
     const el = $('buyTeam');
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     const total = mates.reduce((a, p) => a + p.money, 0);
-    if (dm) { el.innerHTML = `<span class="sum">Deathmatch · kill reward by weapon · buy for 15 s after each respawn</span>`; return; }
+    if (dm) { const ph = snap.dmPh || 0; el.innerHTML = `<span class="sum">Phase ${ph + 1}/4: ${DM_PHASES[ph].name} (${DM_PHASES[ph].note}) · all free · buy for 15 s after each respawn or phase change</span>`; return; }
     el.innerHTML = mates.map(p => `<span class="tm${p.alive ? '' : ' dead'}"><b>${esc(p.name)}</b><span class="mo">$${p.money}</span>` +
       `${p.i1 ? `<span class="gun">${esc(WEAPONS[p.i1[0]]?.name || p.i1[0])}</span>` : ''}</span>`).join('') +
       `<span class="sum">Team $${total} · a loss pays +$${lossPay}</span>`;
@@ -663,7 +665,7 @@ export class Hud {
 }
 // "Round 7 / 30", "OT2 · Round 2 / 6" (overtime periods count their own rounds), with the last-round-of-half note
 function roundLabel(snap, note = false) {
-  if (snap.cfg && snap.cfg.mode === 'dm') return 'Deathmatch · most kills wins';
+  if (snap.cfg && snap.cfg.mode === 'dm') return `Deathmatch · phase ${(snap.dmPh || 0) + 1}/4: ${DM_PHASES[snap.dmPh || 0].name}`;
   const len = snap.ot ? snap.otLen : snap.maxRounds, r = snap.ot ? snap.round - snap.maxRounds - (snap.ot - 1) * snap.otLen : snap.round;
   const half = Math.floor(len / 2);
   return `${snap.ot ? 'OT' + snap.ot + ' · ' : ''}Round ${r} / ${len}` + (note && r === half ? ' · last round of half' : '');

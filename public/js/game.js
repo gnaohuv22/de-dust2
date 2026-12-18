@@ -1217,7 +1217,7 @@ export class Game {
       if (!me.alive) { this.closeUi(); }
       else {
         const reason = canBuy ? '' : buyLeft <= 0 ? (dm ? 'Buy time is over (buy again after your next respawn)' : 'Buy time is over') : 'You are outside your buy zone';
-        hud.renderBuy(me, canBuy, buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }), reason);
+        hud.renderBuy(me, canBuy, buyLeft, (id) => this.conn.send({ t: 'buy', item: id }), (id) => this.conn.send({ t: 'sell', item: id }), reason, dm ? (s.dmPh || 0) : -1);
         hud.renderBuyTeam(s, me);
       }
     }
@@ -1386,7 +1386,7 @@ export class Game {
         }
         break;
       case 'match_start': this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED<small>de_dust2 · first to ' + (Math.floor((this.snap?.maxRounds || 16) / 2) + 1) + ' rounds</small>', 3, t); break;
-      case 'round_start': if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(this.dm() ? `DEATHMATCH<small>Everyone is an enemy · press B to buy (15 s after each spawn)</small>` : `ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
+      case 'round_start': if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(this.dm() ? `DEATHMATCH · PHASE 1: PISTOLS<small>Everyone is an enemy · everything free · press B to buy (15 s after each spawn)</small>` : `ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
       case 'live': hud.center('GO GO GO!', 1.5, t); if (voice) say('Go go go'); break;
       case 'round_end': {
         if (this.snap) this.lastAliveRound = this.snap.round;   // no "last one alive" over the win banner (the C4 blast kills come after round_end)
@@ -1425,6 +1425,11 @@ export class Game {
         if (voice) say('Overtime');
         break;
       }
+      case 'dmphase':
+        hud.center(`PHASE ${e.n + 1}: ${escapeHtml(e.name.toUpperCase())}<small>Unlocked: ${escapeHtml(e.note)} · press B to buy (15 s)</small>`, 4, t);
+        this.bannerUntil = t + 4;
+        if (voice) say(e.name);
+        break;
       case 'gameover': {
         if (e.dm) {
           const mine = me && e.dm.id === this.myId;

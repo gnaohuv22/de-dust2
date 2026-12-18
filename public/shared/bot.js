@@ -7247,21 +7247,19 @@ export class Bot {
   // -------------------------------------------------------------- buying
   // ---- Deathmatch (sim.cfg.mode 'dm', free-for-all)
   // own side's gear only, the normal prices: the best gun the money buys, then armour, then a grenade or two
-  dmBuy() {
-    const p = this.p, sim = this.sim, T = p.team === 'T', m = () => p.money;
-    const own = (id) => { const W = WEAPONS[id]; return W && (!W.team || W.team === p.team) ? W.price : Infinity; };
-    const tryBuy = (ids, keep = 0) => { for (const id of ids) if (m() - own(id) >= keep && sim.buy(p, id)) return id; return null; };
-    const rifles = T ? ['ak47', 'galil', 'sg553'] : ['m4a1s', 'm4a4', 'famas', 'aug'];
-    if (!p.inv[1]) {
-      if (m() >= 5750 && Math.random() < 0.2) tryBuy(['awp'], 0);
-      if (!p.inv[1]) tryBuy(Math.random() < 0.7 ? rifles.slice(0, 2).concat(rifles.slice(2)) : rifles.slice(1).concat(rifles[0]), 650);
-      if (!p.inv[1]) tryBuy(T ? ['mac10', 'ump45', 'mp7'] : ['mp9', 'ump45', 'mp7'], 650);
-      if (!p.inv[1]) tryBuy(T ? ['mac10'] : ['mp9'], 0);
-    }
-    if (!p.inv[1] && (!p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp'))) tryBuy(['deagle', 'p250'], 0);
-    if (p.armor < 100) tryBuy(m() >= 1000 ? ['helmet'] : ['kevlar'], 0);
-    if (m() >= 600) tryBuy(['flashbang'], 300);
-    if (m() >= 900) tryBuy(['hegrenade'], 300);
+  dmBuy() {   // (everything is free; the phase decides what is unlocked: sim.dmPhase)
+    const p = this.p, sim = this.sim, T = p.team === 'T', ph = sim.dmPhase();
+    const pick = (a) => a[Math.floor(Math.random() * a.length)];
+    const own = (ids) => ids.filter(id => !WEAPONS[id].team || WEAPONS[id].team === p.team);
+    let gun = null;
+    if (ph >= 3) gun = Math.random() < 0.15 ? 'awp' : Math.random() < 0.8 ? (T ? 'ak47' : pick(['m4a4', 'm4a1s'])) : pick(own(['sg553', 'aug', 'galil', 'famas', 'p90']));
+    else if (ph === 2) gun = pick(own(['ssg08', 'galil', 'famas', 'galil', 'famas', 'xm1014', 'nova', 'mag7', 'sawedoff']));
+    else if (ph === 1) gun = pick(own(['mac10', 'mp9', 'mp7', 'ump45', 'p90', 'mp5sd', 'bizon']));
+    if (gun && (!p.inv[1] || p.inv[1].id !== gun) && !(p.inv[1] && ph >= 3 && ['ak47', 'm4a4', 'm4a1s', 'awp'].includes(p.inv[1].id))) sim.buy(p, gun);
+    const pistol = ph >= 1 && Math.random() < 0.35 ? 'revolver' : pick(own(['deagle', 'deagle', 'p250', 'tec9', 'fiveseven', 'cz75']));
+    if (!p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp')) sim.buy(p, pistol);
+    sim.buy(p, 'helmet');
+    sim.buy(p, 'flashbang'); sim.buy(p, 'hegrenade');
   }
   // hunt: the enemy last seen (a few s), a shot / grenade heard, a gun worth taking on the floor, else roam the map's lanes
   dmGoal() {
