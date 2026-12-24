@@ -16,7 +16,7 @@ import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice,
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
-import { MOVE } from '../shared/body.js';
+import { BODY, MOVE } from '../shared/body.js';
 import { PICKUP_RADIUS } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
 
@@ -24,6 +24,7 @@ const DEG = Math.PI / 180;
 const BASE_VFOV = 73.74;
 // one physical Esc can arrive both as pointer-lock loss and as a keydown (Firefox): ignore the second
 const ESC_DEBOUNCE = 350;
+const STRIDE = 1.92 * BODY;   // metres between two footstep sounds
 const KILLCAM = 4;   // seconds of the killer's first-person view after dying
 const VIEW_PUNCH = 0.5;   // share of the recoil the view shows; the rest is up to the player (Follow recoil and the AUG / SG 553 dot show where the shots go)
 const JOLT_W = 30, JOLT_Z = 0.6;   // the jolt of a shot: a damped spring at its peak after 0.04 s, still after 0.2 s
@@ -823,7 +824,7 @@ export class Game {
       const bodies = this.otherBodies();   // (player collision: the other living players where we see them)
       while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); pushOutOfBodies(b, bodies); rem -= st; if (b.landed > 6) this.sfx.land(null, floorSurfaceAt(b.x, b.z, b.y)); }
       const hs = Math.hypot(b.vx, b.vz);
-      if (b.onGround && hs > 3.4 * MOVE && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc %= 2.4; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
+      if (b.onGround && hs > 3.4 * MOVE && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > STRIDE) { this.stepAcc %= STRIDE; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
     }
     // eye height & step smoothing
     this.eye += (eyeHeight(crouch) - this.eye) * Math.min(1, dt * 12);
@@ -929,7 +930,7 @@ export class Game {
       if (m.label && p.team === me.team && !this.dm()) m.setInfo(gearText(p), p.alive ? p.hp : 0);
       if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
         m.stepAcc += speed * dt;
-        if (m.stepAcc > 2.4) { m.stepAcc %= 2.4; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
+        if (m.stepAcc > STRIDE) { m.stepAcc %= STRIDE; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
       }
     }
     for (const [id, m] of this.models) if (!seen.has(id)) { this.scene.remove(m.root); m.dispose(); this.models.delete(id); }

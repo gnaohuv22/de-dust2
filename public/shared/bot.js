@@ -7,7 +7,7 @@ import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_BOT, damageAt, moveSpeed, throwVelo
 import { LINEUPS } from './lineups.js';
 import { navNodes } from './map-nav.js';
 import { LEGACY_GROW as MK } from './map-mesh.js';
-import { BODY, BULK, HEAD_R, HEAD_Y, RIG, MOVE } from './body.js';
+import { BODY, CROUCH_BODY, BULK, HEAD_R, HEAD_Y, RIG, MOVE } from './body.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 // Heights on a body (eyes, chest ...) are written for the 1.83 m rig: x BK standing, x CK crouched (body.js BODY; the crouch is a lower one)
 const BK = BODY, CK = HEAD_Y.crouch / 1.24;
@@ -88,7 +88,7 @@ const FIRE_NADE = { T: 'molotov', CT: 'incgrenade' };
 const SUSPECT = { see: [1, 0.4], hit: [1, 0.6], shot: [0.85, 1], step: [0.6, 3], c4: [0.75, 1.5] };
 const SUSPECT_TAU = 3;
 const MEM_SRC = { see: { base: 0.9, tau: 16 }, hit: { base: 0.8, tau: 14 }, shot: { base: 0.5, tau: 8 } };   // (misc 3, tMemory: confidence at the report and its decay time constant, s)
-const CROUCH_HEAD = eyeHeight(true) + 0.1 * BODY;           // smoke cover: the top of a crouched head
+const CROUCH_HEAD = eyeHeight(true) + 0.1 * CROUCH_BODY;           // smoke cover: the top of a crouched head
 const LEG_FEET = 0.12 * BODY, LEG_TOP = 0.7 * BODY;                // legAim: the feet aim height above the floor; an aim point lower than this above the feet is "the legs" (two of them, with a gap: combat() aims at one)
 const LEG_BURST = 6, LEG_MISS = 9, LEG_MUTE = 1.4;   // legAim: rifle burst at the legs (5 leg hits kill a full-hp target with an M4, 4 with an AK), rounds without damage before the bot goes quiet, how long (s)
 
@@ -646,7 +646,7 @@ function holdAlts(area, h, lane) {
 // support hand reaching forward from the right shoulder along the facing: gunMount 0.13 + the barrel, ~0.95 m for a
 // rifle). Seen from a viewer the lateral samples sit across the line of sight (the silhouette's width from there).
 // 17 rig points + 24 hitbox-box corner points + 2 gun points when the facing is known.
-const SIL_H = { s: { head: HEAD_Y.stand, sh: 1.43 * BK, ch: 1.2 * BK, hip: 0.88 * BK, kn: 0.45 * BK, gun: 1.36 * BK }, c: { head: HEAD_Y.crouch, sh: 0.86 * BK, ch: 0.68 * BK, hip: 0.4 * BK, kn: 0.3 * BK, gun: 0.82 * BK } };
+const SIL_H = { s: { head: HEAD_Y.stand, sh: 1.43 * BK, ch: 1.2 * BK, hip: 0.88 * BK, kn: 0.45 * BK, gun: 1.36 * BK }, c: { head: HEAD_Y.crouch, sh: 0.76 * CROUCH_BODY, ch: 0.58 * CROUCH_BODY, hip: 0.31 * CROUCH_BODY, kn: 0.3 * CROUCH_BODY, gun: 0.72 * CROUCH_BODY } };
 const SIL_W = [['head', HEAD_R], ['sh', 0.33 * BULK * BK], ['ch', 0.27 * BULK * BK], ['hip', 0.22 * BULK * BK], ['kn', 0.2 * BULK * BK]];
 const GUN_REACH = { pistol: 0.7, smg: 0.75, rifle: 0.95, sniper: 1.1, shotgun: 0.9, mg: 1.0, c4: 0.45, grenade: 0.5, melee: 0.55 };
 for (const k in GUN_REACH) GUN_REACH[k] *= BK;
@@ -656,7 +656,7 @@ const BOX_HALF = hitboxes({ crouch: false, pos: { y: 0 } }).half, BOX_TOP = { s:
 export function silhouettePts(x, y, z, crouch, ex, ez, face = null, reach = REACH_DEF) {
   const H = SIL_H[crouch ? 'c' : 's'];
   const vx = x - ex, vz = z - ez, L = Math.hypot(vx, vz) || 1, lx = -vz / L, lz = vx / L;
-  const pts = [[x, y + H.head, z], [x, y + H.head + HEAD_R, z], [x, y + H.ch, z]];   // (head centre, crown)
+  const pts = [[x, y + H.head, z], [x, y + H.head + (crouch ? HEAD_R * CROUCH_BODY / BODY : HEAD_R), z], [x, y + H.ch, z]];   // (head centre, crown)
   for (const [k, o] of SIL_W) pts.push([x + lx * o, y + H[k], z + lz * o], [x - lx * o, y + H[k], z - lz * o]);
   pts.push([x + lx * 0.15 * BK, y + 0.12 * BK, z + lz * 0.15 * BK], [x - lx * 0.15 * BK, y + 0.12 * BK, z - lz * 0.15 * BK]);   // feet
   // a box around the trunk and legs (half-width BOX_HALF, feet to the shoulder line, whatever the facing): its four

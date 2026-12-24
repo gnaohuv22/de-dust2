@@ -2,18 +2,21 @@
 // joints, so what is seen is what can be hit. Metres, feet at the origin, facing -z, x to the right (three.js axes).
 // The rig is a 1.83 m figure; the game draws and hits it BODY times as big (model, capsules, eyes, everything measured on a body),
 // because at the map's real scale a life-size one is too small a target. RIG lengths are before that scale, HITBOX / HEAD_* after it.
-export const BODY = 1.25;
+// (1.5 is about the limit: at 1.6 the nav grid starts to lose the low passages)
+export const BODY = 1.5;
+// A crouched body is drawn and hit CROUCH_BODY times as big: with the low pose below, the cap stays under a 64-unit crate (1.63 m).
+export const CROUCH_BODY = 1.35;
 // Running speeds are this many times the CS figures: a body BODY times as big covers as many body lengths per second (and the
 // ground passes by its higher eyes as fast) as in CS. Everything that is a speed goes by it: weapons.js, physics.js, the bots' timings.
 export const MOVE = BODY;
 export const RIG = {
-  ANKLE: 0.07, LEG1: 0.43, LEG2: 0.38, HIP_X: 0.13, SPLAY: 0.07,   // ankle height, thigh / shin length, hip joints, legs apart (rad)
-  SH_X: 0.31, SH_Y: 0.55, ARM1: 0.31, ARM2: 0.30, NECK: 0.66,     // shoulders and neck above the hips, upper arm / elbow to hand
-  CROUCH_HIP: 0.37, CROUCH_LEAN: 0.45,                             // crouch: hip height, torso lean (the cap stays under a 64-unit crate, 1.63 m)
-  CROUCH_TH: 1.15, KNEEL: 0.33,                                    // crouch: thigh angle; kneeling: left thigh up, right one down by KNEEL
+  ANKLE: 0.07, LEG1: 0.43, LEG2: 0.38, HIP_X: 0.12, SPLAY: 0.07,   // ankle height, thigh / shin length, hip joints, legs apart (rad)
+  SH_X: 0.28, SH_Y: 0.55, ARM1: 0.31, ARM2: 0.30, NECK: 0.66,     // shoulders and neck above the hips, upper arm / elbow to hand
+  CROUCH_HIP: 0.28, CROUCH_LEAN: 0.5,                              // crouch: hip height, torso lean
+  CROUCH_TH: 1.4, KNEEL: 0.33,                                    // crouch: thigh angle; kneeling: left thigh up, right one down by KNEEL
 };
 // how much thicker than a bare figure the geared-up body is (torso and limbs, sideways and in depth): model parts and capsules
-export const BULK = 1.2;
+export const BULK = 1.12;
 export const STAND_HIP = RIG.ANKLE + RIG.LEG1 + RIG.LEG2;
 // the knee bend that puts the ankle at its standing height under hips at height hip, for a thigh swung forward by th
 export const kneeBend = (th, hip) => th + Math.acos(Math.max(-1, Math.min(1, (hip - RIG.ANKLE - RIG.LEG1 * Math.cos(th)) / RIG.LEG2)));
@@ -49,10 +52,12 @@ const rotZ = ([x, y, z], a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(
 const plus = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export const HEAD_R = 0.16 * BODY;
 function capsules(cr, run = 0) {
-  const lean = -RIG.CROUCH_LEAN * cr, hip = [0, cr ? RIG.CROUCH_HIP : STAND_HIP, hipBack(cr)], out = [];
-  const add = (part, a, b, r) => out.push([part, ...[...a, ...b, r].map(v => v * BODY)]);
+  const lean = -RIG.CROUCH_LEAN * cr, hip = [0, cr ? RIG.CROUCH_HIP : STAND_HIP, hipBack(cr)], out = [], size = cr ? CROUCH_BODY : BODY;
+  const add = (part, a, b, r) => out.push([part, ...[...a, ...b, r].map(v => v * size)]);
   const T = (x, y, z) => plus(hip, rotX([x, y, z], lean));   // torso space -> body space
-  add('head', T(0, RIG.NECK + 0.11, 0), T(0, RIG.NECK + 0.18, 0), HEAD_R / BODY);
+  // (the head keeps 0.6 of the lean out of its own axis: it looks ahead, models.js turns it the same way)
+  const H = (y) => plus(T(0, RIG.NECK, 0), rotX([0, y, 0], lean * 0.4));
+  add('head', H(0.11), H(0.18), HEAD_R / BODY);
   add('chest', T(0, 0.58, 0), T(0, RIG.NECK + 0.02, 0), 0.08);          // neck
   add('chest', T(-0.13 * BULK, 0.49, 0), T(0.13 * BULK, 0.49, 0), 0.135 * BULK);
   add('chest', T(-0.1 * BULK, 0.35, 0), T(0.1 * BULK, 0.35, 0), 0.15 * BULK);

@@ -4,15 +4,15 @@ import { raycast, standHeight } from './map.js';
 import { meshBlocked, meshGround, meshCeiling, meshRaycast, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
   aShortCrates, bWindowBankContact, bWallRoofLimit } from './map-mesh.js';
 import { NADE } from './weapons.js';
-import { BODY, MOVE, HITBOX, HEAD_Y, HEAD_R, RUN_SPEED, rayCapsule } from './body.js';
+import { BODY, CROUCH_BODY, MOVE, HITBOX, HEAD_Y, HEAD_R, RUN_SPEED, rayCapsule } from './body.js';
 
 export const PHYS = {
   // CS units * 0.0254: gravity 800, jump 302 (57 units high), eyes at 64 / 46, crouched hull 54. In the air the feet of a
   // crouched body are pulled up (airStepCrouch), so a crouch-jump clears 66 units: 64-unit crates need one, as in CS.
   gravity: 20.32, jumpV: 7.67, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.05, airStepCrouch: 0.23,
   accel: 5.5, airAccel: 12, airCap: 0.8 * MOVE, friction: 5.2, stopSpeed: 2.0 * MOVE,   // (accel, friction per second: starting and stopping take as long as in CS)
-  eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * BODY, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
-  headStand: STAND_HEIGHT, headCrouch: 1.6,   // top of the head above the feet (ceiling collision with the roof slabs)
+  eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * CROUCH_BODY, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
+  headStand: STAND_HEIGHT, headCrouch: 1.62,   // top of the head above the feet (ceiling collision with the roof slabs)
   // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
   // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops
   stamT: 0.3, stamSlow: 0.45, stamJump: 0.25,
@@ -281,7 +281,7 @@ export function wrapAngle(a) {
 // the shoulder line and the half-width of the torso.
 export function hitboxes(q) {
   const cr = q.crouch;
-  return { headY: q.pos.y + (cr ? HEAD_Y.crouch : HEAD_Y.stand), headR: HEAD_R, top: q.pos.y + (cr ? 0.94 : 1.5) * BODY, half: 0.33 * BODY };
+  return { headY: q.pos.y + (cr ? HEAD_Y.crouch : HEAD_Y.stand), headR: cr ? HEAD_R * CROUCH_BODY / BODY : HEAD_R, top: q.pos.y + (cr ? 0.84 * CROUCH_BODY : 1.5 * BODY), half: 0.33 * BODY };
 }
 // The nearest hitbox the ray enters within maxT: { t, part: 'head' | 'chest' | 'stomach' | 'legs' }, or null.
 export function hitPlayer(q, o, d, maxT) {

@@ -5,7 +5,7 @@ import { WEAPONS } from '../shared/weapons.js';
 // cheap Lambert (`mat`) and PBR (`pbr`) materials live in guns/materials.js (shared with the per-gun modules)
 import { mat, pbr } from './guns/materials.js';
 import { GUN_MODULES } from './guns/index.js';
-import { BODY, MOVE, RIG, STAND_HIP, BULK, kneeBend, hipBack, armJoints } from '../shared/body.js';
+import { BODY, CROUCH_BODY, MOVE, RIG, STAND_HIP, BULK, kneeBend, hipBack, armJoints } from '../shared/body.js';
 export { mat, pbr };
 
 // shared geometries: every gun / player model is built from the same few hundred boxes & cylinders
@@ -1542,6 +1542,7 @@ export class PlayerModel {
     const ph = this.phase, sph = Math.sin(ph), cph = Math.cos(ph);
     this.cr += ((st.crouch ? 1 : 0) - this.cr) * Math.min(1, dt * 12);
     const cr = this.cr;
+    this.body.scale.setScalar(BODY + (CROUCH_BODY - BODY) * cr);
     // hit flinch: a drop in health
     if (st.hp !== undefined) { if (st.hp < this.hp - 0.5) this.flinch = 1; this.hp = st.hp; }
     this.flinch = Math.max(0, this.flinch - dt * 3.5);
@@ -1724,6 +1725,7 @@ export class PlayerModel {
     this.hips.rotation.set(0, 0, 0);
     this.hips.position.y = this.torso.position.y = RIG.ANKLE + LEG1 * Math.cos(thc) + LEG2 * Math.cos(thc - knc);
     this.hips.position.z = this.torso.position.z = hipBack(this.dcr) * (1 - e1);
+    this.body.scale.setScalar(BODY + (CROUCH_BODY - BODY) * this.dcr * (1 - e1));
     this.body.position.set(this.dps * 0.3 * e1, 0, -this.dpf * 0.3 * e1).multiplyScalar(BODY);   // (y: see the lift below)
     this.torso.rotation.set(-fd * 0.45 * e1 * (1 - e2) - CROUCH_LEAN * this.dcr * (1 - e1), 0.3 * (sd - 0.5) * e2, this.dps * 0.4 * e2);
     this.head.rotation.set((this.pushHs ? 0.7 * e1 : -fd * 0.3 * e1) * (1 - 0.6 * e2), 0.3 * (0.5 - sd) * e2, 0);
