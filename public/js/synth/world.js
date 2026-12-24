@@ -186,7 +186,7 @@ function glass(s) {
 }
 // g: overall gain into the soft clip, so that only the very tips are rounded
 const D = {}, add = (name, n, len, loud, hp, g, make, drive = 1.4) => { D[name] = { len, n, loud, out: { hp, drive }, make: (s, v) => { s.bus.gain.value = g; make(s, v); } }; };
-for (const [g, l, big] of [['sand', -7.9, -9], ['tile', -7.9, -9], ['wood', -7.5, -8.5], ['metal', -7.5, -8.5]]) {
+for (const [g, l, big] of [['sand', -9.9, -9], ['tile', -9.9, -9], ['wood', -9.5, -8.5], ['metal', -9.5, -8.5]]) {
   add('step.' + g, 6, { sand: 0.24, tile: 0.18, wood: 0.19, metal: 0.33 }[g], l, 60, { sand: 0.9, tile: 0.76, wood: 0.5, metal: 0.58 }[g], (s) => step(s, g)); add('land.' + g, 3, 0.26, big, 50, g === 'wood' ? 0.52 : 0.6, (s) => land(s, g));
 }
 add('flesh', 4, 0.18, -9, 90, 0.66, flesh); add('dink', 3, 0.26, -6, 120, 0.29, dink);

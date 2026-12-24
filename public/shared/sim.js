@@ -607,7 +607,6 @@ export class Sim {
     const ready = this.time + (WEAPONS[id].deploy || 0.5);
     p.nextFire = Math.max(p.nextFire, ready);
     p.pickupRackUntil = pickup ? ready : 0;
-    this.emit({ type: 'switch', id: p.id, w: id });
   }
 
   curWeaponId(p) {
@@ -636,7 +635,6 @@ export class Sim {
       if (want !== p.nadeSel && !p.primed) {
         p.nadeSel = want;
         p.nextFire = Math.max(p.nextFire, t + WEAPONS[want].deploy);
-        this.emit({ type: 'switch', id: p.id, w: want });
       }
     }
     const wid = this.curWeaponId(p), W = WEAPONS[wid], ws = p.inv[p.slot];
@@ -711,7 +709,6 @@ export class Sim {
 
   dryFire(p, ws) {
     p.nextFire = this.time + 0.25;
-    this.emit({ type: 'empty', id: p.id });
     if (ws.reserve > 0) this.startReload(p);
   }
 

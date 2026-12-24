@@ -537,7 +537,7 @@ export class Game {
     if (!W.scope && !W.sight) return;   // sight = AUG / SG 553 light zoom
     this.rezoom = 0;
     this.scopeLevel = (this.scopeLevel + 1) % (W.zoom.length + 1);
-    this.sfx.empty(null);
+    this.sfx.zoom();
   }
   // players the dead local player may watch: living teammates, or anyone alive once the whole team is down
   dm() { return this.snap?.cfg?.mode === 'dm'; }   // Deathmatch: free-for-all, nobody is a teammate
@@ -1411,15 +1411,13 @@ export class Game {
           if (e.dur > 1.2) this.sfx.tinnitus(e.dur * 0.8);
         }
         break;
-      case 'empty': if (mine) this.sfx.empty(null); break;
       case 'mode':   // fire-mode toggle (Glock / FAMAS)
         if (mine) { this.sfx.fireMode(e.burst); hud.notice(fireModeNotice(WEAPONS[e.w], e.burst), t); }
         break;
       case 'hammer': this.sfx.hammer(mine ? null : this.posOf(e.id)); break;   // R8 cocking before the shot
-      case 'switch': if (mine) this.sfx.deploy(); break;
-      case 'sell': if (mine) { this.sfx.buy(); this.scopeLevel = 0; const rb = this.roundBuys || [], i = rb.lastIndexOf(e.item); if (i >= 0) rb.splice(i, 1); } break;
+      case 'sell': if (mine) { this.scopeLevel = 0; const rb = this.roundBuys || [], i = rb.lastIndexOf(e.item); if (i >= 0) rb.splice(i, 1); } break;
       case 'buy': if (mine) { (this.roundBuys || (this.roundBuys = [])).push(e.item); if (WEAPONS[e.item]?.slot === 1) this.prefPrimary = e.item; }
-        if (mine) { this.sfx.buy(); this.prewarm(e.item); if (e.slot) { this.lastSlot = this.slot; this.slot = e.slot; this.scopeLevel = 0; } } break;
+        if (mine) { this.prewarm(e.item); if (e.slot) { this.lastSlot = this.slot; this.slot = e.slot; this.scopeLevel = 0; } } break;
       case 'pickup':
         this.sfx.pickup(mine ? null : this.posOf(e.id));
         if (e.slot && (mine || e.id === this.specViewId)) {
@@ -1507,7 +1505,7 @@ export class Game {
     this.dmgOn.delete(e.v);
     if (e.k && e.k !== e.v && team(e.k) !== vt) this.roundKills.set(e.k, (this.roundKills.get(e.k) || 0) + 1);
   }
-  // a shot at my end: the bullet passing my head, and the wall or floor it hits near me; for my own gun also the empty case
+  // a shot at my end: the bullet passing my head, and the wall or floor it hits near me; for my own sniper rifle also the empty case
   bulletSounds(e, own) {
     const c = this.camera.position, W = WEAPONS[e.w], o = e.o;
     for (let i = 0; i < Math.min(2, e.ends.length); i++) {   // (two pellets are enough)
@@ -1521,7 +1519,7 @@ export class Game {
       const wall = raycast(p[0] + p[3] * 0.1, p[1] + p[4] * 0.1, p[2] + p[5] * 0.1, -p[3], -p[4], -p[5], 0.3);
       if (wall) this.sfx.impact([p[0], p[1], p[2]], wallSurface(wall.material));
     }
-    if (own && W.type !== 'sniper' && !W.revolver && Math.random() < (W.auto ? 0.5 : 0.8)) this.sfx.casing(W.type, floorSurfaceAt(c.x, c.z, c.y - PHYS.eyeStand), 0.42 + Math.random() * 0.2);
+    if (own && W.type === 'sniper') this.sfx.casing(floorSurfaceAt(c.x, c.z, c.y - PHYS.eyeStand), (W.auto ? 0.42 : 0.95) + Math.random() * 0.2);   // (a bolt throws it out later)
   }
   // "last one alive" cue: the kill that leaves me alone on my team against living enemies (once per round)
   lastAliveCue(e) {

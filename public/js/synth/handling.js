@@ -23,7 +23,6 @@ const P = {
   spoon:   piece(41, 14, 1900, 14000, 4600, 0.36, 0.42, 0.9, 0.008),   // grenade lever
   bottle:  piece(61, 10, 1350, 10500, 2900, 0.15, 0.42, 0.7, 0.007),
   rifle:   piece(51, 10, 3900, 15500, 6600, 0.50, 0.7, 1.2, 0.007),    // brass cases
-  pistol:  piece(80, 8, 5000, 16000, 7400, 0.46, 0.7, 1.2, 0.008),
 };
 // resonators of a piece (hold < 1: damped by the hand). Whatever is sent into the returned node plays them: a blow, a second contact, rubbing.
 // (q / F evens out the levels: a blow of level 1 makes each partial about as loud as its own level)
@@ -53,7 +52,7 @@ const rub = (s, role, { t = 0, dur, f, f2 = f, q = 0.9, vol, rough = 0.75, up = 
 // every cue ends with faint reflections from my own body, the gun and the ground (role tail), so that it does not hang in a vacuum
 const near = (s) => s.echo('tail', [[s.rnd(0.0045, 0.0065), 0.09, 4800], [s.rnd(0.011, 0.015), 0.07, 3300], [s.rnd(0.021, 0.028), 0.05, 2400], [s.rnd(0.036, 0.046), 0.035, 1700]]);
 // gains that bring the peaks of the quieter sounds to about 0.7 to 0.9 as well (all others: 0.38)
-const G = { grab: 1, deploy: 1.4, nadetoss: 3.8, nadecatch: 1, nadecatchglass: 1, magtap: 0.7, hammertouch: 0.6, knifeflip: 4, knifecatch: 1.1, 'knife.swing': 0.6, 'knife.stab': 0.9, 'knife.flesh': 0.7, pin: 0.9, throw: 1, case: 1.3, 'case.pistol': 1.3 };
+const G = { grab: 1, nadetoss: 3.8, nadecatch: 1, nadecatchglass: 1, magtap: 0.7, knifeflip: 4, knifecatch: 1.1, 'knife.swing': 0.6, 'knife.stab': 0.9, 'knife.flesh': 0.7, pin: 0.9, throw: 1, case: 1.3 };
 const D = {}, add = (name, loud, len, make, n = 3, out = {}) => { D[name] = { len, n, loud, out: { hp: 95, ...out }, make: (s, v) => { s.bus.gain.value = G[name] || 0.38; make(s, v); near(s); } }; };
 
 // --- magazine
@@ -101,7 +100,6 @@ add('hkslap', -13.5, 0.24, (s) => {
 });
 add('chback', -16, 0.28, (s) => stop(s, 1, { p: 'bolt', rate: 1.1, at: s.rnd(0.05, 0.057), f: 2900, f2: 1700, slide: 0.36, first: 0.3, voice: [2600, 1, 0.055, 0.8], knock: [320, 0.09, 0.85] }));
 add('chfwd', -14, 0.24, (s) => { const h = body(s, P.latch, 0.35, 0.8); home(s, 1, { p: 'bolt', rate: 0.88, ms: 0.1, voice: [2100, 0.8, 0.075, 1], knock: [225, 0.13, 0.8], second: 0.01, twang: 0.13 }); s.blast(h, { t: s.rnd(0.02, 0.026), ms: 0.09, vol: 0.9 }); });   // the handle clicks in behind the carrier
-add('slideback', -17, 0.26, (s) => stop(s, 1, { p: 'slide', at: s.rnd(0.042, 0.048), f: 3700, f2: 2500, slide: 0.36, first: 0.3, voice: [2700, 1, 0.045, 0.75], knock: [400, 0.08, 0.9] }));
 add('slidefwd', -15, 0.23, (s) => home(s, 1, { p: 'slide', rate: 1.08, voice: [3000, 0.8, 0.05, 1], knock: [380, 0.09, 1], second: 0.006, twang: 0.05, snap: 0.7 }));
 add('boltlift', -19, 0.18, (s) => { const on = body(s, P.handle, 0.45, 1.1); hit(s, 0, 1, { on, edge: 0.4, snap: 0.45, voice: [2600, 1, 0.045, 0.8], knock: [420, 0.07, 0.65], fizz: [0.11, 0.45] }); rub(s, 'mech', { t: 0.01, dur: 0.075, f: 2600, f2: 3300, vol: 0.18, up: 0.3, end: 0.04, on, send: 0.03 }); });
 add('boltpull', -16, 0.28, (s) => stop(s, 1, { p: 'handle', at: s.rnd(0.066, 0.074), f: 2300, f2: 1500, slide: 0.38, first: 0.25, voice: [2300, 1, 0.06, 0.8], knock: [310, 0.09, 0.75] }));
@@ -115,17 +113,15 @@ add('pumpfwd', -13, 0.27, (s) => stop(s, 1, { p: 'pump', rate: 1.12, at: s.rnd(0
 
 // --- small parts and hands
 add('grab', -24, 0.16, (s) => { const on = body(s, P.bolt, 0.12); hit(s, 0, 1, { ms: 0.5, edge: 0.4, snap: 0.08, voice: [700, 0.7, 0.05, 0.7], knock: [250, 0.07, 0.4] }); s.blast(on, { t: 0.002, ms: 0.16, vol: 0.8 }); rub(s, 'tail', { t: 0.004, dur: 0.07, f: 2600, f2: 1800, q: 0.6, vol: 0.2, up: 0.1, end: 0.1 }); });
-add('cylclick', -22, 0.11, (s) => { const on = body(s, P.latch, 0.5, 1.05); hit(s, 0, 1, { on, ms: 0.07, edge: 0.4, snap: 0.5, voice: [4000, 1.2, 0.024, 0.8], knock: [600, 0.045, 0.6], fizz: [0.045, 0.35] }); });
-add('hammertouch', -24, 0.11, (s) => { const on = body(s, P.latch, 0.4, 0.62); hit(s, 0, 1, { on, ms: 0.15, edge: 0.45, snap: 0.24, voice: [2400, 1, 0.032, 0.8], knock: [430, 0.055, 0.45], fizz: [0.045, 0.24] }); });
 add('hammer', -18, 0.27, (s) => {
   const on = body(s, P.latch, 0.5, 0.72), t = s.rnd(0.127, 0.134); hit(s, 0, 0.55, { on, ms: 0.1, edge: 0.4, snap: 0.4, voice: [2600, 1.1, 0.04, 0.8], knock: [430, 0.06, 0.4], fizz: [0.05, 0.4] });
   rub(s, 'tail', { t: 0.012, dur: t - 0.014, f: 2200, f2: 3200, vol: 0.05, up: 0.8, end: 0.8, on, send: 0.03 }); hit(s, t, 1, { on, edge: 0.45, snap: 0.6, voice: [3600, 1.2, 0.035, 0.9], knock: [470, 0.06, 0.65], fizz: [0.07, 0.5] });
 });
-add('empty', -17, 0.16, (s) => { const on = body(s, P.latch, 0.5, 0.62), r = body(s, P.bolt, 0.22, 1.2); hit(s, 0, 1, { on, edge: 0.6, snap: 0.5, voice: [3100, 1, 0.035, 0.9], knock: [400, 0.07, 0.75], fizz: [0.09, 0.5] }); s.blast(r, { t: 0.001, ms: 0.12, vol: 1 }); });
+// scope zoom: two tiny dry ticks of the ring, nothing low in them
+add('zoom', -26, 0.06, (s) => { for (const [t, v] of [[0, 1], [s.rnd(0.026, 0.03), 0.75]]) hit(s, t, v, { on: body(s, P.latch, 0.3, 1.5, 0.35), ms: 0.05, edge: 0.4, snap: 0.3, voice: [4300, 1.2, 0.009, 0.7] }); }, 3, { hp: 1100 });
 add('switch', -21, 0.11, (s) => { const on = body(s, P.latch, 0.5, 0.88); hit(s, 0, 1, { on, ms: 0.08, edge: 0.42, snap: 0.45, voice: [3500, 1.2, 0.028, 0.9], knock: [500, 0.05, 0.6], fizz: [0.05, 0.4] }); s.blast(on, { t: s.rnd(0.004, 0.006), ms: 0.08, vol: 0.5 }); });
 // cloth: several soft folds of wide noise, never an even hiss
 const cloth = (s, role, { t = 0, dur, f, vol, n = 3 }) => { for (let i = 0; i < n; i++) { const a = t + dur * i / n * s.rnd(0.8, 1.1), d = dur / n * s.rnd(1.5, 2.2) * (i < n - 1 ? 1 : 1.5); rub(s, role, { t: a, dur: d, f: f * s.rnd(0.75, 1.35), f2: f * s.rnd(0.7, 1.2), q: 0.45, vol: vol * s.rnd(0.7, 1) * 0.62 ** i, rough: 0.95, up: s.rnd(0.2, 0.4), end: 0.05, step: 0.004 }); } };
-add('deploy', -24, 0.31, (s) => { const on = body(s, P.bolt, 0.14); cloth(s, 'body', { dur: 0.17, f: 1500, vol: 0.4, n: 3 }); cloth(s, 'crack', { t: 0.01, dur: 0.16, f: 5200, vol: 0.16, n: 2 }); const t = s.rnd(0.03, 0.045); hit(s, t, 0.34, { ms: 0.4, edge: 0.4, snap: 0.15, voice: [800, 0.7, 0.05, 0.6], knock: [230, 0.09, 0.5] }); s.blast(on, { t, ms: 0.14, vol: 0.8 }); });
 add('nadetoss', -23, 0.25, (s) => { cloth(s, 'body', { dur: 0.13, f: 1000, vol: 0.4, n: 2 }); rub(s, 'low', { dur: 0.17, f: 420, f2: 700, q: 0.8, vol: 0.4, up: 0.25, end: 0.05, rough: 0.4, step: 0.006 }); cloth(s, 'crack', { t: 0.01, dur: 0.1, f: 3800, vol: 0.07, n: 2 }); });
 const palm = (s, v = 1) => { hit(s, 0, v, { ms: 0.45, edge: 0.42, snap: 0.12, voice: [640, 0.7, 0.06, 1.05], knock: [225, 0.08, 0.4] }); s.noise('crack', { dur: 0.022, f: 2300, q: 0.7, vol: 0.36 * v }); };
 add('nadecatch', -21, 0.12, (s) => { const on = body(s, P.spoon, 0.2, 1.1, 0.3), b = body(s, P.mag, 0.2, 1.3); palm(s); s.blast(b, { ms: 0.14, vol: 0.8 }); s.blast(on, { t: s.rnd(0.009, 0.014), ms: 0.08, vol: 0.9 }); });
@@ -169,10 +165,4 @@ const tinkle = (s, { p, rate = 1, n, gap, keep, dull, click, spread = 0.3 }) => 
   s.grains('tail', { t: t * 0.7, dur: 0.12, n: 9, f: [click * 0.8, click * 1.9], q: 5, len: [0.002, 0.005], vol: 0.07, fall: 1, decay: 1.5 });
 };
 add('case', -21, 0.55, (s, v) => tinkle(s, { p: P.rifle, rate: 1 - v * 0.02, n: 5, gap: 0.13, keep: 0.68, dull: 1700, click: 5000 }), 3, { hp: 250 });
-add('case.pistol', -21, 0.55, (s) => tinkle(s, { p: P.pistol, n: 5, gap: 0.1, keep: 0.66, dull: 2300, click: 6200 }), 3, { hp: 250 });
-add('case.shotgun', -21, 0.34, (s) => {
-  const h = body(s, P.hull, 0.6), b = body(s, P.rifle, 0.04, 0.8, 0.5); let t = 0, g = 0.11, v = 1;
-  for (let i = 0; i < 3; i++) { hit(s, t, v, { on: h, ms: 0.18, edge: 0.4, snap: 0.2, voice: [s.rnd(1100, 1600), 0.9, 0.04, 0.8], knock: i ? 0 : [400, 0.05, 0.5] }); s.blast(b, { t, ms: 0.08, vol: v }); t += g * s.vary(1, 0.2); g *= 0.62; v *= s.rnd(0.45, 0.65); }
-  s.blast(h, { t, ms: 0.2, vol: v }); rub(s, 'tail', { t: t + 0.004, dur: 0.09, f: 1900, f2: 1300, q: 1.4, vol: 0.05, up: 0.2, end: 0.03, step: 0.007, on: h, send: 0.05 });
-}, 3, { hp: 160 });
 export default D;

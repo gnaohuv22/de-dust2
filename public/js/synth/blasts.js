@@ -168,12 +168,6 @@ R.killding = { len: 0.65, n: 1, loud: -10, out: { hp: 160, drive: 0 }, make(s) {
   s.noise('low', { dur: 0.06, f: 330, q: 1.1, vol: 1.5, attack: 0.001 }); s.tone('low', { dur: 0.07, f: 330, f2: 230, vol: 0.30 }); s.noise('crack', { dur: 0.012, f: 3400, q: 0.7, vol: 0.5 });
   bar(0, 880, 0.34, 0.16); bar(0.08, 1320, 0.40, 0.38); s.noise('crack', { t: 0.08, dur: 0.010, f: 4200, q: 0.8, vol: 0.28 }); s.echo('tail', [[0.023, 0.12, 4000], [0.047, 0.09, 3000], [0.081, 0.06, 2400]]);
 } };
-// Old: 1600 Hz and 2200 Hz, 80 ms apart
-R.buy = { len: 0.38, n: 2, loud: -18, out: { hp: 140, drive: 0 }, make(s) {
-  const t = s.rnd(0.19, 0.24), r = s.rnd(0.9, 1.1);
-  air(s, 'body', { pts: [[0, -4, 1000], [0.012, 0, 1300], [0.06, -14, 900], [0.085, -12, 1000], [0.10, -2, 1500], [0.16, -14, 1000], [0.3, -75, 800]], q: 0.6, vol: 0.9, rate: 55, depth: 8, drift: 0.35, lp: 7000 });
-  s.noise('low', { dur: 0.07, f: 330, q: 0.8, vol: 1.5, attack: 0.002 }); s.noise('low', { t: 0.095, dur: 0.06, f: 420, q: 0.8, vol: 0.9, attack: 0.004 }); snap(s, t, 0.36, { rate: r, parts: PLASTIC, f: 1100 }); snap(s, t + 0.024, 0.55, { rate: r * 1.05, f: 1100 }); s.echo('tail', [[0.011, 0.10, 3500], [0.027, 0.06, 2600]]);
-} };
 // Old: 1800 Hz for 80 ms
 R.pickup = { len: 0.32, n: 2, loud: -17, out: { hp: 120, drive: 0 }, make(s) {
   const r = s.rnd(0.85, 1.1);

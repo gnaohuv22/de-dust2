@@ -144,7 +144,7 @@ export class Sfx {
   knife(pos, heavy = false) { this.play(heavy ? 'knife.stab' : 'knife.swing', pos, 1, { t: heavy ? 0.16 : 0, vary: 0.06 }); }   // the thrust follows the wind-up
   knifeFlesh(pos, heavy) { this.play('knife.flesh', pos, heavy ? 1.25 : 1, { rate: heavy ? 0.9 : 1, vary: 0.05 }); }
   knifeWall(pos) { this.play('knife.wall', pos, 1, { vary: 0.05 }); }
-  empty(pos) { this.play('empty', pos); }
+  zoom() { this.play('zoom'); }
   // another player's reload (positional): the stages at the times the third-person animation reaches them
   // (catch, mag out, mag seated, action closed)
   reload(pos, dur, empty = true, w = null) {
@@ -174,16 +174,13 @@ export class Sfx {
   fireIgnition(pos, glass) { if (glass) this.play('glass', pos, 1, { far: true }); this.play('ignite', pos, 1, { far: true }); }
   fireFizzle(pos) { this.play('fizzle', pos); }
   fireCrackle(pos) { this.play('fire', pos, 1, { vary: 0.08 }); }
-  // weapon switch: a gear / cloth rustle as the weapon comes out (the action itself is voiced by the draw cues)
-  deploy() { this.play('deploy', null); }
   // footstep on a surface ('sand' | 'tile' | 'wood' | 'metal', see map.js floorSurfaceAt): a teammate's steps are quieter,
   // like CS, so the loud ones are the enemies
-  step(pos, vol = 0.35, surf = 'sand', ally = false) { this.play('step.' + surf, pos, vol * (!pos ? 1.2 : ally ? 0.9 : 2), { room: true, vary: 0.05 }); }
+  step(pos, vol = 0.35, surf = 'sand', ally = false) { this.play('step.' + surf, pos, vol * (!pos ? 1.07 : ally ? 0.9 : 2), { room: true, vary: 0.05 }); }
   land(pos, surf = 'sand') { this.play('land.' + surf, pos, 1, { room: true, vary: 0.05 }); }
   hitFlesh(pos) { this.play('flesh', pos, 1, { vary: 0.06 }); }
   headshot(pos) { this.play('dink', pos, 1, { far: true }); }
   killDing() { this.play('killding', null, 1, { vary: 0 }); }
-  buy() { this.play('buy', null); }
   pickup(pos) { this.play('pickup', pos); }
   beep(pos, hi = false) { this.play(hi ? 'beephi' : 'beep', pos, 1, { far: true, vary: 0 }); }
   keypad(pos) { const o = this.out(pos); for (let i = 0; i < 7; i++) this.play('key', null, 1, { dest: o, t: i * 0.3 + Math.random() * 0.06, vary: 0 }); }
@@ -193,8 +190,8 @@ export class Sfx {
   // a bullet into a wall / the floor near the listener ('stone' | 'sand' | 'wood' | 'metal'); at most one in 45 ms (shotguns)
   impact(pos, surf = 'stone') { const now = this.ctx.currentTime; if (now - (this.impactAt ?? -1) < 0.045) return; if (this.play('impact.' + surf, pos, 1, { vary: 0.08 })) this.impactAt = now; }
   whiz(pos) { this.play('whiz', pos, 1, { vary: 0.08 }); }   // a bullet passing close by
-  // my own empty case on the floor
-  casing(type, surf, t) { if (surf !== 'sand') this.play(type === 'shotgun' ? 'case.shotgun' : type === 'pistol' || type === 'smg' ? 'case.pistol' : 'case', null, 1, { t, vary: 0.08, room: true }); }
+  // the empty case of my own sniper rifle on the floor
+  casing(surf, t) { if (surf !== 'sand') this.play('case', null, 1, { t, vary: 0.08, room: true }); }
 }
 
 // Occlusion for k = 0 (clear line) .. 1 (behind solid walls): the low-pass cutoff slides from 20 kHz to ~700 Hz

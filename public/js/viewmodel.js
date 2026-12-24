@@ -89,6 +89,7 @@ const FEEL_ID = { deagle: { i: 1.5, w: 28 }, revolver: { i: 1.6, w: 26 }, awp: {
 //   bolt: bolt-action cycle (AWP, SSG 08)   slide: pistol slide racked over the top   knob: TEC-9 bolt knob
 //   r8: cylinder rolled a few clicks, hammer touched   pump: pump racked   dual: Dual Berettas twirled inward
 //   nade: grenade tossed up and caught (pin stays in)   knife: flip / twirl / reverse-grip turn   c4: raise only
+// Pistols (slide, knob, r8, dual) are drawn without a sound.
 // The action clock (dk) spans the weapon's deploy time less the holster, so it ends when the gun may fire; a shot,
 // reload, switch, melee, pin pull or plant cuts it short and the pose blends out over DRAW_CUT.
 const DRAW_TPL_OF = { side: 'rack', top: 'rack', rear: 'rear', hk: 'hk', bolt: 'bolt', slide: 'pistol', knob: 'pistol', r8: 'r8', pump: 'pump', dual: 'dual', nade: 'nade', knife: 'knife', c4: 'c4', none: 'c4' };
@@ -99,7 +100,7 @@ const DRAW_LEAN = {
   slide: [-0.05, 0.06, 0, 0.1, 0.16, 0.3], knob: [-0.05, 0.06, 0, 0.1, 0.16, -0.2], r8: [-0.05, 0.065, 0, 0.12, 0.18, -0.35], pump: [0, 0.015, 0, 0.06, 0.04, 0.12],
 };
 // s from the start of a handling sound to its main hit (a slide, then the stop): the cue starts that much before the part gets there
-const CUE_LEAD = { boltback: 0.057, chback: 0.055, slideback: 0.045, boltpull: 0.07, boltpush: 0.068, pumpback: 0.057, pumpfwd: 0.052, magin: 0.044, shell: 0.049, hkslap: 0.014 };
+const CUE_LEAD = { boltback: 0.057, chback: 0.055, boltpull: 0.07, boltpush: 0.068, pumpback: 0.057, pumpfwd: 0.052, magin: 0.044, shell: 0.049, hkslap: 0.014 };
 // working the action after a shot: [s after it, sound]
 const BOLT_CYCLE = [[0.35, 'boltlift'], [0.44, 'boltpull'], [0.65, 'boltpush'], [0.86, 'boltlock']], PUMP_CYCLE = [[0.31, 'pumpback'], [0.51, 'pumpfwd']];
 const DRAW_CUT = 0.13;   // s (long enough for the hand to let go of a rear handle ~0.4 m from its home)
@@ -542,7 +543,6 @@ export class ViewModel {
       D.jolt = 0.3 * jolt(T.b1, 0.1 * sec, k) + 0.7 * jolt(T.b2, 0.12 * sec, k);
       this.handPath(k, B, this.dTravel * pull, 0, 0, -0.045, ds === 'slide' ? 0.03 : 0.0);
       D.lhRot = (ds === 'slide' ? 0.6 : 0.2) * sm(T._b0, T.b0, k) * (1 - sm(T._e, T.e, k));
-      this.dcross(T.b0, 'grab'); this.dcross(T.b1, 'slideback'); this.dcross(T.b2, 'slidefwd');
     } else if (ds === 'bolt') {
       // bolt action: lift, pull back, shove home, lock down, the hand riding the handle
       const lift = ei(T._u, T.u, k) - ei(T._b2, T.b2, k), back = ei(T._b1, T.b1, k) - ei(T._f, T.f, k);
@@ -558,9 +558,6 @@ export class ViewModel {
       D.ham = 0.3 * pulse(k - T._b2, T.b2 - T._b2 + 0.06 * sec);
       this.handPath(k, B, 0, 0, 0, -0.02, 0.0);
       if (k >= T._b1 && k < T.b1) D.lh.y -= 0.008 * Math.sin(f * Math.PI);   // thumb strokes
-      this.dcross(T.b0, 'grab');
-      for (let j = 0; j < n; j++) this.dcross(T._b1 + (j + 0.55) / n * (T.b1 - T._b1), 'cylclick');
-      this.dcross(T.b2, 'hammertouch');
     } else if (ds === 'pump') {
       // pump racked hard, the support hand riding it; the gun rocks back with the pull
       D.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k));
@@ -573,7 +570,6 @@ export class ViewModel {
       const mid = (T._b1 + T.b1) / 2;
       D.dual = sm(T._b1, mid, k) - sm(mid, T.b1 + 0.06 * sec, k);
       D.jolt = 0.4 * jolt(T.b1, 0.12 * sec, k);
-      this.dcross(mid, 'grab');
     } else if (ds === 'nade') {
       // a small flick tosses it up out of the palm (one turn so the markings show), it drops back and the fingers
       // close on the spoon (the pin stays in: it is pulled when the grenade is primed)
@@ -1050,7 +1046,7 @@ export class ViewModel {
     if (name !== 'dropmag' && name !== 'dump') at -= (0.01 + (CUE_LEAD[name] || 0)) * this.sec;
     if (!(this.lastRk < at && k >= at)) return;
     if (name === 'dropmag') this.dropMag(gun);
-    else if (name === 'dump') { this.dumpShells(); this.sound('case'); }
+    else if (name === 'dump') this.dumpShells();
     else this.sound(name);
   }
 
