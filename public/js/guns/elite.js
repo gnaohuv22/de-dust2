@@ -4,15 +4,27 @@
 // safety / decocker, black alloy frame, big round trigger guard, ring hammer, grip panels. Metric kit (pistols_util.js).
 //
 // userData: slide (the view model cycles both guns' slides), mag (magDir along the grip), grip, muzzle, eject, dual.
+import * as THREE from 'three';
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, grip, guard, trigger, magazine, hammer, controls } from './pistols_util.js';
 
-export const view = { pos: [0, -0.2, -0.56] };    // the dual base pose (each gun is offset sideways by the view model)
+export const view = hasGlb('elite') ? { pos: [0, -0.19, -0.56] } : { pos: [0, -0.2, -0.56] };    // the dual base pose (each gun is offset sideways by the view model)
 export const dims = { overall: 0.217, barrel: 0.125, height: 0.137 };
 
 const A = 0.27, GZ = 0.027, GY = -0.031, GH = 0.104;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'elite', hq);
+  if (m) {
+    // both views slide this gun's magazine straight down: a frame raked like the grip makes that its way out of the well (so no magDir here)
+    const well = new THREE.Group(), a = 0.273; well.rotation.x = -a; g.add(well); well.add(m.mag);
+    m.mag.position.applyAxisAngle(new THREE.Vector3(1, 0, 0), a); m.mag.rotation.x = a;
+    return {
+      slide: m.slide, mag: m.mag, dual: true, muzzle: [0, BORE, -0.177], eject: [0.012, 0.058, -0.02], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.043, z: 0.031, rx: -0.27, w: 0.039, h: 0.113, d: 0.064 } },
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#b9bec4', 'steel'), fr = P.M('#1d1e21', 'metal'), pan = P.M('#2c2c2e', 'polymer');

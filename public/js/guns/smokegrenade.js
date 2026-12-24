@@ -2,6 +2,7 @@
 // shoulder, rings of round vent holes the smoke pours out of, a dark base, the fuze with its straight lever and pull pin.
 //
 // userData contract (see nades_util.js): nade = the whole grenade (tossed on the draw), pin = pull pin + ring.
+import { glbNade } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { strip, pin, fuze, ringOfDiscs } from './nades_util.js';
 
@@ -10,6 +11,8 @@ export const dims = { height: 0.145, diameter: 0.061 };
 const R = 0.0305;
 
 export function build(g, hq) {
+  const m = glbNade(g, 'smokegrenade', hq);
+  if (m) return m;
   const K = makeKit(g, { hq });
   const N = K.group(0, 0, 0);
   const P = palette(hq), { steel, graphite, inset } = P;

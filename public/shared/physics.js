@@ -4,12 +4,15 @@ import { raycast, standHeight } from './map.js';
 import { meshBlocked, meshGround, meshCeiling, meshRaycast, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
   aShortCrates, bWindowBankContact, bWallRoofLimit } from './map-mesh.js';
 import { NADE } from './weapons.js';
+import { BODY, MOVE, HITBOX, HEAD_Y, HEAD_R, RUN_SPEED, rayCapsule } from './body.js';
 
 export const PHYS = {
-  gravity: 20, jumpV: 7, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.12,
-  accel: 5.5, airAccel: 12, airCap: 0.8, friction: 5.2, stopSpeed: 2.0,
-  eyeStand: 1.62, eyeCrouch: 1.15, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
-  headStand: STAND_HEIGHT, headCrouch: 1.35,   // top of the head above the feet (ceiling collision with the roof slabs)
+  // CS units * 0.0254: gravity 800, jump 302 (57 units high), eyes at 64 / 46, crouched hull 54. In the air the feet of a
+  // crouched body are pulled up (airStepCrouch), so a crouch-jump clears 66 units: 64-unit crates need one, as in CS.
+  gravity: 20.32, jumpV: 7.67, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.05, airStepCrouch: 0.23,
+  accel: 5.5, airAccel: 12, airCap: 0.8 * MOVE, friction: 5.2, stopSpeed: 2.0 * MOVE,   // (accel, friction per second: starting and stopping take as long as in CS)
+  eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * BODY, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
+  headStand: STAND_HEIGHT, headCrouch: 1.6,   // top of the head above the feet (ceiling collision with the roof slabs)
   // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
   // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops
   stamT: 0.3, stamSlow: 0.45, stamJump: 0.25,
@@ -69,11 +72,13 @@ function cornerSlide(b, axis, to, step, budget) {
   return true;
 }
 
+const airStep = (b) => b.crouch ? PHYS.airStepCrouch : PHYS.airStepH;
+
 // Preserve a full crouch-jump from the adjacent lower crates even immediately after landing.
 function aShortClimb(b, wish) {
   if (!b.crouch || wish.speed <= 0) return false;
   const top = aShortCrates.get(37);
-  if (!top || top.y - b.y < 1.05 || top.y - b.y > 1.2) return false;
+  if (!top || top.y - b.y < 1.55 || top.y - b.y > 1.7) return false;   // (one 64-unit crate up)
   const radius = PHYS.radius;
   const onLowerCrate = [aShortCrates.get(38), aShortCrates.get(39)].some(crate =>
     crate && Math.abs(b.y - crate.y) < 0.03 &&
@@ -97,9 +102,9 @@ export function moveBody(b, wish, dt) {
     const ws = wish.speed > 0 ? wish.speed * (1 - P.stamSlow * stam) : 0;   // the speed the player is asking for (after the landing slow)
     if (sp > 0) {
       // Friction never drops below stopSpeed * friction, so a stop is quick. While the player is asking to move SLOWLY (walking or
-      // crouching with a slow weapon, a scope, a tag slow: wish below ~2.7 m/s) that floor beat the acceleration (accel * wish) and
+      // crouching with a slow weapon, a scope, a tag slow: wish below ~2.7 * MOVE m/s) that floor beat the acceleration (accel * wish) and
       // the body hardly started to move at all (wish 1.77 m/s: 0.08 m/s reached). So the floor follows the wish speed there, keeping
-      // at least 30% of the acceleration as net push; at 2.7 m/s and above (running, walking with a normal weapon) it is unchanged.
+      // at least 30% of the acceleration as net push; at 2.7 * MOVE and above (running, walking with a normal weapon) it is unchanged.
       const floor = ws > 0 ? Math.min(P.stopSpeed, 0.7 * P.accel / P.friction * ws) : P.stopSpeed;
       const drop = Math.max(sp, floor) * P.friction * dt;
       const k = Math.max(sp - drop, 0) / sp; b.vx *= k; b.vz *= k;
@@ -114,7 +119,7 @@ export function moveBody(b, wish, dt) {
     if (wish.speed > 0) accelerate(b, wish.x, wish.z, wish.speed, P.airAccel, dt, P.airCap);
     b.vy -= P.gravity * dt;
   }
-  const step = b.onGround ? P.stepH : P.airStepH;
+  const step = b.onGround ? P.stepH : airStep(b);
   const n = Math.max(1, Math.ceil(Math.hypot(b.vx, b.vz) * dt / 0.2));
   const sdt = dt / n;
   for (let s = 0; s < n; s++) {
@@ -152,9 +157,9 @@ export const eyeHeight = (crouch) => crouch ? PHYS.eyeCrouch : PHYS.eyeStand;
 
 // Fall damage (CS-like, from the landing speed): free up to FALL.safe m/s, FALL.fatal m/s is 100 damage, linear in
 // between. Landing speed = sqrt(2 g drop) where drop is the height lost since the feet left the ground (the apex of a
-// jump counts), so a flat jump lands at 7 m/s and a free drop starts to hurt at 4.9 m (3.7 m when jumped off).
-// The map's biggest routine drop (the A Default boxes to A Site, jumped: 3.1 m + the jump) lands at 13.2 m/s.
-export const FALL = { safe: 14, fatal: 22 };
+// jump counts), so a flat jump lands at 7.7 m/s and a free drop starts to hurt at 5.3 m (3.9 m when jumped off).
+// CS: 580 and 1024 units/s.
+export const FALL = { safe: 14.73, fatal: 26 };
 export const fallSpeed = (drop) => Math.sqrt(2 * PHYS.gravity * Math.max(0, drop));
 export function fallDamage(speed) {
   if (!(speed > FALL.safe)) return 0;
@@ -171,7 +176,7 @@ export function fallDamage(speed) {
 // ~8 points of win rate in simtest, so keep it at step / ramp depth.
 // s: {x, y, z} with y the floor height where it popped.
 // A smoke near the CT passage's deck gets s.dr = SMOKE.deckDrop instead (sim.js smokeDropAt): its floor stays above the passage's 2.3 m roof, so
-// a cloud on the deck does not blind the standing eyes (1.62 m) in the passage under it. s.dr is in the snapshot, so the client uses the same floor.
+// a cloud on the deck does not blind the standing eyes in the passage under it. s.dr is in the snapshot, so the client uses the same floor.
 export const SMOKE = { r: NADE.smokeRadius * 0.85, wall: 1.5, top: 4.2, drop: 1.4, deckDrop: 0.4 };
 export const smokeDrop = (s) => s.dr ?? SMOKE.drop;
 export function smokeCeil(s, d) {
@@ -271,33 +276,28 @@ export function wrapAngle(a) {
   return a;
 }
 
-// Hitboxes: head sphere + body box. Matches the character model in client/models.js.
+// Hitboxes: the capsules of body.js, turned with the player (q: { pos, yaw, crouch, vel or run (is it running?) }).
+// hitboxes(q) = the points the bots aim at and hide: the head's centre (straight over the feet, standing or crouched) and radius,
+// the shoulder line and the half-width of the torso.
 export function hitboxes(q) {
   const cr = q.crouch;
-  return { headY: q.pos.y + (cr ? 1.2 : 1.65), headR: 0.17, top: q.pos.y + (cr ? 1.05 : 1.48), half: 0.28 };
+  return { headY: q.pos.y + (cr ? HEAD_Y.crouch : HEAD_Y.stand), headR: HEAD_R, top: q.pos.y + (cr ? 0.94 : 1.5) * BODY, half: 0.33 * BODY };
 }
+// The nearest hitbox the ray enters within maxT: { t, part: 'head' | 'chest' | 'stomach' | 'legs' }, or null.
 export function hitPlayer(q, o, d, maxT) {
-  const hb = hitboxes(q);
+  const x = o[0] - q.pos.x, y = o[1] - q.pos.y, z = o[2] - q.pos.z;
+  // the whole body fits a sphere of radius R around its middle
+  const R = 1.1 * BODY, my = y - 0.93 * BODY, m = -(x * d[0] + my * d[1] + z * d[2]);
+  if (m < -R || m - R > maxT || x * x + my * my + z * z - m * m > R * R) return null;
+  const s = Math.sin(q.yaw || 0), c = Math.cos(q.yaw || 0);
+  const lx = x * c - z * s, lz = x * s + z * c, dx = d[0] * c - d[2] * s, dz = d[0] * s + d[2] * c;
+  const run = q.run ?? (q.vel ? Math.hypot(q.vel.x, q.vel.z) > RUN_SPEED : false);
   let best = null;
-  // head sphere
-  const ox = o[0] - q.pos.x, oy = o[1] - hb.headY, oz = o[2] - q.pos.z;
-  const b = ox * d[0] + oy * d[1] + oz * d[2];
-  const c = ox * ox + oy * oy + oz * oz - hb.headR * hb.headR;
-  const disc = b * b - c;
-  if (disc >= 0) { const t = -b - Math.sqrt(disc); if (t > 0 && t < maxT) best = { t, part: 'head' }; }
-  // body AABB
-  const mn = [q.pos.x - hb.half, q.pos.y, q.pos.z - hb.half], mx = [q.pos.x + hb.half, hb.top, q.pos.z + hb.half];
-  let t0 = 0, t1 = best ? best.t : maxT;
-  for (let k = 0; k < 3; k++) {
-    if (Math.abs(d[k]) < 1e-9) { if (o[k] < mn[k] || o[k] > mx[k]) return best; continue; }
-    let a = (mn[k] - o[k]) / d[k], bb = (mx[k] - o[k]) / d[k];
-    if (a > bb) [a, bb] = [bb, a];
-    if (a > t0) t0 = a; if (bb < t1) t1 = bb;
-    if (t0 > t1) return best;
+  for (const cap of q.crouch ? HITBOX.crouch : run ? HITBOX.run : HITBOX.stand) {
+    const t = rayCapsule(lx, y, lz, dx, d[1], dz, cap);
+    if (t >= 0 && t < (best ? best.t : maxT)) best = { t, part: cap[0] };
   }
-  const y = o[1] + d[1] * t0;
-  const rel = (y - q.pos.y) / (hb.top - q.pos.y);
-  return { t: t0, part: rel < 0.5 ? 'legs' : rel < 0.72 ? 'stomach' : 'chest' };
+  return best;
 }
 
 // Find the exit face of the hit surface within the weapon's penetration budget.
@@ -327,7 +327,7 @@ export function pushOutOfBodies(b, others) {
     const push = min - d;
     if (d < 1e-4) { dx = 1; dz = 0; } else { dx /= d; dz /= d; }   // exactly stacked: any direction
     const nx = b.x + dx * push, nz = b.z + dz * push;
-    const step = b.onGround ? P.stepH : P.airStepH;
+    const step = b.onGround ? P.stepH : airStep(b);
     if (!blockedAt(nx, nz, b.y, step, P.radius, hb)) { b.x = nx; b.z = nz; }
     const into = b.vx * dx + b.vz * dz;
     if (into < 0) { b.vx -= into * dx; b.vz -= into * dz; }

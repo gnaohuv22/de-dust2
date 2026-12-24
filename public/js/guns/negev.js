@@ -8,7 +8,7 @@
 import { makeKit, palette } from './geom.js';
 import { grip, guard, trigger, rail, ammoBox, belt } from './smg_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.5] };
+export const view = { pos: [0.2, -0.215, -0.53] };
 export const dims = { overall: 1.02, barrel: 0.4 };
 
 export function build(g, hq) {

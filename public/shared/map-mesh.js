@@ -1,13 +1,21 @@
 // The same transformed OBJ triangles feed Three.js and the dedicated server's collision queries.
+import { BODY } from './body.js';
 import { bWindowFaces } from './map-window.js';
+import { PROPS, PROP_MATERIAL, propFaces } from './props.js';
 
-export const SIZE = 96;
-export const MAP_SCALE = 1.1;
-const SOURCE_UNIT = 0.016;
+// The map is drawn at the real Dust 2 scale: 1 source unit = 1 inch = 0.0254 m, the scale the weapon speeds, ranges and
+// grenades in weapons.js already use (64 units are 1.63 m, 250 units/s is 6.35 m/s). Only the players are bigger: BODY in body.js.
+export const SIZE = 144;
+const SOURCE_UNIT = 0.016;                       // the layout metre of the tactic tables (map.js): 62.5 units
+export const MAP_SCALE = 0.0254 / SOURCE_UNIT;   // = 1.5875
 export const scaleMapPoint = (x, z) => [SIZE / 2 + (x - 44) * MAP_SCALE, SIZE / 2 + (z - 44) * MAP_SCALE];
+// Points measured on the loaded map while it was drawn at MAP_SCALE 1.1 on a 96 m grid (door gaps, crossfire posts, plant marks)
+export const LEGACY_GROW = MAP_SCALE / 1.1;
+export const fromLegacy = (x, z) => [SIZE / 2 + (x - 48) * LEGACY_GROW, SIZE / 2 + (z - 48) * LEGACY_GROW];
+// CS hull: 32 units wide, climbs 18-unit steps; as tall as the enlarged player (BODY in body.js; 72 units in CS)
 export const PLAYER_RADIUS = 0.4;
-export const STEP_HEIGHT = 0.55;
-export const STAND_HEIGHT = 1.8;
+export const STEP_HEIGHT = 0.46;
+export const STAND_HEIGHT = 1.83 * BODY;
 
 const assetDir = new URL('../assets/dust2/', import.meta.url);
 async function readAsset(name) {
@@ -35,6 +43,7 @@ for (const line of mtl.split(/\r?\n/)) {
 
 const wooden = new Set([2, 9, 12, 17, 20, 21, 31]);
 const doors = new Set([26, 29]);
+const propDensity = { barrel: 0.85, car: 1.2, sandbag: 1.6 };
 const collisionCells = Array.from({ length: SIZE * SIZE }, () => []);
 const WALKABLE_NORMAL = 0.66;
 const bWindowBank = [];
@@ -104,7 +113,14 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
   addPolygon(corners.map(([x, y]) => ({ point: toWorld([x, y, z]), uv: [x / 1024, y / 768] })), true);
 }
 
-function addPolygon(corners, doubleSided) {
+// The props' solids: collision only, props.js draws the models
+groupId = -1;
+for (const prop of PROPS) {
+  material = PROP_MATERIAL[prop.kind];
+  for (const face of propFaces(prop)) addPolygon(face.map(point => ({ point })), false, propDensity[prop.kind]);
+}
+
+function addPolygon(corners, doubleSided, solid = 0) {
   for (let i = 2; i < corners.length; i++) {
     const refs = [corners[0], corners[i - 1], corners[i]];
     const [a, b, c] = refs.map(({ point }) => point);
@@ -116,7 +132,7 @@ function addPolygon(corners, doubleSided) {
     const x0 = Math.min(a[0], b[0], c[0]), x1 = Math.max(a[0], b[0], c[0]);
     const z0 = Math.min(a[2], b[2], c[2]), z1 = Math.max(a[2], b[2], c[2]);
     const y0 = Math.min(a[1], b[1], c[1]), y1 = Math.max(a[1], b[1], c[1]);
-    const density = doors.has(material) ? 0.35 : wooden.has(material) ? 0.85 : 1.2;
+    const density = (solid || (doors.has(material) ? 0.35 : wooden.has(material) ? 0.85 : 1.2)) / LEGACY_GROW;   // (the wallPen budgets were tuned on the smaller map)
     const steepBank = groupId === 0 && material === 11 && ny > 0 && ny < WALKABLE_NORMAL &&
       x1 > bankX0 && x0 < bankX1 && z1 > bankZ0 && z0 < bankZ1;
     const face = { a, b, c, e, f, nx, ny, nz, x0, x1, y0, y1, z0, z1, material, density, steepBank };
@@ -137,6 +153,7 @@ function addPolygon(corners, doubleSided) {
         }
       }
     }
+    if (solid) continue;
     // Downward-facing ceilings can be hidden in the developer inspector.
     const render = ny < -0.65 ? group.roof : group;
     for (const { point, uv } of refs) {
@@ -159,62 +176,103 @@ const visited = new Uint32Array(triangles.length);
 let query = 0;
 const cellAt = (x, z) => x >= 0 && x < SIZE && z >= 0 && z < SIZE ? collisionCells[z * SIZE + x] : null;
 
-// Möller–Trumbore on both sides. The sign also distinguishes entering from exiting a solid.
-function intersect(t, x, y, z, dx, dy, dz, min, max, side) {
-  const { a, e, f } = t;
-  const px = dy * f[2] - dz * f[1], py = dz * f[0] - dx * f[2], pz = dx * f[1] - dy * f[0];
-  const det = e[0] * px + e[1] * py + e[2] * pz;
-  if (Math.abs(det) < 1e-10 || side && det * side <= 0) return Infinity;
-  const sx = x - a[0], sy = y - a[1], sz = z - a[2];
+// The same triangles and cells once more as flat arrays, for the ray loops below (the bots cast tens of thousands of rays per second).
+// TRI: 15 numbers per triangle (corner a, edges e and f, bounds x0 x1 y0 y1 z0 z1). Cell c holds the triangles
+// CELL_TRI[CELL_AT[c]] .. CELL_TRI[CELL_AT[c + 1] - 1].
+const TRI = new Float64Array(triangles.length * 15);
+triangles.forEach((t, i) => TRI.set([...t.a, ...t.e, ...t.f, t.x0, t.x1, t.y0, t.y1, t.z0, t.z1], i * 15));
+const CELL_AT = new Int32Array(SIZE * SIZE + 1);
+collisionCells.forEach((cell, i) => { CELL_AT[i + 1] = CELL_AT[i] + cell.length; });
+const CELL_TRI = new Int32Array(CELL_AT[SIZE * SIZE]);
+collisionCells.forEach((cell, i) => CELL_TRI.set(cell, CELL_AT[i]));
+const SLACK = 0.01;   // for the bounds test: a hit may lie EPS of an edge outside its triangle (under a millimetre on this map)
+
+// Möller–Trumbore on both sides. The sign also distinguishes entering from exiting a solid. o: the triangle's place in TRI
+function intersect(o, x, y, z, dx, dy, dz, min, max, side) {
+  const T = TRI, e0 = T[o + 3], e1 = T[o + 4], e2 = T[o + 5], f0 = T[o + 6], f1 = T[o + 7], f2 = T[o + 8];
+  const px = dy * f2 - dz * f1, py = dz * f0 - dx * f2, pz = dx * f1 - dy * f0;
+  const det = e0 * px + e1 * py + e2 * pz;
+  if (det < 1e-10 && det > -1e-10 || side && det * side <= 0) return Infinity;
+  const sx = x - T[o], sy = y - T[o + 1], sz = z - T[o + 2];
   const u = (sx * px + sy * py + sz * pz) / det;
   if (u < -EPS || u > 1 + EPS) return Infinity;
-  const qx = sy * e[2] - sz * e[1], qy = sz * e[0] - sx * e[2], qz = sx * e[1] - sy * e[0];
+  const qx = sy * e2 - sz * e1, qy = sz * e0 - sx * e2, qz = sx * e1 - sy * e0;
   const v = (dx * qx + dy * qy + dz * qz) / det;
   if (v < -EPS || u + v > 1 + EPS) return Infinity;
-  const distance = (f[0] * qx + f[1] * qy + f[2] * qz) / det;
+  const distance = (f0 * qx + f1 * qy + f2 * qz) / det;
   return distance >= min && distance <= max ? distance : Infinity;
 }
 
-export function meshRaycast(x, y, z, dx, dy, dz, max, side = 0, min = EPS) {
+// Does triangle i, which stopped an earlier ray, stop this one too? Rays come in bundles (a body's silhouette seen from one eye), so
+// it mostly does. Only a clear yes counts (the hit well inside a grid cell of the triangle), so the answer is what the walk would give.
+function stops(i, x, y, z, dx, dy, dz, min, max, side) {
+  const o = i * 15, t = intersect(o, x, y, z, dx, dy, dz, min, max, side);
+  if (t === Infinity) return false;
+  const T = TRI, hx = x + dx * t, hz = z + dz * t, fx = hx - Math.floor(hx), fz = hz - Math.floor(hz);
+  return fx > 1e-6 && fx < 1 - 1e-6 && fz > 1e-6 && fz < 1 - 1e-6 && hx > 0 && hx < SIZE && hz > 0 && hz < SIZE &&
+    hx > T[o + 9] - 1e-9 && hx < T[o + 10] + 1e-9 && hz > T[o + 13] - 1e-9 && hz < T[o + 14] + 1e-9;
+}
+let stop0 = 0, stop1 = 0;   // the last two triangles that stopped a ray
+
+// Walks the grid cells under the ray. any: the first triangle found in the way will do. -> its index or -1, its distance in rayT
+let rayT = 0;
+function castRay(x, y, z, dx, dy, dz, max, side, min, any) {
   // Clip to the indexed map before traversing grid cells along the projected ray.
   let enter = 0, leave = max;
-  for (const [p, d] of [[x, dx], [z, dz]]) {
-    if (Math.abs(d) < 1e-12) {
-      if (p < 0 || p >= SIZE) return null;
-    } else {
-      const a = -p / d, b = (SIZE - p) / d;
-      enter = Math.max(enter, Math.min(a, b));
-      leave = Math.min(leave, Math.max(a, b));
-    }
+  if (dx < 1e-12 && dx > -1e-12) { if (x < 0 || x >= SIZE) return -1; }
+  else { const a = -x / dx, b = (SIZE - x) / dx; enter = Math.max(enter, Math.min(a, b)); leave = Math.min(leave, Math.max(a, b)); }
+  if (dz < 1e-12 && dz > -1e-12) { if (z < 0 || z >= SIZE) return -1; }
+  else { const a = -z / dz, b = (SIZE - z) / dz; enter = Math.max(enter, Math.min(a, b)); leave = Math.min(leave, Math.max(a, b)); }
+  if (enter > leave) return -1;
+  if (any && enter === 0) {
+    if (stops(stop0, x, y, z, dx, dy, dz, min, leave, side)) return stop0;
+    if (stops(stop1, x, y, z, dx, dy, dz, min, leave, side)) { const i = stop1; stop1 = stop0; return (stop0 = i); }
   }
-  if (enter > leave) return null;
   let cx = Math.floor(Math.max(0, Math.min(SIZE - EPS, x + dx * (enter + EPS))));
   let cz = Math.floor(Math.max(0, Math.min(SIZE - EPS, z + dz * (enter + EPS))));
   const sx = Math.sign(dx), sz = Math.sign(dz);
   const deltaX = sx ? Math.abs(1 / dx) : Infinity, deltaZ = sz ? Math.abs(1 / dz) : Infinity;
   let nextX = sx ? ((sx > 0 ? cx + 1 : cx) - x) / dx : Infinity;
   let nextZ = sz ? ((sz > 0 ? cz + 1 : cz) - z) / dz : Infinity;
-  const mark = ++query;
-  let hit = null, best = leave;
-  for (let cell = cellAt(cx, cz); cell; cell = cellAt(cx, cz)) {
-    for (const i of cell) {
+  const mark = ++query, T = TRI;
+  let hit = -1, best = leave;
+  // the box the rest of the ray can touch: most of a cell's triangles (the floor under a level ray, say) are ruled out by it alone
+  let ex = x + dx * best, ey = y + dy * best, ez = z + dz * best;
+  const lx = (ex < x ? ex : x) - SLACK, hx = (ex > x ? ex : x) + SLACK, lz = (ez < z ? ez : z) - SLACK, hz = (ez > z ? ez : z) + SLACK;
+  let ly = (ey < y ? ey : y) - SLACK, hy = (ey > y ? ey : y) + SLACK;
+  while (cx >= 0 && cx < SIZE && cz >= 0 && cz < SIZE) {
+    const c = cz * SIZE + cx;
+    for (let k = CELL_AT[c], end = CELL_AT[c + 1]; k < end; k++) {
+      const i = CELL_TRI[k];
       if (visited[i] === mark) continue;
       visited[i] = mark;
-      const t = triangles[i];
-      const distance = intersect(t, x, y, z, dx, dy, dz, min, best, side);
+      const o = i * 15;
+      if (T[o + 11] > hy || T[o + 12] < ly || T[o + 9] > hx || T[o + 10] < lx || T[o + 13] > hz || T[o + 14] < lz) continue;
+      const distance = intersect(o, x, y, z, dx, dy, dz, min, best, side);
       if (distance === Infinity) continue;
+      if (any) { stop1 = stop0; stop0 = i; return i; }
       best = distance;
-      hit = t;
+      hit = i;
+      ey = y + dy * best; ly = (ey < y ? ey : y) - SLACK; hy = (ey > y ? ey : y) + SLACK;
     }
-    if (Math.min(nextX, nextZ) > best || !sx && !sz) break;
+    if ((nextX < nextZ ? nextX : nextZ) > best || !sx && !sz) break;
     if (nextX < nextZ) { cx += sx; nextX += deltaX; }
     else { cz += sz; nextZ += deltaZ; }
   }
-  if (!hit) return null;
+  rayT = best;
+  return hit;
+}
+
+export function meshRaycast(x, y, z, dx, dy, dz, max, side = 0, min = EPS) {
+  const i = castRay(x, y, z, dx, dy, dz, max, side, min, false);
+  if (i < 0) return null;
+  const hit = triangles[i], best = rayT;
   const flip = side === 0 && hit.nx * dx + hit.ny * dy + hit.nz * dz > 0 ? -1 : 1;
   return { t: best, x: x + dx * best, y: y + dy * best, z: z + dz * best,
     nx: flip * hit.nx, ny: flip * hit.ny, nz: flip * hit.nz, material: hit.material, density: hit.density };
 }
+// Is anything in the way: meshRaycast(...) !== null, without looking for the nearest
+export const meshRayBlocked = (x, y, z, dx, dy, dz, max, side = 0, min = EPS) => castRay(x, y, z, dx, dy, dz, max, side, min, true) >= 0;
 
 // Clip a triangle to the player's XZ footprint, retaining its exact height interval.
 const clipA = new Float64Array(24), clipB = new Float64Array(24);
@@ -254,17 +312,19 @@ const GROUND = 0, WALL = 1, CEILING = 2;
 function footprint(mode, x, z, radius, bottom, top, feet = bottom) {
   const x0 = x - radius + EPS, x1 = x + radius - EPS;
   const z0 = z - radius + EPS, z1 = z + radius - EPS;
-  const mark = ++query;
+  const mark = ++query, T = TRI;
   let result = mode === GROUND ? -Infinity : Infinity;
   for (let cz = Math.floor(z0); cz <= Math.floor(z1); cz++) {
     for (let cx = Math.floor(x0); cx <= Math.floor(x1); cx++) {
-      const cell = cellAt(cx, cz);
-      if (!cell) continue;
-      for (const i of cell) {
+      if (cx < 0 || cx >= SIZE || cz < 0 || cz >= SIZE) continue;
+      const c = cz * SIZE + cx;
+      for (let k = CELL_AT[c], end = CELL_AT[c + 1]; k < end; k++) {
+        const i = CELL_TRI[k];
         if (visited[i] === mark) continue;
         visited[i] = mark;
+        const o = i * 15;
+        if (x1 < T[o + 9] || x0 > T[o + 10] || z1 < T[o + 13] || z0 > T[o + 14]) continue;
         const t = triangles[i];
-        if (x1 < t.x0 || x0 > t.x1 || z1 < t.z0 || z0 > t.z1) continue;
         if (mode === GROUND && (t.ny < WALKABLE_NORMAL || t.y0 > top + EPS || t.y1 <= result)) continue;
         if (mode === CEILING && (t.ny > -WALKABLE_NORMAL || t.y1 < bottom - EPS || t.y0 >= result)) continue;
         // The rock bank can be slid down, but must never count as a step up.
@@ -305,9 +365,8 @@ export function bWindowBankContact(x, z, radius, maxY) {
   return hit ? { y: height, nx: hit.nx, ny: hit.ny, nz: hit.nz } : null;
 }
 
-export function meshBlocked(x, z, feet, step, radius, head) {
+export function meshBlocked(x, z, feet, step, radius, head, support = meshGround(x, z, radius, feet + step)) {
   if (x - radius < 0 || x + radius >= SIZE || z - radius < 0 || z + radius >= SIZE) return true;
-  const support = meshGround(x, z, radius, feet + step);
   const nextFeet = Math.max(feet, support);
   if (nextFeet > bWallRoofLimit(x, z, radius)) return true;
   return footprint(WALL, x, z, radius, feet + step, nextFeet + head, feet);
@@ -319,7 +378,7 @@ export function floorLevels(x, z) {
   for (const i of cellAt(Math.floor(x), Math.floor(z)) || []) {
     const t = triangles[i];
     if (t.ny < WALKABLE_NORMAL) continue;
-    const distance = intersect(t, x, bounds.max[1] + 1, z, 0, -1, 0, 0, Infinity, 1);
+    const distance = intersect(i * 15, x, bounds.max[1] + 1, z, 0, -1, 0, 0, Infinity, 1);
     const y = bounds.max[1] + 1 - distance;
     if (Number.isFinite(y) && !levels.some(level => Math.abs(level.y - y) < EPS)) levels.push({ y, material: t.material });
   }

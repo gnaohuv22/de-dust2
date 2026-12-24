@@ -1,0 +1,13 @@
+FIRST PERSON ARMS
+Title: "First Person arms"
+Author: DJMaesen (https://sketchfab.com/bumstrum)
+Source: https://sketchfab.com/3d-models/first-person-arms-e3c42c05b22944e5839deb8e003f0987
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Changes made (tools/bake-arms.py): one arm is kept and mirrored in the browser for the
+other; it is scaled to the weapons, the sleeve is a little narrower and longer, and the
+original skeleton is replaced by a new one of 19 bones without the original animations.
+The textures are reduced to 1024 px WebP; sleeve and glove are recoloured, one version
+per team. The hands are posed on each weapon by public/js/arms.js.
+No endorsement is implied.

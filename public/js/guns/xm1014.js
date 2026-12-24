@@ -68,6 +68,6 @@ export function build(g, hq) {
   return {
     bolt: B.obj, semi: true,
     muzzle: [0, BORE, -0.6212], eject: [0.03, 0.055, -0.04], fore: [0, -0.014, -0.335],
-    ud: { grip: gr },
+    ud: { grip: gr, port: [0, -0.035, -0.115] },
   };
 }

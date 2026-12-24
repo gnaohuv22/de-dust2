@@ -2,37 +2,126 @@
 import { Sim } from '../shared/sim.js';
 import { applyDelta } from '../shared/netcodec.js';
 
-// Offline: the simulation runs in this tab at a fixed 60 Hz step.
-export class LocalConnection {
-  constructor({ name, team, quota, difficulty, maxRounds, mode, dmTime }) {
-    this.sim = new Sim({ quota, difficulty, maxRounds, mode, dmTime });
-    const me = this.sim.addPlayer({ name, team });
-    this.myId = me.id;
-    this.sim.fillBots();
-    this.acc = 0;
-    this.local = true;
+const STEP = 1 / 60;
+const FRAME_STEPS = 15;   // a frame of up to 0.25 s is simulated in full
+const RUN_MS = 30;        // ... unless the steps themselves take longer than this (in-page simulation)
+const PENDING = 6;        // steps the worker may be behind
+
+// Offline connections: frame time becomes 60 Hz simulation steps. A machine that cannot simulate in real time drops the rest instead
+// of owing it to the next frame (each frame would then take longer than the last, down to ~3 fps). rate: the share of real time that
+// gets simulated; the game slows the player's own clock by it, so that the player and the bots stay at the same speed.
+class OfflineConnection {
+  constructor() {
+    this.local = true; this.acc = 0; this.rate = 1; this.kept = 1;
     this.steps = 0; this.tickT = performance.now(); this.tickRate = null;
   }
-  // simulation steps per second actually run in this tab (no network, so no ping)
+  // simulation steps per second actually run (no network, so no ping)
   stats() {
     const now = performance.now();
     if (now - this.tickT > 1000) { this.tickRate = this.steps * 1000 / (now - this.tickT); this.steps = 0; this.tickT = now; }
     return { local: true, ping: 0, tick: this.tickRate };
   }
+  // steps owed after another dt seconds
+  owed(dt) { this.acc += Math.min(dt, FRAME_STEPS * STEP); return Math.floor(this.acc / STEP + 1e-6); }
+  // n of the owed steps are taken, the others dropped
+  take(n, owed, dt) {
+    this.acc = Math.max(0, this.acc - owed * STEP);
+    if (owed) this.kept += (n / owed - this.kept) * Math.min(1, dt * 2 + 0.02);
+    this.rate = this.kept < 0.9 ? Math.max(0.1, this.kept) : 1;   // (a single long step is not worth slowing down for)
+  }
+}
+
+// The simulation in this page: the fallback where the worker below does not start (?sim=page asks for it).
+export class LocalConnection extends OfflineConnection {
+  constructor({ name, team, ...cfg }) {
+    super();
+    this.sim = new Sim(cfg);
+    const me = this.sim.addPlayer({ name, team });
+    this.myId = me.id;
+    this.sim.fillBots();
+  }
   // (a frame with no sim step and no message but the per-frame input since the last snapshot gets no new snapshot: the game
   // keeps the previous one, which is what a new one would hold, apart from the local player's own input-driven position)
   send(m) { this.sim.handleMessage(this.myId, m); if (m && m.t !== 'in') this.dirty = true; }
+  place(pos) { const p = this.sim.players.get(this.myId); p.pos = { ...pos }; p.spawnSeq++; }
   poll(dt) {
-    const out = [];
-    this.acc += Math.min(dt, 0.1);
-    const step = 1 / 60;
+    const out = [], owed = this.owed(dt), t0 = performance.now();
     let ev = [], n = 0;
-    while (this.acc >= step) { this.sim.update(step); this.acc -= step; this.steps++; n++; ev = ev.concat(this.sim.drainEvents()); }
+    while (n < owed && (!n || performance.now() - t0 < RUN_MS)) { this.sim.update(STEP); this.steps++; n++; ev = ev.concat(this.sim.drainEvents()); }
+    this.take(n, owed, dt);
     if (ev.length) out.push({ t: 'ev', list: ev });
     if (n || this.dirty || !this.snapped) { out.push(this.sim.snapshot()); this.dirty = false; this.snapped = true; }
     return out;
   }
   close() {}
+}
+
+// The simulation in a worker (simworker.js), started with the page and reused by every offline match. Each frame hands it the
+// player's input and the steps now due; what they produce is there by the next frame, as soon as the in-page simulation shows it.
+let simWorker = null;
+function startSimWorker() {
+  const w = new Worker(new URL('./simworker.js', import.meta.url), { type: 'module' });
+  const S = { w, match: 0, conn: null, waiting: null };
+  S.up = new Promise((res, rej) => {
+    w.onerror = (e) => { rej(new Error(e.message || 'the simulation worker did not load')); if (S.waiting) S.waiting(null); };
+    w.onmessage = ({ data: d }) => {
+      if (d.t === 'up') res();
+      else if (d.t === 'ready') { if (S.waiting && d.match === S.match) S.waiting(d); }
+      else if (S.conn && d.match === S.conn.match) S.conn.got(d);
+    };
+  });
+  S.up.catch(() => { S.dead = true; });
+  return S;
+}
+if (typeof Worker === 'function' && new URLSearchParams(location.search).get('sim') !== 'page') {
+  try { simWorker = startSimWorker(); } catch (e) { console.warn('simulation worker', e); }
+}
+class WorkerConnection extends OfflineConnection {
+  constructor(S, first) {
+    super();
+    this.S = S; this.match = first.match; this.myId = first.id;
+    this.ev = []; this.snap = first.snap; this.due = 0; this.pending = 0;
+    S.conn = this;
+  }
+  post(m) { this.S.w.postMessage({ match: this.match, ...m }); }
+  run(m) { const n = this.due; this.due = 0; this.pending += n; this.post({ t: 'run', n, m }); }
+  got(d) {
+    this.pending -= d.n; this.steps += d.n;
+    if (d.ev.length) this.ev = this.ev.concat(d.ev);
+    this.snap = d.snap;
+  }
+  send(m) { if (m && m.t === 'in') this.run(m); else this.post({ t: 'run', n: 0, m }); }
+  place(pos) { this.post({ t: 'place', pos }); }
+  poll(dt) {
+    if (this.due) this.run();   // (the last frame sent no input)
+    const owed = this.owed(dt), n = this.pending ? Math.min(owed, Math.max(0, PENDING - this.pending)) : owed;
+    this.take(n, owed, dt);
+    this.due = n;
+    const out = [];
+    if (this.ev.length) { out.push({ t: 'ev', list: this.ev }); this.ev = []; }
+    if (this.snap) { out.push(this.snap); this.snap = null; }
+    return out;
+  }
+  close() { this.post({ t: 'stop' }); if (this.S.conn === this) this.S.conn = null; }
+}
+
+// An offline match: { name, team, ...simulation settings } -> its connection
+export async function openLocal({ name, team, ...cfg }) {
+  const S = simWorker;
+  if (S && !S.dead) {
+    const late = (ms) => new Promise((res) => setTimeout(res, ms, null));
+    try {
+      const up = await Promise.race([S.up.then(() => true), late(12000)]);
+      if (up) {
+        S.match++;
+        const first = await Promise.race([new Promise((res) => { S.waiting = res; S.w.postMessage({ t: 'start', match: S.match, player: { name, team }, cfg }); }), late(8000)]);
+        S.waiting = null;
+        if (first) return new WorkerConnection(S, first);
+      }
+      throw new Error('no answer from the simulation worker');
+    } catch (e) { console.warn('offline match in the page itself:', e.message); S.dead = true; S.w.terminate(); }
+  }
+  return new LocalConnection({ name, team, ...cfg });
 }
 
 const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };

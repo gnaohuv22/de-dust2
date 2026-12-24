@@ -3,15 +3,24 @@
 // Metric kit (pistols_util.js): origin at the grip, bore at y = 0.045.
 //
 // userData: slide, mag (magDir along the grip), pHammer, grip, muzzle, eject.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, slide, grip, guard, trigger, magazine, hammer, rail, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('p2000') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.176, slide: 0.17, height: 0.13 };
 
 const A = 0.3, GZ = 0.025, GY = -0.027, GH = 0.094;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'p2000', hq);
+  if (m) {
+    m.hammer.userData.rest = 0;
+    return {
+      slide: m.slide, mag: m.mag, pHammer: m.hammer, muzzle: [0, BORE, -0.13], eject: [0.016, 0.053, -0.045], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.036, z: 0.026, rx: -0.32, w: 0.029, h: 0.105, d: 0.057 }, magHand: [-0.008, -0.132, 0.015], magDir: [0, -Math.cos(0.318), Math.sin(0.318)] },
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#26272a', 'metal'), poly = P.M('#232427', 'polymer'), dots = P.M('#d9d6c8', 'paint');

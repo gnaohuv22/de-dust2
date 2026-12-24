@@ -1,4 +1,7 @@
-// Weapon & equipment table (CS:GO/CS2-ish numbers, speeds in m/s (CS units x 0.0254), inaccuracy in
+// Weapon & equipment table. Prices, damage, ammo, reload, inaccuracy and recoil follow CS2 as of December 2026 (community sheet
+// of the game files, last weapon change March 18 2026, plus the AUG reload of October 8). Inaccuracy = (spread + inaccuracy) / 1000,
+// recover = recovery time / ln 10, recoil climb = recoil magnitude x 0.026 (AK-47 = 0.78), semi-auto pistols x 0.044.
+// (Numbers: speeds in m/s (CS units x 0.0254; the game runs MOVE times as fast, see below the table), inaccuracy in
 // radians, recoil in degrees, rangeMod = damage multiplier per 12.7 m / 500 units). Shared by client
 // (HUD, buy menu, crosshair) and sim.
 //
@@ -12,14 +15,15 @@
 //   scope      sniper scope (black overlay, zoom levels)   sight  light zoom (AUG / SG 553 red dot)
 //   scopedRof  slower cycle while zoomed (sight rifles)     scopedSpeed  move speed while zoomed
 //   silenced   quiet shot, bots only hear it close by
+//   scopedRecoil  multiplier on view punch while zoomed (sight rifles)
+//   hs         headshot multiplier (default 4)
+//   shells     loaded shell by shell: a reload keeps what is in the gun. Every other gun drops the used magazine with
+//              whatever is left in it (CS2, March 2026), so reserve is a whole number of magazines
 //   settle     { after, inacc }: inaccuracy drops while spraying (Negev)
 //   pellets / pelletSpread  shotguns
 
-const rifleInacc = (stand, move, fire) => ({ stand, crouch: stand * 0.75, move, air: 0.35, fire, fireMax: 0.07, recover: 0.38 });
-const pistolInacc = (stand, move, fire, fireMax = 0.12, recover = 0.27) => ({ stand, crouch: stand * 0.8, move, air: 0.25, fire, fireMax, recover });
-const smgInacc = (stand, move, fire, fireMax = 0.06) => ({ stand, crouch: stand * 0.8, move, air: 0.2, fire, fireMax, recover: 0.3 });
-const shotInacc = (stand, move) => ({ stand, crouch: stand * 0.8, move, air: 0.2, fire: 0.0, fireMax: 0.0, recover: 0.3 });
-const sniperInacc = (stand, unscoped, move, fire = 0.05, fireMax = 0.1, recover = 0.38) => ({ stand, crouch: stand * 0.8, unscoped, move, air: 0.3, fire, fireMax, recover });
+import { MOVE } from './body.js';
+
 const rc = (up, n, max, side, start, freq) => ({ up, n, max, side, start, freq });
 
 export const WEAPONS = {
@@ -32,133 +36,155 @@ export const WEAPONS = {
   // ------------------------------------------------------------------ pistols
   // light guns move well: pistols are more accurate on the run than SMGs, SMGs than rifles; the Tec-9 is
   // the run-and-gun pistol, the Desert Eagle / R8 the heavy ones
-  glock: { name: 'Glock-18', slot: 2, type: 'pistol', team: 'T', price: 200, damage: 30, pen: 0.47, rof: 0.15, mag: 20, reserve: 120, reload: 2.2,
+  glock: { name: 'Glock-18', slot: 2, type: 'pistol', team: 'T', price: 200, damage: 30, pen: 0.47, rof: 0.15, mag: 20, reserve: 60, reload: 2.27,
     speed: 6.1, rangeMod: 0.85, reward: 300, deploy: 0.6,
-    burst: { n: 3, gap: 0.05, cool: 0.5, spread: 0.022, fire: 0.6, recoil: 0.7 },
-    inacc: { stand: 0.009, crouch: 0.007, move: 0.016, air: 0.25, fire: 0.024, fireMax: 0.085, recover: 0.22 },
-    recoil: { up: 0.8, n: 20, max: 4.5, side: 0.4, start: 3, freq: 1.3 } },
-  usp: { name: 'USP-S', slot: 2, type: 'pistol', team: 'CT', price: 200, damage: 35, pen: 0.505, rof: 0.17, mag: 12, reserve: 24, reload: 2.2,
+    burst: { n: 3, gap: 0.05, cool: 0.5, spread: 0.013, fire: 0.8, recoil: 1.67 },
+    inacc: { stand: 0.0076, crouch: 0.0062, move: 0.01, air: 0.25, fire: 0.056, fireMax: 0.168, recover: 0.1151 },
+    recoil: rc(0.8, 20, 4.5, 0.4, 3, 1.3) },
+  usp: { name: 'USP-S', slot: 2, type: 'pistol', team: 'CT', price: 200, damage: 35, pen: 0.505, rof: 0.17, mag: 12, reserve: 24, reload: 2.17,
     speed: 6.1, rangeMod: 0.91, reward: 300, deploy: 0.6, silenced: true,
-    inacc: { stand: 0.005, crouch: 0.004, move: 0.015, air: 0.25, fire: 0.028, fireMax: 0.085, recover: 0.24 },
-    recoil: { up: 0.95, n: 12, max: 4.5, side: 0.3, start: 3, freq: 1.1 } },
-  p2000: { name: 'P2000', slot: 2, type: 'pistol', team: 'CT', price: 200, damage: 35, pen: 0.505, rof: 0.17, mag: 13, reserve: 52, reload: 2.2,
+    inacc: { stand: 0.0064, crouch: 0.0052, move: 0.0139, air: 0.25, fire: 0.052, fireMax: 0.156, recover: 0.152 },
+    recoil: rc(1.02, 12, 4.8, 0.32, 3, 1.1) },
+  p2000: { name: 'P2000', slot: 2, type: 'pistol', team: 'CT', price: 200, damage: 35, pen: 0.505, rof: 0.17, mag: 13, reserve: 52, reload: 2.27,
     speed: 6.1, rangeMod: 0.91, reward: 300, deploy: 0.6,
-    inacc: pistolInacc(0.0055, 0.015, 0.03, 0.09, 0.24), recoil: rc(1.0, 13, 4.6, 0.35, 3, 1.1) },
-  p250: { name: 'P250', slot: 2, type: 'pistol', price: 300, damage: 38, pen: 0.64, rof: 0.15, mag: 13, reserve: 26, reload: 2.2,
-    speed: 6.1, rangeMod: 0.85, reward: 300, deploy: 0.6,
-    inacc: pistolInacc(0.0065, 0.017, 0.035, 0.1, 0.26), recoil: rc(1.15, 13, 5.2, 0.4, 2, 1.2) },
-  fiveseven: { name: 'Five-SeveN', slot: 2, type: 'pistol', team: 'CT', price: 500, damage: 32, pen: 0.9115, rof: 0.15, mag: 20, reserve: 100, reload: 2.2,
+    inacc: { stand: 0.0069, crouch: 0.0057, move: 0.013, air: 0.25, fire: 0.05, fireMax: 0.15, recover: 0.152 },
+    recoil: rc(1.16, 13, 5.3, 0.4, 3, 1.1) },
+  p250: { name: 'P250', slot: 2, type: 'pistol', price: 300, damage: 38, pen: 0.64, rof: 0.15, mag: 13, reserve: 39, reload: 2.27,
+    speed: 6.1, rangeMod: 0.9, reward: 300, deploy: 0.6,
+    inacc: { stand: 0.0111, crouch: 0.0088, move: 0.02, air: 0.25, fire: 0.0525, fireMax: 0.1574, recover: 0.1498 },
+    recoil: rc(1.16, 13, 5.2, 0.4, 2, 1.2) },
+  fiveseven: { name: 'Five-SeveN', slot: 2, type: 'pistol', team: 'CT', price: 500, damage: 32, pen: 0.9115, rof: 0.15, mag: 20, reserve: 40, reload: 2.27,
     speed: 6.1, rangeMod: 0.81, reward: 300, deploy: 0.6,
-    inacc: pistolInacc(0.006, 0.014, 0.032, 0.095, 0.25), recoil: rc(1.0, 20, 4.8, 0.4, 3, 1.2) },
-  tec9: { name: 'Tec-9', slot: 2, type: 'pistol', team: 'T', price: 500, damage: 33, pen: 0.906, rof: 0.12, mag: 18, reserve: 90, reload: 2.5,
-    speed: 6.1, rangeMod: 0.831, reward: 300, deploy: 0.6,
+    inacc: { stand: 0.0111, crouch: 0.0088, move: 0.04, air: 0.25, fire: 0.025, fireMax: 0.075, recover: 0.152 },
+    recoil: rc(1.11, 20, 5.3, 0.44, 3, 1.2) },
+  tec9: { name: 'Tec-9', slot: 2, type: 'pistol', team: 'T', price: 500, damage: 33, pen: 0.906, rof: 0.12, mag: 18, reserve: 54, reload: 2.57,
+    speed: 6.1, rangeMod: 0.79, reward: 300, deploy: 0.6,
     // run and gun: barely any movement penalty, low bloom and a gentle climb, so it stays steady while running
-    inacc: { stand: 0.0075, crouch: 0.006, move: 0.0065, air: 0.25, fire: 0.014, fireMax: 0.035, recover: 0.22 },
-    recoil: rc(0.75, 18, 4, 0.5, 3, 1.4) },
-  cz75: { name: 'CZ75-Auto', slot: 2, type: 'pistol', price: 500, damage: 31, pen: 0.7765, rof: 0.1, mag: 12, reserve: 12, reload: 2.7, auto: true,
-    speed: 6.1, rangeMod: 0.85, reward: 100, deploy: 0.6,
-    inacc: pistolInacc(0.008, 0.016, 0.018, 0.075, 0.26), recoil: rc(0.7, 12, 4.5, 0.75, 3, 0.9) },
-  elite: { name: 'Dual Berettas', slot: 2, type: 'pistol', price: 300, damage: 38, pen: 0.575, rof: 0.12, mag: 30, reserve: 120, reload: 3.8, dual: true,
+    inacc: { stand: 0.0069, crouch: 0.0057, move: 0.0038, air: 0.25, fire: 0.045, fireMax: 0.135, recover: 0.1698 },
+    recoil: rc(1.02, 18, 5.5, 0.68, 3, 1.4) },
+  cz75: { name: 'CZ75-Auto', slot: 2, type: 'pistol', price: 500, damage: 31, pen: 0.7765, rof: 0.1, mag: 12, reserve: 24, reload: 2.8, auto: true,
+    speed: 6.1, rangeMod: 0.85, reward: 300, deploy: 0.6,
+    inacc: { stand: 0.0134, crouch: 0.0106, move: 0.0134, air: 0.25, fire: 0.035, fireMax: 0.105, recover: 0.1276 },
+    recoil: rc(0.81, 12, 5.2, 0.86, 3, 0.9) },
+  elite: { name: 'Dual Berettas', slot: 2, type: 'pistol', price: 300, damage: 38, pen: 0.575, rof: 0.12, mag: 30, reserve: 60, reload: 3.77, dual: true,
     speed: 6.1, rangeMod: 0.79, reward: 300, deploy: 0.7,
-    inacc: pistolInacc(0.009, 0.015, 0.022, 0.09, 0.22), recoil: rc(0.75, 30, 4.5, 0.6, 2, 2.6) },
-  deagle: { name: 'Desert Eagle', slot: 2, type: 'pistol', price: 700, damage: 63, pen: 0.93, rof: 0.225, mag: 7, reserve: 35, reload: 2.2,
-    speed: 5.84, rangeMod: 0.81, reward: 300, deploy: 0.7,
-    inacc: { stand: 0.006, crouch: 0.005, move: 0.035, air: 0.3, fire: 0.08, fireMax: 0.15, recover: 0.36 },
-    recoil: { up: 2.6, n: 7, max: 7, side: 0.6, start: 1, freq: 1.7 } },
-  revolver: { name: 'R8 Revolver', slot: 2, type: 'pistol', price: 600, damage: 86, pen: 0.932, rof: 0.5, mag: 8, reserve: 8, reload: 2.3,
+    inacc: { stand: 0.009, crouch: 0.0073, move: 0.0179, air: 0.25, fire: 0.0112, fireMax: 0.0335, recover: 0.228 },
+    recoil: rc(1.2, 30, 7.2, 0.96, 2, 2.6) },
+  deagle: { name: 'Desert Eagle', slot: 2, type: 'pistol', price: 700, damage: 53, hs: 3.9, pen: 0.93, rof: 0.225, mag: 7, reserve: 21, reload: 2.2,
+    speed: 5.84, rangeMod: 0.85, reward: 300, deploy: 0.7,
+    inacc: { stand: 0.0062, crouch: 0.0042, move: 0.0481, air: 0.3, fire: 0.0722, fireMax: 0.1517, recover: 0.3521 },
+    recoil: rc(2.14, 7, 5.8, 0.49, 1, 1.7) },
+  revolver: { name: 'R8 Revolver', slot: 2, type: 'pistol', price: 600, damage: 86, pen: 0.932, rof: 0.5, mag: 8, reserve: 16, reload: 2.27,
     speed: 5.59, rangeMod: 0.94, reward: 300, deploy: 0.8,
-    revolver: { hammer: 0.24, fanRof: 0.25, fanSpread: 0.065, fanRecoil: 1.4 },
-    inacc: { stand: 0.003, crouch: 0.0025, move: 0.04, air: 0.3, fire: 0.08, fireMax: 0.16, recover: 0.4 },
-    recoil: rc(3.0, 8, 8, 0.5, 1, 1.6) },
+    revolver: { hammer: 0.24, fanRof: 0.4, fanSpread: 0.0775, fanRecoil: 2.25 },
+    inacc: { stand: 0.0025, crouch: 0.0015, move: 0.0065, air: 0.3, fire: 0.05, fireMax: 0.105, recover: 0.3908 },
+    recoil: rc(0.89, 8, 2.4, 0.15, 1, 1.6) },
 
   // ------------------------------------------------------------------ SMGs
-  mac10: { name: 'MAC-10', slot: 1, type: 'smg', team: 'T', price: 1050, damage: 29, pen: 0.575, rof: 0.075, mag: 30, reserve: 100, reload: 2.6, auto: true,
+  mac10: { name: 'MAC-10', slot: 1, type: 'smg', team: 'T', price: 1050, damage: 29, pen: 0.575, rof: 0.075, mag: 30, reserve: 90, reload: 2.57, auto: true,
     speed: 6.1, rangeMod: 0.8, reward: 600, deploy: 0.8,
-    inacc: { stand: 0.012, crouch: 0.01, move: 0.025, air: 0.2, fire: 0.012, fireMax: 0.06, recover: 0.3 },
-    recoil: { up: 0.5, n: 10, max: 4.5, side: 1.6, start: 6, freq: 0.6 } },
-  mp9: { name: 'MP9', slot: 1, type: 'smg', team: 'CT', price: 1250, damage: 26, pen: 0.6, rof: 0.07, mag: 30, reserve: 120, reload: 2.1, auto: true,
+    inacc: { stand: 0.0139, crouch: 0.0106, move: 0.014, air: 0.2, fire: 0.0048, fireMax: 0.0143, recover: 0.1737 },
+    recoil: rc(0.47, 10, 4.2, 1.5, 6, 0.6) },
+  mp9: { name: 'MP9', slot: 1, type: 'smg', team: 'CT', price: 1250, damage: 26, pen: 0.6, rof: 0.07, mag: 30, reserve: 60, reload: 2.13, auto: true,
     speed: 6.1, rangeMod: 0.87, reward: 600, deploy: 0.8,
-    inacc: { stand: 0.011, crouch: 0.009, move: 0.022, air: 0.2, fire: 0.011, fireMax: 0.06, recover: 0.3 },
-    recoil: { up: 0.5, n: 10, max: 4.5, side: 1.5, start: 6, freq: 0.6 } },
-  mp7: { name: 'MP7', slot: 1, type: 'smg', price: 1500, damage: 29, pen: 0.625, rof: 0.08, mag: 30, reserve: 120, reload: 3.1, auto: true,
-    speed: 5.59, rangeMod: 0.85, reward: 600, deploy: 0.8,
-    inacc: smgInacc(0.009, 0.024, 0.011, 0.055), recoil: rc(0.52, 10, 4.8, 1.4, 7, 0.55) },
-  mp5sd: { name: 'MP5-SD', slot: 1, type: 'smg', price: 1500, damage: 27, pen: 0.625, rof: 0.08, mag: 30, reserve: 120, reload: 3.0, auto: true,
-    speed: 5.97, rangeMod: 0.85, reward: 600, deploy: 0.8, silenced: true,
-    inacc: smgInacc(0.009, 0.02, 0.01, 0.05), recoil: rc(0.45, 10, 4.2, 1.3, 7, 0.5) },
-  ump45: { name: 'UMP-45', slot: 1, type: 'smg', price: 1200, damage: 35, pen: 0.65, rof: 0.09, mag: 25, reserve: 100, reload: 3.5, auto: true,
+    inacc: { stand: 0.0096, crouch: 0.0086, move: 0.029, air: 0.2, fire: 0.0037, fireMax: 0.0111, recover: 0.112 },
+    recoil: rc(0.55, 10, 4.9, 1.64, 6, 0.6) },
+  mp7: { name: 'MP7', slot: 1, type: 'smg', price: 1400, damage: 30, pen: 0.625, rof: 0.08, mag: 30, reserve: 90, reload: 3.13, auto: true,
+    speed: 5.59, rangeMod: 0.87, reward: 600, deploy: 0.8,
+    inacc: { stand: 0.0106, crouch: 0.0091, move: 0.0199, air: 0.2, fire: 0.0022, fireMax: 0.0065, recover: 0.1898 },
+    recoil: rc(0.42, 10, 3.8, 1.12, 7, 0.55) },
+  mp5sd: { name: 'MP5-SD', slot: 1, type: 'smg', price: 1400, damage: 28, pen: 0.625, rof: 0.08, mag: 30, reserve: 90, reload: 2.94, auto: true,
+    speed: 5.97, rangeMod: 0.87, reward: 600, deploy: 0.8, silenced: true,
+    inacc: { stand: 0.0106, crouch: 0.0091, move: 0.03, air: 0.2, fire: 0.0022, fireMax: 0.0065, recover: 0.1898 },
+    recoil: rc(0.42, 10, 3.9, 1.2, 7, 0.5) },
+  ump45: { name: 'UMP-45', slot: 1, type: 'smg', price: 1200, damage: 35, pen: 0.65, rof: 0.09, mag: 25, reserve: 75, reload: 3.43, auto: true,
     speed: 5.84, rangeMod: 0.75, reward: 600, deploy: 0.8,
-    inacc: smgInacc(0.01, 0.026, 0.015, 0.07), recoil: rc(0.62, 9, 5.5, 1.8, 6, 0.5) },
-  p90: { name: 'P90', slot: 1, type: 'smg', price: 2350, damage: 26, pen: 0.69, rof: 0.07, mag: 50, reserve: 100, reload: 3.3, auto: true,
+    inacc: { stand: 0.0144, crouch: 0.0111, move: 0.0288, air: 0.2, fire: 0.0034, fireMax: 0.0103, recover: 0.152 },
+    recoil: rc(0.6, 9, 5.3, 1.74, 6, 0.5) },
+  p90: { name: 'P90', slot: 1, type: 'smg', price: 2350, damage: 26, pen: 0.69, rof: 0.07, mag: 50, reserve: 100, reload: 3.37, auto: true,
     speed: 5.84, rangeMod: 0.86, reward: 300, deploy: 0.8,
-    inacc: smgInacc(0.011, 0.022, 0.009, 0.06), recoil: rc(0.4, 14, 5, 1.5, 9, 0.4) },
-  bizon: { name: 'PP-Bizon', slot: 1, type: 'smg', price: 1400, damage: 27, pen: 0.575, rof: 0.08, mag: 64, reserve: 120, reload: 2.4, auto: true,
+    inacc: { stand: 0.0146, crouch: 0.0112, move: 0.031, air: 0.2, fire: 0.0029, fireMax: 0.0086, recover: 0.1615 },
+    recoil: rc(0.42, 14, 5.2, 1.56, 9, 0.4) },
+  bizon: { name: 'PP-Bizon', slot: 1, type: 'smg', price: 1300, damage: 27, pen: 0.63, rof: 0.08, mag: 64, reserve: 128, reload: 2.43, auto: true,
     speed: 6.1, rangeMod: 0.8, reward: 600, deploy: 0.8,
-    inacc: smgInacc(0.012, 0.024, 0.01, 0.06), recoil: rc(0.38, 14, 4.5, 1.4, 9, 0.45) },
+    inacc: { stand: 0.015, crouch: 0.0115, move: 0.0276, air: 0.2, fire: 0.0029, fireMax: 0.0086, recover: 0.144 },
+    recoil: rc(0.47, 14, 5.5, 1.72, 9, 0.45) },
 
   // ------------------------------------------------------------------ heavy: shotguns and machine guns
-  nova: { name: 'Nova', slot: 1, type: 'shotgun', price: 1050, damage: 26, pellets: 9, pelletSpread: 0.065, pen: 0.5, rof: 0.88, mag: 8, reserve: 32, reload: 3.0,
+  nova: { name: 'Nova', slot: 1, type: 'shotgun', price: 1050, damage: 26, shells: true, pellets: 9, pelletSpread: 0.065, pen: 0.5, rof: 0.88, mag: 8, reserve: 32, reload: 3.0,
     speed: 5.59, rangeMod: 0.7, reward: 900, deploy: 0.9,
-    inacc: { stand: 0.01, crouch: 0.008, move: 0.03, air: 0.2, fire: 0.0, fireMax: 0.0, recover: 0.3 },
-    recoil: { up: 3.5, n: 8, max: 8, side: 0.5, start: 1, freq: 1.5 } },
-  xm1014: { name: 'XM1014', slot: 1, type: 'shotgun', price: 2000, damage: 20, pellets: 6, pelletSpread: 0.07, pen: 0.8, rof: 0.35, mag: 7, reserve: 32, reload: 2.9,
-    speed: 5.46, rangeMod: 0.7, reward: 900, deploy: 0.9,
-    inacc: shotInacc(0.012, 0.03), recoil: rc(2.6, 6, 9, 0.6, 1, 1.3) },
-  mag7: { name: 'MAG-7', slot: 1, type: 'shotgun', team: 'CT', price: 1300, damage: 30, pellets: 8, pelletSpread: 0.045, pen: 0.75, rof: 0.845, mag: 5, reserve: 32, reload: 2.5,
+    inacc: { stand: 0.007, crouch: 0.0053, move: 0.0367, air: 0.2, fire: 0, fireMax: 0, recover: 0.1997 },
+    recoil: rc(3.5, 8, 8, 0.5, 1, 1.5) },
+  xm1014: { name: 'XM1014', slot: 1, type: 'shotgun', price: 2000, damage: 20, shells: true, pellets: 6, pelletSpread: 0.07, pen: 0.8, rof: 0.35, mag: 7, reserve: 32, reload: 2.9,
+    speed: 5.46, rangeMod: 0.7, reward: 600, deploy: 0.9,
+    inacc: { stand: 0.007, crouch: 0.0053, move: 0.036, air: 0.2, fire: 0, fireMax: 0, recover: 0.2171 },
+    recoil: rc(1.96, 6, 6.8, 0.45, 1, 1.3) },
+  mag7: { name: 'MAG-7', slot: 1, type: 'shotgun', team: 'CT', price: 1300, damage: 30, pellets: 8, pelletSpread: 0.045, pen: 0.75, rof: 0.85, mag: 5, reserve: 15, reload: 2.47,
     speed: 5.72, rangeMod: 0.45, reward: 900, deploy: 0.9,
-    inacc: shotInacc(0.01, 0.03), recoil: rc(3.8, 5, 8, 0.4, 1, 1.5) },
-  sawedoff: { name: 'Sawed-Off', slot: 1, type: 'shotgun', team: 'T', price: 1100, damage: 32, pellets: 8, pelletSpread: 0.085, pen: 0.75, rof: 0.845, mag: 7, reserve: 32, reload: 3.2,
+    inacc: { stand: 0.007, crouch: 0.0053, move: 0.016, air: 0.2, fire: 0, fireMax: 0, recover: 0.1737 },
+    recoil: rc(4.04, 5, 8.5, 0.43, 1, 1.5) },
+  sawedoff: { name: 'Sawed-Off', slot: 1, type: 'shotgun', team: 'T', price: 1100, damage: 32, shells: true, pellets: 8, pelletSpread: 0.085, pen: 0.75, rof: 0.85, mag: 7, reserve: 32, reload: 3.2,
     speed: 5.33, rangeMod: 0.45, reward: 900, deploy: 0.9,
-    inacc: shotInacc(0.012, 0.035), recoil: rc(3.6, 7, 8, 0.5, 1, 1.5) },
+    inacc: { stand: 0.007, crouch: 0.0053, move: 0.0168, air: 0.2, fire: 0, fireMax: 0, recover: 0.1997 },
+    recoil: rc(3.5, 7, 7.8, 0.49, 1, 1.5) },
   negev: { name: 'Negev', slot: 1, type: 'mg', price: 1700, damage: 35, pen: 0.71, rof: 0.075, mag: 150, reserve: 300, reload: 5.7, auto: true,
     speed: 3.81, rangeMod: 0.97, reward: 300, deploy: 1.2,
     settle: { after: 10, inacc: 0.006 },   // turns into a laser once the spray settles
-    inacc: { stand: 0.012, crouch: 0.009, move: 0.06, air: 0.35, fire: 0.012, fireMax: 0.07, recover: 0.45 },
-    recoil: rc(0.9, 6, 5.5, 1.2, 6, 0.3) },
+    inacc: { stand: 0.0122, crouch: 0.0096, move: 0.1591, air: 0.35, fire: 0.03, fireMax: 0.09, recover: 0.1303 },
+    recoil: rc(0.52, 6, 3.2, 0.69, 6, 0.3) },
   m249: { name: 'M249', slot: 1, type: 'mg', price: 5200, damage: 32, pen: 0.8, rof: 0.08, mag: 100, reserve: 200, reload: 5.7, auto: true,
     speed: 4.95, rangeMod: 0.97, reward: 300, deploy: 1.2,
-    inacc: { stand: 0.01, crouch: 0.0075, move: 0.06, air: 0.35, fire: 0.01, fireMax: 0.06, recover: 0.45 },
-    recoil: rc(0.7, 9, 6.5, 2.0, 8, 0.35) },
+    inacc: { stand: 0.0097, crouch: 0.0073, move: 0.1563, air: 0.35, fire: 0.0036, fireMax: 0.0107, recover: 0.36 },
+    recoil: rc(0.65, 9, 6, 1.86, 8, 0.35) },
 
   // ------------------------------------------------------------------ rifles
-  galil: { name: 'Galil AR', slot: 1, type: 'rifle', team: 'T', price: 1800, damage: 30, pen: 0.775, rof: 0.09, mag: 35, reserve: 90, reload: 3.0, auto: true,
-    speed: 5.84, rangeMod: 0.98, reward: 300, deploy: 1.0,
-    inacc: rifleInacc(0.006, 0.12, 0.0075), recoil: { up: 0.62, n: 9, max: 6, side: 2.2, start: 8, freq: 0.45 } },
-  famas: { name: 'FAMAS', slot: 1, type: 'rifle', team: 'CT', price: 2050, damage: 30, pen: 0.7, rof: 0.09, mag: 25, reserve: 90, reload: 3.3, auto: true,
-    speed: 5.72, rangeMod: 0.96, reward: 300, deploy: 1.0,
-    burst: { n: 3, gap: 0.075, cool: 0.45, spread: -0.002, fire: 0.45, recoil: 0.55 },   // burst is tighter than full auto
-    inacc: rifleInacc(0.0055, 0.11, 0.007), recoil: { up: 0.58, n: 9, max: 5.5, side: 2.0, start: 8, freq: 0.5 } },
-  ak47: { name: 'AK-47', slot: 1, type: 'rifle', team: 'T', price: 2700, damage: 36, pen: 0.775, rof: 0.1, mag: 30, reserve: 90, reload: 2.5, auto: true,
+  galil: { name: 'Galil AR', slot: 1, type: 'rifle', team: 'T', price: 1800, damage: 30, pen: 0.775, rof: 0.09, mag: 35, reserve: 140, reload: 3.03, auto: true,
     speed: 5.46, rangeMod: 0.98, reward: 300, deploy: 1.0,
-    inacc: rifleInacc(0.0045, 0.13, 0.008), recoil: { up: 0.78, n: 9, max: 7.2, side: 2.6, start: 9, freq: 0.42 } },
-  m4a4: { name: 'M4A4', slot: 1, type: 'rifle', team: 'CT', price: 3100, damage: 33, pen: 0.7, rof: 0.09, mag: 30, reserve: 90, reload: 3.1, auto: true,
+    inacc: { stand: 0.0094, crouch: 0.0072, move: 0.1236, air: 0.35, fire: 0.007, fireMax: 0.021, recover: 0.1737 },
+    recoil: rc(0.55, 9, 5.3, 1.94, 8, 0.45) },
+  famas: { name: 'FAMAS', slot: 1, type: 'rifle', team: 'CT', price: 1950, damage: 30, pen: 0.7, rof: 0.09, mag: 25, reserve: 100, reload: 3.3, auto: true,
+    speed: 5.59, rangeMod: 0.96, reward: 300, deploy: 1.0,
+    burst: { n: 3, gap: 0.075, cool: 0.55, spread: -0.0039, fire: 0.55, recoil: 1 },   // burst is tighter than full auto
+    inacc: { stand: 0.0082, crouch: 0.0061, move: 0.0993, air: 0.35, fire: 0.006, fireMax: 0.0181, recover: 0.1628 },
+    recoil: rc(0.52, 9, 4.9, 1.79, 8, 0.5) },
+  ak47: { name: 'AK-47', slot: 1, type: 'rifle', team: 'T', price: 2700, damage: 36, pen: 0.775, rof: 0.1, mag: 30, reserve: 90, reload: 2.43, auto: true,
+    speed: 5.46, rangeMod: 0.98, reward: 300, deploy: 1.0,
+    inacc: { stand: 0.007, crouch: 0.0054, move: 0.1751, air: 0.35, fire: 0.0078, fireMax: 0.0234, recover: 0.1898 },
+    recoil: rc(0.78, 9, 7.2, 2.6, 9, 0.42) },
+  m4a4: { name: 'M4A4', slot: 1, type: 'rifle', team: 'CT', price: 2900, damage: 33, pen: 0.7, rof: 0.09, mag: 30, reserve: 120, reload: 3.07, auto: true,
     speed: 5.72, rangeMod: 0.97, reward: 300, deploy: 1.0,
-    inacc: rifleInacc(0.004, 0.11, 0.007), recoil: { up: 0.62, n: 9, max: 5.8, side: 2.0, start: 9, freq: 0.5 } },
-  m4a1s: { name: 'M4A1-S', slot: 1, type: 'rifle', team: 'CT', price: 2900, damage: 38, pen: 0.7, rof: 0.1, mag: 20, reserve: 80, reload: 3.1, auto: true,
-    speed: 5.72, rangeMod: 0.99, reward: 300, deploy: 1.0, silenced: true,
-    inacc: rifleInacc(0.0035, 0.1, 0.0065), recoil: rc(0.55, 9, 5.2, 1.6, 9, 0.5) },
-  sg553: { name: 'SG 553', slot: 1, type: 'rifle', team: 'T', price: 3000, damage: 30, pen: 1.0, rof: 0.09, scopedRof: 0.11, mag: 30, reserve: 90, reload: 2.8, auto: true,
+    inacc: { stand: 0.0055, crouch: 0.0047, move: 0.1379, air: 0.35, fire: 0.007, fireMax: 0.021, recover: 0.1748 },
+    recoil: rc(0.6, 9, 5.6, 1.93, 9, 0.5) },
+  m4a1s: { name: 'M4A1-S', slot: 1, type: 'rifle', team: 'CT', price: 2900, damage: 38, hs: 3.475, pen: 0.7, rof: 0.1, mag: 20, reserve: 60, reload: 3.07, auto: true,
+    speed: 5.72, rangeMod: 0.94, reward: 300, deploy: 1.0, silenced: true,
+    inacc: { stand: 0.0054, crouch: 0.0046, move: 0.122, air: 0.35, fire: 0.007, fireMax: 0.021, recover: 0.1748 },
+    recoil: rc(0.55, 9, 5.2, 1.59, 9, 0.5) },
+  sg553: { name: 'SG 553', slot: 1, type: 'rifle', team: 'T', price: 3000, damage: 30, scopedRecoil: 0.68, pen: 1.0, rof: 0.11, mag: 30, reserve: 90, reload: 2.77, auto: true,
     sight: true, zoom: [45], speed: 5.33, scopedSpeed: 3.81, rangeMod: 0.98, reward: 300, deploy: 1.0,
-    inacc: { ...rifleInacc(0.005, 0.12, 0.0075), scoped: 0.0022 }, recoil: rc(0.7, 9, 6.5, 2.4, 8, 0.45) },
-  aug: { name: 'AUG', slot: 1, type: 'rifle', team: 'CT', price: 3300, damage: 28, pen: 0.9, rof: 0.09, scopedRof: 0.11, mag: 30, reserve: 90, reload: 3.8, auto: true,
+    inacc: { stand: 0.0064, crouch: 0.0044, scoped: 0.0041, move: 0.136, air: 0.35, fire: 0.008, fireMax: 0.0239, recover: 0.1967 },
+    recoil: rc(0.73, 9, 6.8, 2.5, 8, 0.45) },
+  aug: { name: 'AUG', slot: 1, type: 'rifle', team: 'CT', price: 3300, damage: 28, scopedRecoil: 0.67, pen: 0.9, rof: 0.1, mag: 30, reserve: 90, reload: 3.27, auto: true,
     sight: true, zoom: [45], speed: 5.59, scopedSpeed: 3.81, rangeMod: 0.98, reward: 300, deploy: 1.0,
-    inacc: { ...rifleInacc(0.0045, 0.11, 0.007), scoped: 0.002 }, recoil: rc(0.62, 9, 6, 2.0, 9, 0.5) },
+    inacc: { stand: 0.0054, crouch: 0.0042, scoped: 0.004, move: 0.1354, air: 0.35, fire: 0.0073, fireMax: 0.0219, recover: 0.1867 },
+    recoil: rc(0.62, 9, 6, 2.01, 9, 0.5) },
 
   // ------------------------------------------------------------------ snipers
-  ssg08: { name: 'SSG 08', slot: 1, type: 'sniper', price: 1700, damage: 88, pen: 0.85, rof: 1.25, mag: 10, reserve: 90, reload: 3.7, scope: true, zoom: [40, 15],
+  ssg08: { name: 'SSG 08', slot: 1, type: 'sniper', price: 1700, damage: 88, pen: 0.85, rof: 1.25, mag: 10, reserve: 20, reload: 3.7, scope: true, zoom: [40, 15],
     speed: 5.84, scopedSpeed: 5.84, rangeMod: 0.98, reward: 300, deploy: 1.0,
-    inacc: { stand: 0.0012, crouch: 0.001, unscoped: 0.05, move: 0.09, air: 0.12, fire: 0.05, fireMax: 0.1, recover: 0.35 },
-    recoil: { up: 2.5, n: 3, max: 4, side: 0.3, start: 0, freq: 1 } },
-  awp: { name: 'AWP', slot: 1, type: 'sniper', price: 4750, damage: 115, pen: 0.975, rof: 1.46, mag: 10, reserve: 30, reload: 3.7, scope: true, zoom: [40, 10],
+    inacc: { stand: 0.0032, crouch: 0.003, unscoped: 0.032, move: 0.1235, air: 0.12, fire: 0.0229, fireMax: 0.0688, recover: 0.0617 },
+    recoil: rc(2.5, 3, 4, 0.3, 0, 1) },
+  awp: { name: 'AWP', slot: 1, type: 'sniper', price: 4750, damage: 115, pen: 0.975, rof: 1.455, mag: 5, reserve: 10, reload: 3.67, scope: true, zoom: [40, 10],
     speed: 5.08, scopedSpeed: 2.54, rangeMod: 0.99, reward: 100, deploy: 1.1,
-    inacc: { stand: 0.0006, crouch: 0.0005, unscoped: 0.1, move: 0.2, air: 0.3, fire: 0.1, fireMax: 0.1, recover: 0.45 },
-    recoil: { up: 3.5, n: 3, max: 5, side: 0.3, start: 0, freq: 1 } },
-  g3sg1: { name: 'G3SG1', slot: 1, type: 'sniper', team: 'T', price: 5000, damage: 80, pen: 0.825, rof: 0.25, mag: 20, reserve: 90, reload: 4.7, scope: true, auto: true, zoom: [40, 15],
+    inacc: { stand: 0.0022, crouch: 0.0017, unscoped: 0.081, move: 0.1765, air: 0.3, fire: 0.0539, fireMax: 0.1615, recover: 0.1498 },
+    recoil: rc(3.5, 3, 5, 0.3, 0, 1) },
+  g3sg1: { name: 'G3SG1', slot: 1, type: 'sniper', team: 'T', price: 5000, damage: 80, pen: 0.825, rof: 0.25, mag: 20, reserve: 40, reload: 4.67, scope: true, auto: true, zoom: [40, 15],
     speed: 5.46, scopedSpeed: 3.05, rangeMod: 0.98, reward: 300, deploy: 1.1,
-    inacc: sniperInacc(0.0015, 0.06, 0.12, 0.008, 0.025, 0.25), recoil: rc(0.7, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
-  scar20: { name: 'SCAR-20', slot: 1, type: 'sniper', team: 'CT', price: 5000, damage: 80, pen: 0.825, rof: 0.25, mag: 20, reserve: 90, reload: 3.1, scope: true, auto: true, zoom: [40, 15],
+    inacc: { stand: 0.0023, crouch: 0.0018, unscoped: 0.0261, move: 0.1505, air: 0.3, fire: 0.0186, fireMax: 0.0558, recover: 0.2362 },
+    recoil: rc(0.7, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
+  scar20: { name: 'SCAR-20', slot: 1, type: 'sniper', team: 'CT', price: 5000, damage: 80, pen: 0.825, rof: 0.25, mag: 20, reserve: 40, reload: 3.07, scope: true, auto: true, zoom: [40, 15],
     speed: 5.46, scopedSpeed: 3.05, rangeMod: 0.98, reward: 300, deploy: 1.1,
-    inacc: sniperInacc(0.0015, 0.06, 0.12, 0.008, 0.025, 0.25), recoil: rc(0.65, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
+    inacc: { stand: 0.0023, crouch: 0.0018, unscoped: 0.0261, move: 0.1505, air: 0.3, fire: 0.0186, fireMax: 0.0558, recover: 0.2362 },
+    recoil: rc(0.65, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
 
   // grenades (slot 4): fuse in seconds, max = how many one player may carry
   hegrenade: { name: 'HE Grenade', slot: 4, type: 'grenade', nade: 'he', price: 300, max: 1, fuse: 1.6, damage: 98, radius: 8.5, pen: 0.57,
@@ -168,6 +194,8 @@ export const WEAPONS = {
   molotov: { name: 'Molotov', slot: 4, type: 'grenade', nade: 'fire', team: 'T', price: 400, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55 },
   incgrenade: { name: 'Incendiary', slot: 4, type: 'grenade', nade: 'fire', team: 'CT', price: 500, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55 },
 };
+// from here on in game speeds (body.js MOVE)
+for (const W of Object.values(WEAPONS)) { if (W.speed) W.speed *= MOVE; if (W.scopedSpeed) W.scopedSpeed *= MOVE; }
 
 export const GRENADES = ['hegrenade', 'flashbang', 'smokegrenade', 'molotov', 'incgrenade'];
 
@@ -209,6 +237,14 @@ export const BUY_MENU = [
   { cat: 'Grenades', items: ['flashbang', 'smokegrenade', 'hegrenade', 'molotov', 'incgrenade'] },
   { cat: 'Gear', items: ['kevlar', 'helmet', 'defuser'] },
 ];
+
+// What a reload does to a gun: returns [magazine, reserve] afterwards
+export function reloaded(W, ws) {
+  const take = Math.min(W.shells ? W.mag - ws.mag : W.mag, ws.reserve);
+  return [W.shells ? ws.mag + take : take, ws.reserve - take];
+}
+// Spare ammo the way CS2 shows it: magazines, or single shells
+export const spareAmmo = (W, reserve) => W.shells ? reserve : Math.ceil(reserve / W.mag);
 
 export const itemInfo = (id) => WEAPONS[id] || EQUIPMENT[id];
 

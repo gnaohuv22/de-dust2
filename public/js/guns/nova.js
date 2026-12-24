@@ -5,13 +5,19 @@
 // userData contract: pump = the forend (racked 7 cm back after an empty reload / on every shot; the support hand rides it),
 // no mag (tube loader: shells go in through the gate under the receiver at z ~ -0.08), fore = the pump, grip =
 // right-hand block, eject = the port on the right of the receiver.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { grip, guard, trigger } from './smg_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.42] };
+export const view = hasGlb('nova') ? { pos: [0.185, -0.15, -0.42] } : { pos: [0.19, -0.2, -0.42] };
 export const dims = { overall: 1.01, barrel: 0.5 };
 
 export function build(g, hq) {
+  const m = glbParts(g, 'nova', hq);
+  if (m) return {
+    pump: m.pump, muzzle: [0, 0.021, -0.8], eject: [0.03, 0.012, -0.21], fore: [0, -0.032, -0.48],
+    ud: { grip: { y: -0.042, z: 0, rx: -0.93, w: 0.038, h: 0.09, d: 0.05 }, foreR: 0.032, port: [0, -0.043, -0.2] },
+  };
   const K = makeKit(g, { hq });
   const P = palette(hq), { steel, graphite, edge, rubber, inset, brass, black, dgray } = P;
   const poly = P.M('#26272a', 'polymer');
@@ -63,6 +69,6 @@ export function build(g, hq) {
   return {
     pump: Pm.obj,
     muzzle: [0, BORE, -0.6611], eject: [0.028, 0.055, -0.04], fore: [0, -0.012, -0.335],
-    ud: { grip: gr },
+    ud: { grip: gr, port: [0, -0.035, -0.115] },
   };
 }

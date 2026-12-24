@@ -5,6 +5,7 @@ import { WEAPONS } from '../shared/weapons.js';
 // cheap Lambert (`mat`) and PBR (`pbr`) materials live in guns/materials.js (shared with the per-gun modules)
 import { mat, pbr } from './guns/materials.js';
 import { GUN_MODULES } from './guns/index.js';
+import { BODY, MOVE, RIG, STAND_HIP, BULK, kneeBend, hipBack, armJoints } from '../shared/body.js';
 export { mat, pbr };
 
 // shared geometries: every gun / player model is built from the same few hundred boxes & cylinders
@@ -1148,18 +1149,56 @@ function buildNade(id, g, M, B, C) {
 }
 
 // ------------------------------------------------------------------ characters
+// Both teams are darker and more saturated than the sand and plaster they stand against: Ts rust and black, CTs blue.
 const LOOK = {
-  T: { shirt: '#6e5b3e', vest: '#4d4231', pants: '#3e3b34', head: '#232120', skin: '#b98a63', accent: '#8b2d20', boot: '#2a231b', pack: '#454432', scarf: '#a49d88', glove: '#2a2622' },
-  CT: { shirt: '#2f4058', vest: '#22303f', pants: '#45505f', head: '#c69c74', skin: '#c69c74', accent: '#1a222c', boot: '#1c1c1f', pack: '#1f2630', scarf: '#2b3440', glove: '#15181c' },
+  T: { shirt: '#6a3020', vest: '#26211d', pants: '#3a342e', head: '#211d1b', skin: '#c08a60', accent: '#a8321f', boot: '#1c1815', pack: '#3a3127', scarf: '#8e2a1c', glove: '#1d1a18' },
+  CT: { shirt: '#24508c', vest: '#16202f', pants: '#26374f', head: '#c69c74', skin: '#c69c74', accent: '#8fb4dd', boot: '#14161a', pack: '#18263a', scarf: '#22344d', glove: '#111418' },
 };
 
 // Every rigid part of a character (torso, head, thigh, shin, upper arm, forearm) is ONE mesh: its boxes are
 // baked into a single vertex-coloured geometry that is built once per team and shared by all instances,
 // so a player costs ~10 draw calls and a few hundred triangles, and creates no geometry of its own.
-const bodyMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+// The material separates characters from the map whatever is behind them (playerContrast, a graphics setting): a team-coloured rim,
+// strongest where the body stands in shade, a little fill light in the darks, and half the distance haze of the map.
+const bodyBoost = { value: 1 };
+export function setPlayerContrast(on) { bodyBoost.value = on ? 1 : 0; }
+function bodyMaterial(rim) {
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uBoost = bodyBoost; sh.uniforms.uRim = { value: new THREE.Color(rim) };
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'uniform float uBoost;\nuniform vec3 uRim;\nvoid main() {')
+      .replace('#include <opaque_fragment>', `
+  float rimF = pow( 1.0 - clamp( dot( normalize( vViewPosition ), normal ), 0.0, 1.0 ), 2.6 );
+  float sunLit = clamp( dot( reflectedLight.directDiffuse, vec3( 2.2 ) ), 0.0, 1.0 );
+  outgoingLight += uBoost * ( uRim * rimF * mix( 0.42, 0.12, sunLit ) + diffuseColor.rgb * 0.12 );
+#include <opaque_fragment>`)
+      .replace('#include <fog_fragment>', THREE.ShaderChunk.fog_fragment.replace('gl_FragColor.rgb = mix(', 'fogFactor *= 1.0 - 0.5 * uBoost;\n\tgl_FragColor.rgb = mix('));
+  };
+  return m;
+}
+const bodyMats = { T: bodyMaterial('#ffb066'), CT: bodyMaterial('#8fc4ff') };
 const partCache = new Map();
 const _pm = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _pe = new THREE.Euler(), _pp = new THREE.Vector3(), _p1 = new THREE.Vector3(1, 1, 1), _pc = new THREE.Color();
-function bakedPart(key, fn) {
+// a closed, smooth-shaded skin over horizontal rings [y, half-width, half-depth, z of the centre = 0], bottom to top;
+// pow 2 = ellipses, higher = squarer
+function loft(rings, seg = 14, pow = 2.5) {
+  const pos = [], idx = [], n = rings.length, e = 2 / pow;
+  const ring = ([y, w, d, cz = 0]) => { for (let i = 0; i < seg; i++) { const a = (i + 0.5) / seg * Math.PI * 2, c = Math.cos(a), s = Math.sin(a); pos.push(Math.sign(c) * Math.abs(c) ** e * w, y, Math.sign(s) * Math.abs(s) ** e * d + cz); } };
+  for (const r of rings) ring(r);
+  for (let k = 0; k < n - 1; k++) for (let i = 0; i < seg; i++) {
+    const a = k * seg + i, b = k * seg + (i + 1) % seg, c = a + seg, d = b + seg;
+    idx.push(a, c, b, b, c, d);
+  }
+  for (const [k, up] of [[0, false], [n - 1, true]]) {   // caps, with their own vertices: a crisp edge
+    const o = pos.length / 3; ring(rings[k]);
+    const m = pos.length / 3; pos.push(0, rings[k][0], rings[k][3] || 0);
+    for (let i = 0; i < seg; i++) { const a = o + i, b = o + (i + 1) % seg; if (up) idx.push(m, b, a); else idx.push(m, a, b); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+function bakedPart(key, fn, sx = BULK, sy = 1) {
   let geo = partCache.get(key);
   if (geo) return geo;
   const pos = [], nor = [], col = [];
@@ -1172,117 +1211,105 @@ function bakedPart(key, fn) {
     g.dispose(); g0.dispose();
   };
   const B = (w, h, d, c, x, y, z, rx, ry, rz) => add(new THREE.BoxGeometry(w, h, d), c, x, y, z, rx, ry, rz);
-  const C = (rt, rb, h, c, x, y, z, rx, ry, rz, seg = 8) => add(new THREE.CylinderGeometry(rt, rb, h, seg), c, x, y, z, rx, ry, rz);
-  fn(B, C);
+  const C = (rt, rb, h, c, x, y, z, rx, ry, rz, seg = 10) => add(new THREE.CylinderGeometry(rt, rb, h, seg), c, x, y, z, rx, ry, rz);
+  const L = (c, rings, x = 0, y = 0, z = 0, o = {}) => add(loft(rings, o.seg, o.pow), c, x, y, z, o.rx, o.ry, o.rz);
+  // a box with rounded edges (r)
+  const R = (w, h, d, c, x, y, z, rx, ry, rz, r = Math.min(w, h, d) * 0.3) => add(loft([[-h / 2, w / 2 - r, d / 2 - r], [-h / 2 + r, w / 2, d / 2], [h / 2 - r, w / 2, d / 2], [h / 2, w / 2 - r, d / 2 - r]], 16, 6), c, x, y, z, rx, ry, rz);
+  fn(B, C, L, R);
   geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.scale(sx, sy, sx);
   geo.computeBoundingSphere();
   partCache.set(key, geo);
   return geo;
 }
-// part geometry (local origin = joint, limbs hang along -Y; torso origin = waist, head origin = neck)
+// part geometry (local origin = joint, limbs hang along -Y; torso origin = hips, head origin = neck), sized to the hitbox
+// capsules of shared/body.js
 function torsoGeo(team) {
-  const L = LOOK[team], ct = team === 'CT';
-  return bakedPart(team + 'torso', (B, C) => {
-    B(0.4, 0.3, 0.23, L.shirt, 0, 0.15, 0);                  // abdomen
-    B(0.48, 0.32, 0.25, L.shirt, 0, 0.46, 0);                // chest
-    B(0.36, 0.16, 0.22, L.pants, 0, -0.04, 0);               // pelvis
-    B(0.42, 0.34, 0.07, L.vest, 0, 0.4, -0.145);             // front plate / ammo vest
-    B(0.42, 0.34, 0.06, L.vest, 0, 0.4, 0.145);              // back plate
-    B(0.45, 0.17, 0.27, L.vest, 0, 0.2, 0);                  // cummerbund
-    for (const s of [-1, 1]) B(0.09, 0.03, 0.29, L.vest, s * 0.13, 0.62, 0);   // shoulder straps
-    B(0.45, 0.055, 0.26, ct ? '#15171a' : '#1d1a15', 0, 0.03, 0);              // belt
-    B(0.055, 0.04, 0.012, '#a89a6a', 0, 0.03, -0.135);                         // buckle
-    B(0.1, 0.1, 0.1, ct ? L.skin : '#3a3630', 0, 0.65, 0);                     // neck
+  const K = LOOK[team], ct = team === 'CT';
+  return bakedPart(team + 'torso', (B, C, L, R) => {
+    L(K.pants, [[-0.13, 0.1, 0.1], [-0.08, 0.165, 0.125], [0.0, 0.178, 0.13], [0.06, 0.17, 0.125]]);                                  // pelvis
+    L(K.shirt, [[0.04, 0.165, 0.12], [0.16, 0.165, 0.12], [0.3, 0.195, 0.135], [0.45, 0.235, 0.14], [0.54, 0.235, 0.125], [0.6, 0.165, 0.095], [0.635, 0.085, 0.075]]);   // trunk
+    L(ct ? '#0e1218' : '#17130f', [[0.02, 0.18, 0.136], [0.065, 0.18, 0.136]]);                                                       // belt
+    R(0.05, 0.036, 0.014, '#a89a6a', 0, 0.042, -0.139);                                                                               // buckle
+    L(K.vest, [[0.1, 0.175, 0.135], [0.13, 0.182, 0.146], [0.3, 0.202, 0.16], [0.47, 0.2, 0.162], [0.53, 0.175, 0.145], [0.555, 0.15, 0.125]], 0, 0, 0, { pow: 3.4 });   // vest
+    for (const s of [-1, 1]) L(K.vest, [[0.5, 0.04, 0.145], [0.59, 0.038, 0.115], [0.618, 0.034, 0.08]], s * 0.115, 0, 0, { seg: 10, pow: 4 });    // shoulder straps
+    L(ct ? K.vest : K.scarf, [[0.585, 0.105, 0.1], [0.625, 0.1, 0.098], [0.665, 0.082, 0.085], [0.69, 0.07, 0.075]]);                 // collar / scarf
     if (ct) {
-      for (const x of [-0.1, 0.1]) { B(0.12, 0.13, 0.05, '#18222d', x, 0.3, -0.195); B(0.12, 0.025, 0.055, '#2c3a4a', x, 0.37, -0.195); }   // mag pouches + flaps
-      B(0.05, 0.1, 0.04, '#0e1115', -0.17, 0.52, -0.19); B(0.012, 0.13, 0.012, '#0e1115', -0.185, 0.62, -0.19);   // radio + antenna
-      B(0.07, 0.04, 0.012, '#c9c9c0', 0.12, 0.5, -0.185);                      // patch
-      B(0.06, 0.16, 0.1, '#0f1215', 0.255, -0.1, -0.01);                       // holster
-      B(0.3, 0.28, 0.1, L.pack, 0, 0.36, 0.2);                                 // assault pack
-      B(0.2, 0.1, 0.05, '#171d26', 0, 0.2, 0.27);
+      for (const x of [-0.115, 0, 0.115]) { R(0.1, 0.13, 0.05, '#1f2f47', x, 0.27, -0.172); R(0.1, 0.028, 0.056, '#2c4467', x, 0.335, -0.173); }   // mag pouches + flaps
+      R(0.05, 0.1, 0.04, '#0b0d11', -0.145, 0.46, -0.17); B(0.012, 0.13, 0.012, '#0b0d11', -0.16, 0.57, -0.165);                      // radio + antenna
+      R(0.13, 0.042, 0.014, '#e8ecf0', 0.06, 0.455, -0.166);                                                                          // name tape
+      R(0.07, 0.17, 0.1, '#0c0f13', 0.2, -0.09, -0.01);                                                                               // holster
+      R(0.28, 0.3, 0.09, K.pack, 0, 0.36, 0.185); R(0.2, 0.12, 0.05, '#101a29', 0, 0.28, 0.235);                                      // assault pack
+      R(0.2, 0.05, 0.012, '#e8ecf0', 0, 0.44, 0.231);                                                                                 // back patch
     } else {
-      for (let i = 0; i < 3; i++) B(0.1, 0.12, 0.05, L.accent, -0.15 + i * 0.15, 0.3, -0.195);   // ammo pouches
-      B(0.4, 0.035, 0.03, '#2b2519', 0, 0.5, -0.175, 0, 0, 0.32);              // bandolier
-      B(0.07, 0.1, 0.07, '#3a3226', 0.245, 0.0, 0.03);                         // hip pouch
-      C(0.035, 0.035, 0.14, '#5f6b52', -0.245, -0.02, 0.02);                   // canteen
-      B(0.34, 0.34, 0.14, L.pack, 0, 0.3, 0.215);                              // rucksack
-      C(0.065, 0.065, 0.36, '#5a5238', 0, 0.54, 0.22, 0, 0, Math.PI / 2);      // bedroll
-      B(0.3, 0.03, 0.16, '#2d2c20', 0, 0.42, 0.215);
+      for (let i = 0; i < 4; i++) R(0.075, 0.14, 0.05, '#4a3a28', -0.129 + i * 0.086, 0.26, -0.17, 0.05);                             // chest rig: AK mags
+      R(0.36, 0.03, 0.05, K.accent, 0, 0.345, -0.158);
+      R(0.07, 0.11, 0.08, '#2e261d', 0.195, -0.04, 0.03); C(0.036, 0.036, 0.14, '#4d5640', -0.2, -0.05, 0.03);                        // hip pouch, canteen
+      R(0.3, 0.32, 0.12, K.pack, 0, 0.33, 0.195); R(0.22, 0.13, 0.05, '#2c251d', 0, 0.26, 0.26);                                      // rucksack
+      C(0.055, 0.055, 0.32, '#5b4a33', 0, 0.525, 0.185, 0, 0, Math.PI / 2, 12);                                                       // bedroll
     }
   });
 }
 function headGeo(team) {
-  const L = LOOK[team];
-  return bakedPart(team + 'head', (B) => {
-    if (team === 'CT') {
-      B(0.23, 0.25, 0.25, L.skin, 0, 0.13, 0);                                 // head
-      B(0.04, 0.05, 0.04, '#b78d66', 0, 0.1, -0.14);                           // nose
-      B(0.2, 0.05, 0.015, '#9a7556', 0, 0.045, -0.125);                        // stubble
-      for (const s of [-1, 1]) B(0.02, 0.06, 0.04, L.skin, s * 0.125, 0.13, 0.01);   // ears
-      B(0.27, 0.09, 0.29, '#2b3440', 0, 0.245, 0.005);                         // helmet
-      B(0.25, 0.05, 0.27, '#2b3440', 0, 0.295, 0.005);
-      B(0.27, 0.03, 0.04, '#232b35', 0, 0.21, -0.15);                          // brim
-      B(0.07, 0.06, 0.04, '#111', 0, 0.255, -0.165); B(0.05, 0.03, 0.03, '#2a2f36', 0, 0.255, -0.19);   // NVG mount
-      for (const s of [-1, 1]) { B(0.015, 0.045, 0.12, '#1c222a', s * 0.14, 0.25, 0.0); B(0.015, 0.1, 0.015, '#1a1a1a', s * 0.115, 0.07, -0.02); }   // rails, chin strap
-      B(0.25, 0.04, 0.27, '#111', 0, 0.16, 0.005);                             // goggle strap
-      B(0.22, 0.075, 0.03, '#111', 0, 0.15, -0.135);                           // goggles frame
-      B(0.18, 0.05, 0.012, '#6fa6bd', 0, 0.15, -0.153);                        // lens
+  const K = LOOK[team], ct = team === 'CT';
+  return bakedPart(team + 'head', (B, C, L, R) => {
+    L(ct ? K.skin : K.head, [[-0.03, 0.062, 0.068, 0.01], [0.03, 0.07, 0.082, 0], [0.06, 0.088, 0.108, -0.008], [0.12, 0.104, 0.12], [0.18, 0.108, 0.124], [0.24, 0.1, 0.116], [0.285, 0.066, 0.08], [0.3, 0.02, 0.025]]);
+    if (ct) {
+      L('#1a2436', [[0.02, 0.074, 0.086, 0], [0.055, 0.093, 0.114, -0.008], [0.105, 0.108, 0.126, -0.002], [0.12, 0.106, 0.122]]);    // face mask up to the nose
+      L(K.scarf, [[0.165, 0.128, 0.142, 0.012], [0.18, 0.138, 0.154, 0.01], [0.235, 0.138, 0.154, 0.008], [0.285, 0.114, 0.128, 0.005], [0.315, 0.07, 0.08, 0.004], [0.328, 0.02, 0.022, 0.004]]);   // helmet
+      for (const s of [-1, 1]) { R(0.035, 0.09, 0.075, '#131c2a', s * 0.118, 0.125, 0.015); R(0.02, 0.035, 0.11, '#0d1016', s * 0.138, 0.225, 0.005); }   // ear cups, rails
+      R(0.17, 0.062, 0.05, '#0d1016', 0, 0.158, -0.112); R(0.15, 0.042, 0.02, '#7fc4e8', 0, 0.158, -0.133);                           // goggles
+      R(0.05, 0.05, 0.03, '#0d1016', 0, 0.25, -0.148);                                                                                // NVG mount
     } else {
-      B(0.23, 0.25, 0.25, L.head, 0, 0.13, 0);                                 // balaclava
-      B(0.19, 0.04, 0.012, L.skin, 0, 0.15, -0.127);                           // eye slit
-      for (const s of [-1, 1]) { B(0.035, 0.022, 0.014, '#161412', s * 0.05, 0.15, -0.131); B(0.06, 0.012, 0.014, '#161412', s * 0.05, 0.178, -0.13); }   // eyes + brows
-      B(0.27, 0.07, 0.29, L.scarf, 0, 0.02, 0.0);                              // keffiyeh around the neck
-      B(0.275, 0.018, 0.295, L.accent, 0, 0.045, 0.0);
-      B(0.1, 0.1, 0.05, L.scarf, 0.04, 0.0, 0.15);                             // knot / tail
-      B(0.25, 0.05, 0.27, '#1a1817', 0, 0.255, 0.0);                           // hood top
+      R(0.15, 0.042, 0.03, K.skin, 0, 0.158, -0.108);                                                                                 // eye slit
+      for (const s of [-1, 1]) { R(0.03, 0.016, 0.012, '#0f0c0a', s * 0.036, 0.157, -0.12); R(0.05, 0.012, 0.012, '#2a1d14', s * 0.038, 0.174, -0.121, 0, 0, s * -0.12); }   // eyes, brows
+      L(K.accent, [[0.196, 0.111, 0.127], [0.205, 0.113, 0.13], [0.232, 0.109, 0.126], [0.24, 0.104, 0.121]]);                        // headband
+      R(0.03, 0.1, 0.02, K.accent, 0.03, 0.165, 0.128, 0.2, 0, 0.25); R(0.03, 0.085, 0.02, K.accent, -0.01, 0.17, 0.13, 0.25, 0, -0.2);   // its knot
     }
-  });
+  }, 1.12, 1.05);
 }
 function thighGeo(team, s) {
-  const L = LOOK[team];
-  return bakedPart(team + 'thigh' + s, (B) => {
-    B(0.18, 0.24, 0.2, L.pants, 0, -0.12, 0);
-    B(0.155, 0.2, 0.18, L.pants, 0, -0.32, 0);
-    B(0.035, 0.12, 0.15, team === 'T' ? '#35322a' : '#3a4452', s * 0.1, -0.22, 0);    // cargo pocket
+  const K = LOOK[team];
+  return bakedPart(team + 'thigh' + s, (B, C, L, R) => {
+    L(K.pants, [[-0.45, 0.066, 0.075], [-0.38, 0.076, 0.084], [-0.2, 0.092, 0.1], [-0.05, 0.1, 0.108], [0.03, 0.085, 0.095]]);
+    R(0.035, 0.14, 0.13, team === 'T' ? '#2f2a25' : '#1e2d43', s * 0.088, -0.23, 0);   // cargo pocket
   });
 }
 function shinGeo(team) {
-  const L = LOOK[team];
-  return bakedPart(team + 'shin', (B) => {
-    B(0.14, 0.2, 0.16, L.pants, 0, -0.1, 0);
-    B(0.125, 0.12, 0.145, L.pants, 0, -0.22, 0);
-    B(0.145, 0.15, 0.155, L.boot, 0, -0.29, 0);                // boot shaft
-    B(0.14, 0.065, 0.27, L.boot, 0, -0.385, -0.055);           // foot
-    B(0.15, 0.035, 0.29, '#101010', 0, -0.4125, -0.055);       // sole
-    B(0.145, 0.04, 0.05, '#101010', 0, -0.37, -0.2);           // toe cap
-    if (team === 'CT') { B(0.15, 0.1, 0.06, '#13161b', 0, 0.0, -0.095); B(0.14, 0.02, 0.15, '#0c0e11', 0, -0.205, 0); }   // knee pad + boot top
-    else B(0.15, 0.02, 0.16, '#2b2a24', 0, -0.2, 0);           // pants hem
+  const K = LOOK[team], ct = team === 'CT';
+  return bakedPart(team + 'shin', (B, C, L, R) => {
+    L(K.pants, [[-0.26, 0.062, 0.07], [-0.16, 0.072, 0.082, 0.008], [-0.06, 0.074, 0.082, 0.004], [0.03, 0.066, 0.074]]);
+    L(K.boot, [[-0.4, 0.054, 0.062, 0.004], [-0.3, 0.06, 0.068], [-0.21, 0.07, 0.078, 0.004]]);   // boot shaft
+    if (ct) R(0.12, 0.13, 0.05, '#0d1118', 0, -0.01, -0.076);                                     // knee pad
+    else L('#241f1a', [[-0.225, 0.072, 0.08, 0.004], [-0.195, 0.074, 0.084, 0.006]]);             // boot top
+  });
+}
+function footGeo(team) {   // (origin = the ankle)
+  const K = LOOK[team];
+  return bakedPart(team + 'foot', (B, C, L, R) => {
+    R(0.108, 0.08, 0.19, K.boot, 0, -0.018, -0.03, 0, 0, 0, 0.03); R(0.106, 0.062, 0.13, K.boot, 0, -0.026, -0.13, 0, 0, 0, 0.026);
+    R(0.114, 0.024, 0.28, '#0c0c0c', 0, -0.057, -0.06, 0, 0, 0, 0.007);                           // sole
   });
 }
 function upperArmGeo(team) {
-  const L = LOOK[team];
-  return bakedPart(team + 'uarm', (B) => {
-    B(0.11, 0.32, 0.11, L.shirt, 0, -0.16, 0);
-    if (team === 'CT') B(0.14, 0.09, 0.14, L.vest, 0, -0.04, 0);   // shoulder pad
-    else B(0.115, 0.04, 0.115, L.vest, 0, -0.01, 0);
+  const K = LOOK[team], ct = team === 'CT';
+  return bakedPart(team + 'uarm', (B, C, L) => {
+    L(K.shirt, [[-0.33, 0.05, 0.052], [-0.2, 0.06, 0.063], [-0.06, 0.07, 0.074], [0.025, 0.062, 0.068], [0.06, 0.035, 0.04]]);
+    if (ct) L(K.vest, [[-0.11, 0.074, 0.08], [-0.02, 0.079, 0.084], [0.045, 0.064, 0.07], [0.068, 0.034, 0.038]]);   // shoulder armour
+    else L(K.accent, [[-0.17, 0.066, 0.069], [-0.125, 0.069, 0.072]]);                                               // arm band
   });
 }
 function foreArmGeo(team) {
-  const L = LOOK[team];
-  return bakedPart(team + 'farm', (B) => {
-    if (team === 'CT') {
-      B(0.095, 0.24, 0.095, L.shirt, 0, -0.12, 0);             // sleeve
-      B(0.09, 0.11, 0.1, L.glove, 0, -0.3, -0.005);            // tactical glove
-      B(0.03, 0.05, 0.04, L.glove, -0.05, -0.28, -0.03);       // thumb
-    } else {
-      B(0.1, 0.12, 0.1, L.shirt, 0, -0.06, 0);                 // rolled sleeve
-      B(0.08, 0.15, 0.08, L.skin, 0, -0.19, 0);                // bare forearm
-      B(0.085, 0.09, 0.1, L.skin, 0, -0.3, -0.005);            // hand
-      B(0.03, 0.05, 0.04, L.skin, -0.05, -0.28, -0.03);
-    }
+  const K = LOOK[team], ct = team === 'CT';
+  return bakedPart(team + 'farm', (B, C, L, R) => {
+    L(ct ? K.shirt : K.skin, [[-0.25, 0.036, 0.038], [-0.12, 0.046, 0.048], [0.02, 0.05, 0.052]]);
+    if (!ct) L(K.shirt, [[-0.09, 0.057, 0.06], [-0.05, 0.06, 0.063], [0.03, 0.054, 0.057]]);                         // rolled sleeve
+    else L(K.vest, [[-0.115, 0.051, 0.054], [-0.02, 0.056, 0.058]]);                                                 // elbow pad
+    L(K.glove, [[-0.255, 0.04, 0.042], [-0.225, 0.042, 0.044]]);                                                     // cuff
+    R(0.075, 0.11, 0.085, K.glove, 0, -0.3, -0.005); R(0.028, 0.055, 0.035, K.glove, -0.045, -0.285, -0.03);         // glove, thumb
   });
 }
 
@@ -1293,9 +1320,8 @@ const HOLD = {
   mg: [0.12, -0.12, -0.17, 0.12], knife: [0.14, -0.05, -0.38, 0], grenade: [0.13, -0.05, -0.36, 0], c4: [0.06, -0.14, -0.34, 0],
 };
 const TWO_HAND = new Set(['rifle', 'smg', 'sniper', 'shotgun', 'mg', 'c4']);
-// rig dimensions (m): ankle height, thigh / shin length, upper arm / elbow-to-hand-centre, shoulder position
-const ANKLE = 0.07, LEG1 = 0.42, LEG2 = 0.36, ARM1 = 0.32, ARM2 = 0.31, SH_X = 0.285, SH_Y = 0.56;
-const CROUCH_TH = 0.95, CROUCH_KN = 1.9;
+const { LEG1, LEG2, HIP_X, SPLAY, ARM1, SH_X, SH_Y, NECK, CROUCH_TH, CROUCH_HIP, CROUCH_LEAN, KNEEL } = RIG;
+const CROUCH_KN = kneeBend(CROUCH_TH, CROUCH_HIP);
 const DOWN = new THREE.Vector3(0, -1, 0);
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion();
 const clamp01 = (x) => x < 0 ? 0 : x > 1 ? 1 : x;
@@ -1362,26 +1388,12 @@ export function scheduleReload(tpl, dur, out) {
 const eio = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
 const jolt = (a, d, x) => { if (x < a || x > a + d) return 0; const u = (x - a) / d; return Math.exp(-u * 4) * Math.sin(u * Math.PI * 2.5); };
 
-// two-bone arm IK in torso space: the hand centre goes to (tx, ty, tz) (clamped to the arm's reach); elbows point
-// down, outwards and a bit back. Writes the upper arm / forearm (relative) quaternions, no allocation.
+// two-bone arm IK in torso space (shared/body.js armJoints): writes the upper arm / forearm (relative) quaternions, no allocation
+const _arm = [0, 0, 0, 0, 0, 0];
 function solveArm(upper, fore, side, tx, ty, tz) {
-  let dx = tx - side * SH_X, dy = ty - SH_Y, dz = tz;
-  let d = Math.hypot(dx, dy, dz);
-  const maxD = (ARM1 + ARM2) * 0.985, minD = 0.15;
-  if (d < 1e-4) { dx = 0; dy = -minD; dz = 0; d = minD; }
-  else if (d < minD) { const k = minD / d; dx *= k; dy *= k; dz *= k; d = minD; }
-  else if (d > maxD) { const k = maxD / d; dx *= k; dy *= k; dz *= k; d = maxD; }
-  const ux = dx / d, uy = dy / d, uz = dz / d;
-  const a = (ARM1 * ARM1 - ARM2 * ARM2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, ARM1 * ARM1 - a * a));
-  let px = side * 0.6, py = -1, pz = 0.5;
-  const dp = px * ux + py * uy + pz * uz;
-  px -= dp * ux; py -= dp * uy; pz -= dp * uz;
-  let pl = Math.hypot(px, py, pz);
-  if (pl < 1e-4) { px = side; py = 0; pz = 0; pl = 1; }
-  px /= pl; py /= pl; pz /= pl;
-  const ex = ux * a + px * h, ey = uy * a + py * h, ez = uz * a + pz * h;
+  const [ex, ey, ez, hx, hy, hz] = armJoints(side, tx, ty, tz, _arm);
   upper.quaternion.setFromUnitVectors(DOWN, _a.set(ex, ey, ez).normalize());
-  _qa.setFromUnitVectors(DOWN, _b.set(dx - ex, dy - ey, dz - ez).normalize());
+  _qa.setFromUnitVectors(DOWN, _b.set(hx - ex, hy - ey, hz - ez).normalize());
   fore.quaternion.copy(_qa).premultiply(_qb.copy(upper.quaternion).invert());
 }
 
@@ -1399,21 +1411,23 @@ export class PlayerModel {
   }
   build(team) {
     const part = (geo, parent, x = 0, y = 0, z = 0) => {
-      const m = new THREE.Mesh(geo, bodyMat);
+      const m = new THREE.Mesh(geo, bodyMats[team]);
       m.position.set(x, y, z); m.castShadow = true; parent.add(m);
       return m;
     };
     const grp = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
     const r = this.root;
-    this.body = grp(r);                                  // death stagger moves this, the root stays on the sim position
-    this.hips = grp(this.body, 0, 0.85, 0);
-    this.legL = grp(this.hips, -0.11, 0, 0); this.legR = grp(this.hips, 0.11, 0, 0);
+    this.body = grp(r); this.body.scale.setScalar(BODY);   // death stagger moves this, the root stays on the sim position
+    this.hips = grp(this.body, 0, STAND_HIP, 0);
+    this.legL = grp(this.hips, -HIP_X, 0, 0); this.legR = grp(this.hips, HIP_X, 0, 0);
     this.shinL = grp(this.legL, 0, -LEG1, 0); this.shinR = grp(this.legR, 0, -LEG1, 0);
     part(thighGeo(team, -1), this.legL); part(thighGeo(team, 1), this.legR);
     part(shinGeo(team), this.shinL); part(shinGeo(team), this.shinR);
-    this.torso = grp(this.body, 0, 0.85, 0);
+    this.footL = grp(this.shinL, 0, -LEG2, 0); this.footR = grp(this.shinR, 0, -LEG2, 0);
+    part(footGeo(team), this.footL); part(footGeo(team), this.footR);
+    this.torso = grp(this.body, 0, STAND_HIP, 0);
     this.chest = part(torsoGeo(team), this.torso);
-    this.head = grp(this.torso, 0, 0.66, 0);
+    this.head = grp(this.torso, 0, NECK, 0);
     part(headGeo(team), this.head);
     // arms: shoulders are joints on the torso, solved by IK onto the hand targets; `arms` (aim group, pivot at
     // the shoulder line) carries the weapon and is pitched with the view
@@ -1429,7 +1443,7 @@ export class PlayerModel {
   c4Back(show) {
     if (show && !this.c4back) {
       const c = this.c4back = gunInstance('c4');
-      c.position.set(0, 0.32, 0.31); c.rotation.x = Math.PI / 2;
+      c.position.set(0, 0.32, 0.3 * BULK); c.rotation.x = Math.PI / 2;
       c.traverse(o => { o.castShadow = false; });
       this.torso.add(c);
     }
@@ -1444,7 +1458,7 @@ export class PlayerModel {
       this.labelCanvas = document.createElement('canvas'); this.labelCanvas.width = 256; this.labelCanvas.height = 80;
       const tex = new THREE.CanvasTexture(this.labelCanvas); tex.colorSpace = THREE.SRGBColorSpace;
       this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-      this.label.scale.set(1.8, 0.56, 1); this.label.position.y = 2.32; this.label.renderOrder = 10;
+      this.label.scale.set(1.8, 0.56, 1); this.label.position.y = 2.36 * BODY; this.label.renderOrder = 10;
       this.root.add(this.label);
     }
     const c = this.labelCanvas, g = c.getContext('2d'), col = this.team === 'T' ? '#ffcf6b' : '#8cc7ff';
@@ -1513,7 +1527,7 @@ export class PlayerModel {
   shot() { this.shotT = 0; }
   muzzleWorld(v, left) {
     const g = left && this.gun2 ? this.gun2 : this.gun;
-    return g ? g.userData.muzzle.getWorldPosition(v) : this.root.getWorldPosition(v).add(new THREE.Vector3(0, 1.4, 0));
+    return g ? g.userData.muzzle.getWorldPosition(v) : this.root.getWorldPosition(v).add(new THREE.Vector3(0, 1.4 * BODY, 0));
   }
   // gun-mount space point -> torso space
   mountPt(x, y, z, out) { return out.set(x, y, z).applyMatrix4(this.gunMount.matrix).applyMatrix4(this.arms.matrix); }
@@ -1523,8 +1537,8 @@ export class PlayerModel {
     if (!st.alive) { this.updateDead(dt, st); return; }
     if (this.dead) this.revive();
     this.t += dt;
-    const sp = Math.min(1, st.speed / 5.5);
-    this.phase += dt * (st.speed * 1.9 + 0.01);
+    const sp = Math.min(1, st.speed / (5.5 * MOVE));
+    this.phase += dt * (st.speed * 1.9 / BODY + 0.01);
     const ph = this.phase, sph = Math.sin(ph), cph = Math.cos(ph);
     this.cr += ((st.crouch ? 1 : 0) - this.cr) * Math.min(1, dt * 12);
     const cr = this.cr;
@@ -1536,18 +1550,20 @@ export class PlayerModel {
 
     // legs: thigh swing + knee that lifts on the forward swing, deep knee bend when crouched
     const sw = sph * 0.55 * sp * (1 - 0.5 * cr);
-    const thc = CROUCH_TH * cr, knc = CROUCH_KN * cr;
-    const lift = sp * (1 - 0.6 * cr);
-    const knL = knc + lift * (0.15 + 0.95 * Math.max(0, cph)), knR = knc + lift * (0.15 + 0.95 * Math.max(0, -cph));
-    this.legL.rotation.set(thc + sw, 0, 0); this.legR.rotation.set(thc - sw, 0, 0);
+    // (standing still in a crouch the left knee is up and the right one near the floor; on the move the legs even out)
+    const kneel = KNEEL * cr * Math.max(0, 1 - sp * 2.5), lift = sp * (1 - 0.6 * cr);
+    const hipY = STAND_HIP + (CROUCH_HIP - STAND_HIP) * cr, thL = CROUCH_TH * cr + kneel, thR = CROUCH_TH * cr - kneel;
+    const knL = kneeBend(thL, hipY) + lift * (0.15 + 0.95 * Math.max(0, cph)), knR = kneeBend(thR, hipY) + lift * (0.15 + 0.95 * Math.max(0, -cph));
+    this.legL.rotation.set(thL + sw, 0, -SPLAY); this.legR.rotation.set(thR - sw, 0, SPLAY);
     this.shinL.rotation.x = -knL; this.shinR.rotation.x = -knR;
-    // hips sit so that the feet stay on the floor
-    const hipY = ANKLE + LEG1 * Math.cos(thc) + LEG2 * Math.cos(thc - knc) - 0.04 * sp * Math.abs(sph);
-    this.hips.position.y = this.torso.position.y = hipY;
+    // the feet stay level under a bent leg and roll with the step on the run
+    this.footL.rotation.x = (knL - thL - sw) * (1 - 0.45 * sp); this.footR.rotation.x = (knR - thR + sw) * (1 - 0.45 * sp);
+    this.hips.position.y = this.torso.position.y = hipY - 0.04 * sp * Math.abs(sph);
+    this.hips.position.z = this.torso.position.z = hipBack(cr);
     this.hips.rotation.y = -0.1 * sph * sp;
 
     // torso: counter-rotation to the hips while running, forward lean when crouched, flinch
-    const ty = 0.12 * sph * sp, tx = -0.22 * cr - 0.06 * sp * (1 - cr) + fl * 0.16, tz = 0.03 * cph * sp + fl * 0.07;
+    const ty = 0.12 * sph * sp, tx = -CROUCH_LEAN * cr - 0.06 * sp * (1 - cr) + fl * 0.16, tz = 0.03 * cph * sp + fl * 0.07;
     this.torso.rotation.set(tx, ty, tz);
     this.chest.scale.y = 1 + br * 0.008;
     this.head.rotation.set(Math.max(-0.9, Math.min(0.9, st.pitch * 0.6)) - tx * 0.6 + fl * 0.25, -ty * 0.5, 0);
@@ -1672,7 +1688,7 @@ export class PlayerModel {
   revive() {
     this.dead = false;
     this.body.position.set(0, 0, 0); this.body.rotation.set(0, 0, 0);
-    this.legL.rotation.set(0, 0, 0); this.legR.rotation.set(0, 0, 0);
+    this.legL.rotation.set(0, 0, 0); this.legR.rotation.set(0, 0, 0); this.hips.rotation.set(0, 0, 0);
     this.gunMount.visible = true;
     this.flinch = 0; this.cr = 0; this.push = null;
     if (this.label) this.label.visible = true;
@@ -1704,10 +1720,12 @@ export class PlayerModel {
     this.legL.rotation.set(thc - fd * 0.4 * e2 * sd, 0, -0.16 * e2 * (0.5 + sd));
     this.legR.rotation.set(thc - fd * 0.4 * e2 * (1 - sd), 0, 0.22 * e2 * (1.5 - sd));
     this.shinL.rotation.x = -knc * (0.8 + 0.4 * sd); this.shinR.rotation.x = -knc * (1.2 - 0.4 * sd);
+    this.footL.rotation.x = this.footR.rotation.x = -0.5 * e2 + (knc - thc) * (1 - e2);   // (limp, toes stretched)
     this.hips.rotation.set(0, 0, 0);
-    this.hips.position.y = this.torso.position.y = ANKLE + LEG1 * Math.cos(thc) + LEG2 * Math.cos(thc - knc);
-    this.body.position.set(this.dps * 0.3 * e1, 0, -this.dpf * 0.3 * e1);   // (y: see the lift below)
-    this.torso.rotation.set(-fd * 0.45 * e1 * (1 - e2) - 0.22 * this.dcr * (1 - e1), 0.3 * (sd - 0.5) * e2, this.dps * 0.4 * e2);
+    this.hips.position.y = this.torso.position.y = RIG.ANKLE + LEG1 * Math.cos(thc) + LEG2 * Math.cos(thc - knc);
+    this.hips.position.z = this.torso.position.z = hipBack(this.dcr) * (1 - e1);
+    this.body.position.set(this.dps * 0.3 * e1, 0, -this.dpf * 0.3 * e1).multiplyScalar(BODY);   // (y: see the lift below)
+    this.torso.rotation.set(-fd * 0.45 * e1 * (1 - e2) - CROUCH_LEAN * this.dcr * (1 - e1), 0.3 * (sd - 0.5) * e2, this.dps * 0.4 * e2);
     this.head.rotation.set((this.pushHs ? 0.7 * e1 : -fd * 0.3 * e1) * (1 - 0.6 * e2), 0.3 * (0.5 - sd) * e2, 0);
     this.chest.scale.y = 1;
     this.arms.rotation.set(0, 0, 0); this.arms.position.y = SH_Y;
@@ -1720,7 +1738,7 @@ export class PlayerModel {
     // the fall tips `body` about its feet (root.rotation.x would turn about the world X axis, not the facing)
     this.body.rotation.x = -fd * Math.PI / 2 * 0.985 * e2;
     // lie on the back / chest: lift by how far the rucksack / vest sticks out so nothing sinks into the floor
-    this.body.position.y = e2 * (fd > 0 ? 0.25 : 0.27);
+    this.body.position.y = BODY * e2 * (fd > 0 ? 0.25 : this.team === 'T' ? 0.31 : 0.28);
     this.root.position.y = st.y;
   }
 }

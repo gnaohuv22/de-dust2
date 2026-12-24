@@ -4,15 +4,21 @@
 //
 // userData: slide (cycles every shot, locks back empty, the draw racks it), mag (raked double-stack, leaves along the
 // grip axis: magDir), grip, muzzle, eject. Striker fired: no hammer.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, slide, grip, guard, trigger, magazine, rail, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('glock') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.188, slide: 0.186, height: 0.139 };
 
 const A = 0.37, GZ = 0.026, GY = -0.028, GH = 0.1;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'glock', hq);
+  if (m) return {
+    slide: m.slide, mag: m.mag, muzzle: [0, BORE, -0.152], eject: [0.015, 0.053, -0.044], fore: [-0.02, -0.06, 0.03],
+    ud: { grip: { y: -0.034, z: 0.0265, rx: -0.3, w: 0.034, h: 0.11, d: 0.056 }, magHand: [-0.008, -0.165, 0.038], magDir: [0, -Math.cos(0.315), Math.sin(0.315)] },
+  };
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#3a3934', 'metal'), poly = P.M('#262628', 'polymer'), dots = P.M('#d9d6c8', 'paint');

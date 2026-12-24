@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { buildWorld } from './world.js';
 import { runIdleWarm } from './idlewarm.js';
-import { PlayerModel, gunInstance, warmGun, hasGunTemplate } from './models.js';
+import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
+import { PlayerModel, gunInstance, warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
 import { ViewModel } from './viewmodel.js';
 import { Effects, SMOKE_FULL } from './effects.js';
 import { Sfx, say } from './audio.js';
@@ -14,6 +15,8 @@ import { TouchControls } from './touch.js';
 import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
+import { LEGACY_GROW } from '../shared/map-mesh.js';
+import { MOVE } from '../shared/body.js';
 import { PICKUP_RADIUS } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
 
@@ -54,7 +57,7 @@ function roomReverb(pos) {
 }
 
 export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, vmFov: 62, vol: 0.5, voice: true, name: '',
-  quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, fpsCap: '60' },
+  quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60' },
   JSON.parse(localStorage.getItem('csd2settings') || '{}'));
 delete settings.shadows;   // replaced by the graphics quality presets
 // crosshair settings (older saves only stored a colour in `ch`)
@@ -68,7 +71,7 @@ export const saveSettings = () => localStorage.setItem('csd2settings', JSON.stri
 // lights. normals: normal maps when available. aa: MSAA (needs a new match).
 export const QUALITY = {
   low: { shadows: 0, lights: false, normals: false, aa: false, maxPR: 1, holes: 64 },
-  medium: { shadows: 'static', lights: false, normals: true, aa: true, maxPR: 1, shadowSize: 2048 },
+  medium: { shadows: 'static', lights: false, normals: true, aa: true, maxPR: 1, shadowSize: 3072 },
   high: { shadows: 'dynamic', lights: true, normals: true, aa: true, maxPR: 1.5, shadowSize: 4096, shadowHz: 30 },
 };
 // first-person guns built (and their shaders compiled) while the match loads, then the rest in idle time, most bought first
@@ -79,11 +82,12 @@ const WARM_IDLE = ['p90', 'ak47', 'm4a4', 'm4a1s', 'awp', 'deagle', 'galil', 'fa
 export const WARM_GUNS = [...WARM_NOW, ...WARM_IDLE];
 const quality = () => QUALITY[settings.quality] || QUALITY.medium;
 
-// display refresh rate, measured while the menu is idle, so dynamic resolution knows what "smooth" means
+// display refresh rate, so dynamic resolution knows what "smooth" means: measured while the page still loads, hence from the short
+// gaps between animation frames, not from their average
 let displayHz = 60;
 {
-  let n = 0; const t0 = performance.now();
-  const count = (t) => { n++; if (t - t0 < 1000) requestAnimationFrame(count); else if (n > 20) displayHz = n * 1000 / (t - t0); };
+  const gaps = [], t0 = performance.now(); let last = 0;
+  const count = (t) => { if (last) gaps.push(t - last); last = t; if (t - t0 < 1500) requestAnimationFrame(count); else if (gaps.length > 12) displayHz = 1000 / gaps.sort((a, b) => a - b)[gaps.length >> 2]; };
   requestAnimationFrame(count);
 }
 
@@ -93,7 +97,7 @@ export class Game {
     this.canvas = document.getElementById('view');
     // MSAA is fixed when the WebGL context is created, so it follows the quality chosen at match start
     const r = this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: quality().aa, powerPreference: 'high-performance' });
-    this.dynScale = 1; this.slowN = 0; this.fastN = 0; this.raisedAt = -99; this.noRaiseUntil = 0;
+    this.dynScale = 1; this.slowN = 0; this.fastN = 0; this.raisedAt = -99; this.noRaiseUntil = 0; this.noLowerUntil = 0; this.lowFrom = null;
     r.autoClear = false;
     r.outputColorSpace = THREE.SRGBColorSpace;
     this.scene = new THREE.Scene();
@@ -573,7 +577,7 @@ export class Game {
   applyGraphics(bake = true) {
     const r = this.renderer, Q = quality(), sun = this.world.sun;
     if (this.fx) { this.fx.smokeLow = Q === QUALITY.low; this.fx.setHoleCap(Q.holes || 160); }   // fewer puffs per smoke cloud (new clouds), fewer holes on Low
-    this.applyResolution();
+    this.applyResolution(); setPlayerContrast(settings.playerContrast);
     const type = Q.shadows === 'dynamic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;   // static map shadows: 4-tap filtering hides the stair-stepped edges for a few % of fill cost
     const recompile = r.shadowMap.enabled !== !!Q.shadows || r.shadowMap.type !== type;
     r.shadowMap.enabled = !!Q.shadows;
@@ -607,20 +611,26 @@ export class Game {
     for (const o of hidden) o.visible = true;
   }
   // dynamic resolution: lower the render scale while the frame rate stays under the display rate and
-  // creep back up when there is headroom (stop trying for a while if going up drops frames right away)
+  // creep back up when there is headroom (stop trying for a while if going up drops frames right away). Two steps down that bring
+  // no frames: the processor sets the pace, not the graphics card, so the sharp picture comes back for the next half minute
   autoResolution(fps) {
     if (!settings.dynRes) { if (this.dynScale !== 1) { this.dynScale = 1; this.applyResolution(); } return; }
     if (this.time < 4 || document.hidden) return;   // shaders are still compiling during the first seconds
     const target = Math.min(60, displayHz);
     if (fps < target * 0.88) {
       this.fastN = 0;
-      if (++this.slowN >= 2 && this.dynScale > 0.5) {
-        this.slowN = 0;
+      if (++this.slowN >= 2 && this.time > this.noLowerUntil) {
+        this.slowN = 0; this.lowFrom ||= { scale: this.dynScale, fps };
+        if (this.lowFrom.scale - this.dynScale > 0.15) {
+          if (fps < this.lowFrom.fps * 1.08) { this.dynScale = this.lowFrom.scale; this.lowFrom = null; this.noLowerUntil = this.time + 30; this.applyResolution(); return; }
+          this.lowFrom = { scale: this.dynScale, fps };
+        }
+        if (this.dynScale <= 0.5) return;
         if (this.time - this.raisedAt < 5) this.noRaiseUntil = this.time + 60;
         this.dynScale = Math.max(0.5, +(this.dynScale - 0.1).toFixed(2)); this.applyResolution();
       }
     } else {
-      this.slowN = 0;
+      this.slowN = 0; this.lowFrom = null;
       if (fps >= target * 0.97 && ++this.fastN >= 16 && this.dynScale < 1 && this.time > this.noRaiseUntil) {
         this.fastN = 0; this.raisedAt = this.time;
         this.dynScale = Math.min(1, +(this.dynScale + 0.05).toFixed(2)); this.applyResolution();
@@ -631,9 +641,12 @@ export class Game {
   // one-time hint (never an automatic preset change): frames have stayed well under the target for ~8 s with the render
   // scale already at its floor (or dynamic resolution off), on Medium / High
   slowHint(fps) {
+    if (!Game.slowJsTold && !settings.slowJsOk && this.time > 6 && !document.hidden && !this.ui && interpreted()) {   // (once per visit)
+      Game.slowJsTold = true; this.hud.notice(SLOW_JS, this.time, 8); this.hud.chat(`<i style="color:#f0c674">${SLOW_JS} ${SLOW_JS_FIX}</i>`);
+    }
     if (settings.slowHintShown || settings.quality === 'low' || this.time < 10 || document.hidden || this.ui) { this.slowSec = 0; return; }
     const target = Math.min(60, displayHz);
-    const floor = !settings.dynRes || this.dynScale <= 0.5 + 1e-6;
+    const floor = !settings.dynRes || this.dynScale <= 0.5 + 1e-6 || this.time < this.noLowerUntil;
     this.slowSec = fps < target * 0.75 && floor ? this.slowSec + 0.5 : Math.max(0, this.slowSec - 1);
     if (this.slowSec < 8) return;
     settings.slowHintShown = true; saveSettings();
@@ -655,7 +668,8 @@ export class Game {
       if (since < FRAME - 1) return;
       this.capT = since < FRAME * 2 ? this.capT + FRAME : wall;
     }
-    const dt = Math.max(0, Math.min(0.05, (now - this.last) / 1000));   // rAF time can be slightly behind performance.now()
+    const real = Math.max(0, Math.min(0.25, (now - this.last) / 1000));   // rAF time can be slightly behind performance.now()
+    const dt = real * (this.conn.rate ?? 1);   // (offline on a machine too slow to simulate in real time: everything slows down together)
     this.last = now; this.time += dt;
     // frame rate from the wall clock (dt is clamped, so summing it would read 20 fps on a slow machine)
     this.fpsN++; this.fpsT ??= wall;
@@ -667,7 +681,7 @@ export class Game {
       this.fpsT = wall; this.fpsN = 0;
     }
 
-    for (const m of this.conn.poll(dt)) {
+    for (const m of this.conn.poll(real)) {
       if (m.t === 'ev') for (const e of m.list) this.onEvent(e);
       else if (m.t === 'snap') this.onSnap(m);
       else if (m.t === 'disconnected') { this.hud.center('Disconnected from server', 5, this.time); setTimeout(() => this.exit(), 2500); this.running = false; return; }
@@ -806,7 +820,7 @@ export class Game {
       const bodies = this.otherBodies();   // (player collision: the other living players where we see them)
       while (rem > 1e-4) { const st = Math.min(rem, 1 / 120); moveBody(b, { x: wx, z: wz, speed: wx || wz ? speed : 0, jump: jump && rem === dt }, st); pushOutOfBodies(b, bodies); rem -= st; if (b.landed > 6) this.sfx.land(null, floorSurfaceAt(b.x, b.z, b.y)); }
       const hs = Math.hypot(b.vx, b.vz);
-      if (b.onGround && hs > 3.2 && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc = 0; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
+      if (b.onGround && hs > 3.4 * MOVE && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > 2.4) { this.stepAcc %= 2.4; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
     }
     // eye height & step smoothing
     this.eye += (eyeHeight(crouch) - this.eye) * Math.min(1, dt * 12);
@@ -814,7 +828,7 @@ export class Game {
     // (the view only: a step up eases in, and so does a grounded step down of at most stepH, e.g. the risers of the Lower Tunnels
     // stairs; a drop off a ledge (airborne) still follows the body at once)
     const dv = b.y - this.viewY;
-    if (b.onGround && (dv > 0 ? dv < 1.2 : -dv <= PHYS.stepH)) this.viewY += dv * Math.min(1, dt * 16);
+    if (b.onGround && (dv > 0 ? dv < 1.2 : -dv <= PHYS.stepH * MOVE)) this.viewY += dv * Math.min(1, dt * 16 * MOVE);   // (steps come MOVE times as fast: without it the view snaps down on stairs)
     else this.viewY = b.y;
     // recoil recovery mirrors the sim
     if (this.time - this.lastShotT > punchRecoverAfter(W)) { const k = Math.exp(-dt * 7); this.punchP *= k; this.punchY *= k; }
@@ -871,10 +885,16 @@ export class Game {
       const iv = !isMe && p.alive && this.conn.view ? this.conn.view.sample(p.id) : null;
       if (iv) { m.root.position.set(iv.x, iv.y, iv.z); m.root.rotation.y = iv.yaw; }
       else {
-        const tgt = this.tmpV.set(p.x, p.y, p.z);
+        // the easing trails a runner by its time constant: aim ahead by it, so the drawn body and the (thin) hitbox stay together
+        const lead = !p.alive || isMe ? 0 : dt > 1e-4 ? dt / Math.expm1(dt * 18) : 1 / 18;
+        const tgt = this.tmpV.set(p.x + p.vx * lead, p.y, p.z + p.vz * lead);
         const dist = m.root.position.distanceTo(tgt);
         if (dist > 4 || isMe) m.root.position.copy(tgt);
-        else m.root.position.lerp(tgt, 1 - Math.exp(-dt * 18));
+        else {
+          const y = m.root.position.y;
+          m.root.position.lerp(tgt, 1 - Math.exp(-dt * 18));
+          m.root.position.y = y + (p.y - y) * (1 - Math.exp(-dt * 30));   // (no lead for the height, steps and landings would overshoot: a faster easing)
+        }
         if (p.alive) m.root.rotation.y += wrapAngle(p.yaw - m.root.rotation.y) * Math.min(1, dt * 18);
       }
       const speed = Math.hypot(p.vx, p.vz);
@@ -886,9 +906,9 @@ export class Game {
       m.setWeapon(p.w);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, primed: p.pr, hp: p.hp });
       if (m.label && p.team === me.team && !this.dm()) m.setInfo(gearText(p), p.alive ? p.hp : 0);
-      if (!isMe && p.alive && speed > 3.3 && !p.crouch) {
+      if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
         m.stepAcc += speed * dt;
-        if (m.stepAcc > 2.4) { m.stepAcc = 0; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
+        if (m.stepAcc > 2.4) { m.stepAcc %= 2.4; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
       }
     }
     for (const [id, m] of this.models) if (!seen.has(id)) { this.scene.remove(m.root); m.dispose(); this.models.delete(id); }
@@ -977,15 +997,15 @@ export class Game {
       else if (!this.bombSpotted) {
         const bp = [s.bomb.x, s.bomb.y + 0.15, s.bomb.z];
         this.bombSpotted = eyes.some(p => {
-          const a = [p.x, p.y + 1.6, p.z], dx = bp[0] - a[0], dy = bp[1] - a[1], dz = bp[2] - a[2], d = Math.hypot(dx, dy, dz);
-          return d < 25 && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d);
+          const a = [p.x, p.y + PHYS.eyeStand, p.z], dx = bp[0] - a[0], dy = bp[1] - a[1], dz = bp[2] - a[2], d = Math.hypot(dx, dy, dz);
+          return d < 25 * LEGACY_GROW && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d);
         });
       }
       this.hud.bombSpotted = this.bombSpotted;
       for (const q of s.players) {
         if (!q.alive || (this.dm() ? q.id === this.myId : q.team === me.team)) continue;
         for (const p of eyes) {
-          const a = [p.x, p.y + 1.6, p.z], bq = [q.x, q.y + 1.3, q.z];
+          const a = [p.x, p.y + PHYS.eyeStand, p.z], bq = [q.x, q.y + PHYS.eyeStand * 0.8, q.z];
           const dx = bq[0] - a[0], dy = bq[1] - a[1], dz = bq[2] - a[2], d = Math.hypot(dx, dy, dz);
           if (raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d)) continue;
           if ((s.smokes || []).some(k => smokeSolid(k.age, k.left) && smokeSegBlocks(a, bq, k))) continue;
@@ -1002,8 +1022,8 @@ export class Game {
     if (me.team !== 'CT' || s.phase === 'freeze') { this.c4Seen = null; this.hud.c4Seen = null; return; }
     const planted = s.bomb && s.bomb.st === 'planted';
     const sees = (x, y, z) => eyes.some(p => {
-      const a = [p.x, p.y + 1.6, p.z], b = [x, y, z], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz);
-      return d < 25 && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d) && !(s.smokes || []).some(k => smokeSolid(k.age, k.left) && smokeSegBlocks(a, b, k));
+      const a = [p.x, p.y + PHYS.eyeStand, p.z], b = [x, y, z], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz);
+      return d < 25 * LEGACY_GROW && !raycast(a[0], a[1], a[2], dx / d, dy / d, dz / d, d) && !(s.smokes || []).some(k => smokeSolid(k.age, k.left) && smokeSegBlocks(a, b, k));
     });
     let pos = null;
     if (planted) { if (sees(s.bomb.x, s.bomb.y + 0.15, s.bomb.z)) pos = s.bomb; }
@@ -1229,7 +1249,7 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ events
-  posOf(id) { const p = this.players.get(id); return p ? [p.x, p.y + 1.5, p.z] : null; }
+  posOf(id) { const p = this.players.get(id); return p ? [p.x, p.y + PHYS.eyeStand, p.z] : null; }
   onEvent(e) {
     const me = this.me, t = this.time, hud = this.hud, mine = e.id === this.myId;
     const voice = settings.voice;
@@ -1406,7 +1426,8 @@ export class Game {
         break;
       }
       case 'plant_start': this.sfx.keypad(mine ? null : this.posOf(e.id)); break;
-      case 'planted': this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.lastBombBeep = Infinity; break;
+      case 'planted': if (e.post) { const q = this.players.get(e.id); hud.chat(`<i style="color:#aaa">${escapeHtml(q ? q.name : '?')} planted the bomb after the round</i>`); break; }
+        this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.lastBombBeep = Infinity; break;
       case 'defuse_start': this.sfx.defuse(mine ? null : this.posOf(e.id)); if (!mine && me && me.team === 'T') hud.center('<small>The bomb is being defused!</small>', 1.5, t); break;
       case 'defused': this.defuser = e.id; hud.center('<span style="color:#7fb8ff">THE BOMB HAS BEEN DEFUSED</span>', 3, t); if (voice) say('The bomb has been defused'); break;
       case 'explode': {
@@ -1443,6 +1464,7 @@ export class Game {
         break;
       }
       case 'chat': if (!e.tm || (me && me.team === e.team)) { hud.chatMsg(e); if (e.co && voice && e.id !== this.myId) say(e.text); } break;   // (co: a bot callout, spoken)   // (tm: team-only lines, e.g. drop requests)
+      case 'money': if (e.id === this.myId) for (const [amt, why] of e.items) hud.chat(`<span style="color:${amt > 0 ? '#9be07a' : amt < 0 ? '#ff6b5b' : '#bbb'}">${amt < 0 ? '-' : '+'}$${Math.abs(amt)}</span>: ${escapeHtml(why)}`); break;
       case 'dropreq': if (mine && !e.by) hud.notice(`No teammate can afford to drop you a gun (${WEAPONS[e.w]?.name || '?'})`, t, 2.5); break;
       case 'join': if (!e.bot) hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} joined ${e.team}</i>`); break;
       case 'leave': hud.chat(`<i style="color:#aaa">${escapeHtml(e.name)} left</i>`); break;
@@ -1509,6 +1531,8 @@ export class Game {
     try { document.exitPointerLock(); } catch { /* ignore */ }
     try { this.sfx.ctx.close(); } catch { /* ignore */ }
     this.fx.dispose();
+    this.world.dispose();
+    this.vm.dispose();   // the first-person arms and guns: a renderer does not free shared textures itself
     this.renderer.dispose();
     this.onExit && this.onExit();
   }

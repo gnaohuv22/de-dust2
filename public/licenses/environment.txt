@@ -1,0 +1,23 @@
+Environment textures, models and sky (public/assets/env)
+
+All source files are CC0 1.0 (public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/).
+They were recoloured, combined and resized by tools/bake-map-textures.py and tools/bake-map-props.py.
+
+Poly Haven (https://polyhaven.com)
+  yellow_plaster         Rob Tuytel                          https://polyhaven.com/a/yellow_plaster
+  sandstone_blocks_05    Rob Tuytel                          https://polyhaven.com/a/sandstone_blocks_05
+  green_metal_rust       Rob Tuytel                          https://polyhaven.com/a/green_metal_rust
+  gravelly_sand          Dario Barresi                       https://polyhaven.com/a/gravelly_sand
+  wood_planks            Amal Kumar                          https://polyhaven.com/a/wood_planks
+  pavement_02            Charlotte Baglioni, Dario Barresi   https://polyhaven.com/a/pavement_02
+  qwantani_noon_puresky  Greg Zaal, Jarod Guest              https://polyhaven.com/a/qwantani_noon_puresky
+  barrel_03              Serhii Khromov                      https://polyhaven.com/a/barrel_03
+  large_castle_door      Tina                                https://polyhaven.com/a/large_castle_door
+  covered_car            MP                                  https://polyhaven.com/a/covered_car
+
+OpenGameArt (https://opengameart.org)
+  Palm Tree v2           Yughues (Nobiax)                    https://opengameart.org/content/palm-tree-v2
+  Simple Sandbags        JamesWhite                          https://opengameart.org/content/simple-sandbags
+
+Not CC0: these files also contain parts of the original map textures (public/assets/dust2/textures) and stay under their terms:
+  the graffiti, site marks and signs in tex/mark*_d.webp and tex/gate23, 26, 28, 29, 30_d.webp, and the cliff's colours in tex/rock_d.webp.

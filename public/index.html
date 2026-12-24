@@ -296,6 +296,10 @@
   .mm-shell { position: relative; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding: clamp(16px, 3vh, 40px) clamp(20px, 3.6vw, 64px) 0; }
   .mm-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
   .mm-logo { display: flex; align-items: center; gap: 16px; }
+  .mm-slow { display: flex; align-items: flex-start; gap: 12px; max-width: 520px; padding: 10px 10px 10px 14px; background: rgba(48,22,10,0.92); border: 1px solid rgba(255,150,80,0.5); border-left: 3px solid #ff8a4a; border-radius: 2px; font-size: 13px; line-height: 1.45; color: var(--ink); }
+  .mm-slow[hidden] { display: none; }
+  .mm-slow p { margin: 0; } .mm-slow b { display: block; color: #ffc49a; }
+  .mm-slow button { flex: none; width: 24px; height: 24px; padding: 0; background: rgba(255,255,255,0.08); color: var(--ink); border-radius: 50%; font-size: 11px; }
   .mm-emblem { width: clamp(52px, 7.4vh, 76px); height: auto; flex: none; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.6)); }
   .mm-wordmark { line-height: .9; }
   .mm-wordmark b { display: block; font: 900 clamp(42px, 8.2vh, 76px)/.9 Impact, 'Arial Black', 'Segoe UI', sans-serif; letter-spacing: .06em; color: var(--ink);
@@ -486,6 +490,7 @@
         </svg>
         <div class="mm-wordmark"><b>DUST<i>II</i></b><span>Bomb defusal &middot; bots + LAN</span></div>
       </div>
+      <div class="mm-slow" id="mmSlow" role="status" hidden><p><b></b><span></span></p><button type="button" title="Do not show this again" aria-label="Do not show this again">&#10005;</button></div>
       <div class="mm-now" id="mmNow" aria-hidden="true">Now showing<b>&nbsp;</b></div>
     </header>
 
@@ -544,7 +549,7 @@
           <div class="mm-field"><label for="modeSel">Mode</label><select id="modeSel"><option value="classic" selected>Classic (bomb defusal)</option><option value="dm">Deathmatch (free-for-all)</option></select></div>
           <div class="mm-field"><label for="quotaSel">Players / team</label><select id="quotaSel"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
           <div class="mm-field"><label for="diffSel">Bot difficulty</label><select id="diffSel"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select></div>
-          <div class="mm-field"><label for="roundsSel">Match length</label><select id="roundsSel"><option value="6">Quick (6 rounds)</option><option value="16" selected>Short (MR8 · 16 rounds)</option><option value="30">Standard (MR15 · 30 rounds)</option></select></div>
+          <div class="mm-field"><label for="roundsSel">Match length</label><select id="roundsSel"><option value="6">Quick (6 rounds)</option><option value="16" selected>Short (MR8 · 16 rounds)</option><option value="24">Competitive (MR12 · 24 rounds)</option><option value="30">Long (MR15 · 30 rounds)</option></select></div>
           <div class="mm-field"><label for="mmQuality">Graphics</label><select id="mmQuality" data-set="quality"><option value="low">Low (fastest)</option><option value="medium">Medium</option><option value="high">High</option></select></div>
           <div class="mm-field sens"><label for="mmSens">Sensitivity</label><input id="mmSens" type="range" data-set="sens" min="0.1" max="6" step="0.05"><input type="number" data-set="sens" min="0.05" max="20" step="0.01" aria-label="Sensitivity value"><span class="note" data-show="cm360"></span></div>
         </section>
@@ -588,6 +593,7 @@
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
+      <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
       <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">every one of your bullets leaves a tracer and a hit marker</span></div>
     </div>
   </div>
@@ -662,6 +668,7 @@
       <div class="row"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"><span class="note">lowers the render scale by itself when the frame rate drops below 60</span></div>
       <div class="row"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select><span class="note">uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery</span></div>
       <h2>Game</h2>
+      <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
       <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">every one of your bullets leaves a tracer and a hit marker</span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>

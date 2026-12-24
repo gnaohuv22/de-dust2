@@ -2,8 +2,11 @@
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { RUN_SPEED, BODY } from './body.js';
+import { LEGACY_GROW, STEP_HEIGHT, floorLevels } from './map-mesh.js';
+import { PROPS } from './props.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
 const DEG = Math.PI / 180;
@@ -12,7 +15,7 @@ const BOT_NAMES = ['Albert', 'Crusher', 'Dusty', 'Elvis', 'Finn', 'Gunner', 'Han
 
 export const DEFAULTS = {
   freezeTime: 15, roundTime: 115, bombTime: 40, plantTime: 3.2, defuseTime: 10, defuseKitTime: 5,
-  buyTime: 20, roundEndDelay: 5, maxRounds: 16, startMoney: 800, maxMoney: 16000,
+  buyTime: 20, roundEndDelay: 7, maxRounds: 16, startMoney: 800, maxMoney: 16000,
   quota: 5, difficulty: 'normal', friendlyFire: false, nadeFriendlyFire: true,   // (nadeFriendlyFire: HE and fire hurt teammates too; bullets / knife follow friendlyFire)
   otRounds: 6, otMoney: 10000,   // overtime: MR3 periods with $10,000 at the start of every OT half (otRounds 0 = a draw stays a draw)
   penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
@@ -22,6 +25,20 @@ export const DEFAULTS = {
   mode: 'classic', dmTime: 600, dmRespawn: 2, dmBuyTime: 15, dmFreeze: 5,
 };
 export const MODES = ['classic', 'dm'];
+
+// Round money by match length (a half = maxRounds / 2). A lost round pays lossBase + lossStep x the team's loss count (at most
+// lossMax); the count starts each half at startLosses, goes up by one per loss and down by one per win.
+//   standard  CS2 Competitive / Premier (MR12; MR15 too): losing the pistol round pays $1,900, then up to $3,400
+//   short     halves of 5-8 rounds, like Valve's Short Competitive: the count starts at 2 ($2,400), one save is enough to recover
+//   quick     halves of 1-4 rounds: no room to save at all, so a lost pistol round already pays for a rifle and armour
+const ECONOMY = {
+  standard: { id: 'standard', win: 3250, winBomb: 3500, lossBase: 1400, lossStep: 500, lossMax: 4, startLosses: 1 },
+  short: { id: 'short', win: 3250, winBomb: 3500, lossBase: 1400, lossStep: 500, lossMax: 4, startLosses: 2 },
+  quick: { id: 'quick', win: 4000, winBomb: 4250, lossBase: 3600, lossStep: 500, lossMax: 1, startLosses: 0 },
+};
+export const PLANT_LOSS_BONUS = 600;   // every T, when the round is lost with the bomb planted
+export const CT_KILL_BONUS = 50;       // every CT, per Terrorist the team eliminated (win or lose)
+export const economyFor = (maxRounds) => { const h = Math.floor(maxRounds / 2); return h <= 4 ? ECONOMY.quick : h <= 8 ? ECONOMY.short : ECONOMY.standard; };
 
 const defaultPistol = (team) => team === 'T' ? 'glock' : 'usp';
 // burst = this gun's fire-mode toggle (Glock / FAMAS); it travels with the weapon when dropped
@@ -40,11 +57,18 @@ function smokeDropAt(x, y, z) {
   return SMOKE.drop;
 }
 
+// The 1 m cells whose centre a prop stands on, and whether a point is close to a prop at all (fires, below)
+const propCells = new Set(), nearProp = (x, z) => PROPS.some(p => Math.abs(p.x - x) < 3.2 && Math.abs(p.z - z) < 3.2);
+for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const x = Math.floor(p.x) + i, z = Math.floor(p.z) + k; if (floorLevels(x + 0.5, z + 0.5).some(l => l.material >= 40)) propCells.add(z * SIZE + x); }
+
+const FIRE_RAYS = [0.35, STEP_HEIGHT + 0.05];   // heights at which flames spread (fireCells)
+
 export class Sim {
   constructor(opts = {}) {
     this.cfg = { ...DEFAULTS, ...opts };
     if (!MODES.includes(this.cfg.mode)) this.cfg.mode = 'classic';
     if (this.dm()) this.cfg.friendlyFire = true;   // (everyone is an enemy: bullets hit anyone)
+    this.eco = economyFor(this.cfg.maxRounds);
     this.players = new Map();
     this.events = [];
     this.time = 0;
@@ -53,7 +77,7 @@ export class Sim {
     this.phaseEnd = 0;
     this.roundNum = 0;
     this.score = { T: 0, CT: 0 };
-    this.lossStreak = { T: 0, CT: 0 };
+    this.resetLosses();
     this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;   // overtime period (0 = regulation), score when it began, first round after the last side swap
     this.bomb = null;
     this.drops = [];
@@ -142,7 +166,7 @@ export class Sim {
   // ------------------------------------------------------------- match/round flow
   startMatch() {
     this.score = { T: 0, CT: 0 };
-    this.lossStreak = { T: 0, CT: 0 };
+    this.resetLosses();
     this.roundNum = 0;
     this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;
     for (const p of this.players.values()) {
@@ -156,6 +180,7 @@ export class Sim {
   startRound() {
     this.roundNum++;
     this.bomb = null;
+    this.tDown = 0;   // Terrorists eliminated by the CTs this round (CT_KILL_BONUS)
     this.drops = [];
     this.nades = []; this.smokes = []; this.fires = [];
     this.phase = 'freeze';
@@ -193,7 +218,7 @@ export class Sim {
     }
     p.alive = true; p.hp = 100; p.c4 = false; p.bought = [];   // purchase log: what can still be refunded
     p.spawnT = this.time; p.respawnAt = 0;
-    if (this.dm()) { p.armor = 100; p.helmet = true; }   // (Deathmatch: every spawn comes with kevlar + helmet)
+    if (this.dm()) { p.armor = 100; p.helmet = true; this.dmGiveKit(p); }   // (Deathmatch: every spawn comes with kevlar + helmet and the last chosen loadout)
     const [x, z] = spot;
     p.pos = { x, y: groundAt(x, z, PHYS.radius, heightAt(x, z)), z };
     p.vel = { x: 0, y: 0, z: 0 }; p.onGround = true;
@@ -208,6 +233,21 @@ export class Sim {
     if (late && p.brain) p.brain.roundStart(0);
   }
 
+  // lossStreak = how the teams are doing (bots read it), lossCount = the economy's counter, lastLoss = what the last lost round paid
+  resetLosses() {
+    const n = this.eco.startLosses;
+    this.lossStreak = { T: 0, CT: 0 }; this.lossCount = { T: n, CT: n }; this.lastLoss = { T: 0, CT: 0 };
+  }
+  // Money for a player with the reasons, like the CS chat lines ("+$300: Award for ..."): items = [[amount, text], ...].
+  // Only humans get the chat event (bots have no chat feed to read)
+  award(p, amt, why) {
+    p.money = Math.max(0, Math.min(this.cfg.maxMoney, p.money + amt));
+    this.moneyNote(p, [[amt, why]]);
+  }
+  moneyNote(p, items) { if (!p.bot && items.length) this.emit({ type: 'money', id: p.id, items }); }
+  // what the team's next lost round pays each player
+  lossPay(team) { const E = this.eco; return E.lossBase + E.lossStep * Math.min(E.lossMax, this.lossCount[team]); }
+
   endRound(winner, reason) {
     if (this.phase !== 'live' && this.phase !== 'freeze') return;
     this.phase = 'post';
@@ -216,18 +256,28 @@ export class Sim {
     const loser = winner === 'T' ? 'CT' : 'T';
     this.lossStreak[winner] = Math.max(0, this.lossStreak[winner] - 1);
     this.lossStreak[loser] = Math.min(this.lossStreak[loser] + 1, 5);
-    const winMoney = reason === 'bomb' || reason === 'defuse' ? 3500 : 3250;
-    const lossMoney = 1400 + 500 * (this.lossStreak[loser] - 1);
+    const winMoney = reason === 'bomb' || reason === 'defuse' ? this.eco.winBomb : this.eco.win;
+    const lossMoney = this.lastLoss[loser] = this.lossPay(loser);
+    this.lossCount[loser] = Math.min(this.lossCount[loser] + 1, this.eco.lossMax);
+    this.lossCount[winner] = Math.max(0, this.lossCount[winner] - 1);
     const pay = {};   // what every player gets for the round (shown on the round-end panel)
+    const WIN_WHY = { elim: 'eliminating the enemy team', bomb: 'the bomb detonating', defuse: 'defusing the bomb', time: 'running down the clock' };
     for (const p of this.players.values()) {
-      let m;
-      if (p.team === winner) m = winMoney;
+      const items = [];
+      if (p.team === winner) items.push([winMoney, 'Team award for winning by ' + WIN_WHY[reason]]);
       // CS rule: Ts still alive when the clock runs out (no plant) saved their guns and get no loss bonus
-      else if (reason === 'time' && p.team === 'T' && p.alive) m = 0;
-      else m = lossMoney + (p.team === 'T' && this.bomb ? 800 : 0);
+      else if (reason === 'time' && p.team === 'T' && p.alive) items.push([0, 'No income for surviving the time-out without a plant']);
+      else {
+        items.push([lossMoney, 'Income for losing the round']);
+        if (p.team === 'T' && this.bomb) items.push([PLANT_LOSS_BONUS, 'Team award for planting the bomb']);
+      }
+      if (p.team === 'CT' && this.tDown) items.push([CT_KILL_BONUS * this.tDown, `Team award for eliminating ${this.tDown} Terrorist${this.tDown > 1 ? 's' : ''}`]);
+      const m = items.reduce((a, x) => a + x[0], 0);
       pay[p.id] = m;
       p.money = Math.min(p.money + m, this.cfg.maxMoney);
-      p.planting = 0; p.defusing = 0; p.rounds++;
+      this.moneyNote(p, items);
+      p.defusing = 0; p.rounds++;
+      if (p.team !== 'T') p.planting = 0;   // (a plant under way goes on: the C4 can still be planted after the round, for the planter's award)
     }
     // MVP like CS: the planter of a bomb that goes off, the defuser, else the winner with the most kills this round
     let mvp = reason === 'bomb' ? (this.bomb && this.bomb.planter) || 0 : reason === 'defuse' ? (this.bomb && this.bomb.defuser) || 0 : 0;
@@ -239,7 +289,7 @@ export class Sim {
     this.emit({ type: 'round_end', winner, reason, score: { ...this.score }, mvp, mvpKills: mp ? mp.killsRound : 0, pay });
   }
 
-  // Match format. Regulation: cfg.maxRounds rounds (MR15 = 30), sides swap at half, first past half wins. A draw goes
+  // Match format. Regulation: cfg.maxRounds rounds (MR12 = 24), sides swap at half, first past half wins. A draw goes
   // to overtime periods of cfg.otRounds (MR3 = 6 rounds, sides swap after 3, everyone gets cfg.otMoney and a fresh
   // loadout at the start of each OT half, first to 4 of the period wins, 3-3 means another period). Round numbers keep
   // counting through overtime; the period's own score is score - otBase.
@@ -285,7 +335,7 @@ export class Sim {
       this.otBase = { T: this.otBase.CT, CT: this.otBase.T };
       this.swapRound = this.roundNum + 1;   // bots forget the opponent they read in the previous half
     }
-    this.lossStreak = { T: 0, CT: 0 };
+    this.resetLosses();
   }
 
   // Deathmatch spawn: the candidate spot (both spawns, the sites' hold spots) farthest from every living player, skipping any a
@@ -305,9 +355,9 @@ export class Sim {
       let near = Infinity, seen = false;
       for (const q of live) {
         near = Math.min(near, Math.hypot(q.pos.x - x, q.pos.z - z));
-        if (!seen && Math.hypot(q.pos.x - x, q.pos.z - z) < 60 && this.los([q.pos.x, q.pos.y + 1.6, q.pos.z], [x, y + 1.4, z])) seen = true;
+        if (!seen && Math.hypot(q.pos.x - x, q.pos.z - z) < 87 && this.los([q.pos.x, q.pos.y + 1.6 * BODY, q.pos.z], [x, y + 1.4 * BODY, z])) seen = true;
       }
-      const sc = Math.min(near, 40) - (seen ? 50 : 0) + Math.random() * 8;
+      const sc = Math.min(near, 58) - (seen ? 72 : 0) + Math.random() * 11;
       if (sc > bestSc) { bestSc = sc; best = s; }
     }
     return best ? [best[0], best[1]] : SPAWNS[p.team][0];
@@ -411,6 +461,7 @@ export class Sim {
       p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost });
       if (!p.nadeSel) p.nadeSel = item;
       this.emit({ type: 'buy', id: p.id, item, slot: 0 });
+      this.dmKeepKit(p);
       return true;
     }
     if (W && W.price) {
@@ -439,7 +490,25 @@ export class Sim {
       if (item === 'defuser') p.defuser = true;
     } else return false;
     this.emit({ type: 'buy', id: p.id, item, slot: W ? W.slot : 0 });
+    this.dmKeepKit(p);
     return true;
+  }
+  // Deathmatch: the loadout a player chose is remembered and given back on every respawn (no need to buy again).
+  // Taken from what the player holds right after a buy / refund in the buy window (a gun picked up later does not count)
+  dmKeepKit(p) {
+    if (!this.dm()) return;
+    const T = p.team, i2 = p.inv[2] && p.inv[2].id;
+    p.dmKit = { 1: p.inv[1] ? p.inv[1].id : null, 2: i2 && i2 !== defaultPistol(T) ? i2 : null, nades: { ...p.nades }, team: T };
+  }
+  dmGiveKit(p) {
+    const K = p.dmKit, ph = this.dmPhase();
+    if (!K || K.team !== p.team) return;   // (a side switch: the old side's guns are not ours)
+    for (const s of [1, 2]) if (K[s] && dmAllowed(K[s], ph)) p.inv[s] = newWeapon(K[s]);
+    p.nades = {};
+    let n = 0;
+    for (const [id, c] of Object.entries(K.nades)) { const k = Math.min(c, MAX_GRENADES - n); if (k > 0) { p.nades[id] = k; n += k; } }
+    p.nadeSel = this.pickNade(p);
+    p.slot = p.inv[1] ? 1 : 2;
   }
 
   // Refund something bought this round (right-click in the buy menu, like CS): only while buying is still
@@ -481,6 +550,7 @@ export class Sim {
     p.money = Math.min(this.cfg.maxMoney, p.money + b.cost);
     p.bought.splice(k, 1);
     this.emit({ type: 'sell', id: p.id, item });
+    this.dmKeepKit(p);
     return true;
   }
 
@@ -585,8 +655,7 @@ export class Sim {
     if (wid !== 'c4') p.planting = 0;   // the C4 left the hands mid-plant (dropped with G): no stuck "planting" state
 
     if (p.reloadEnd && t >= p.reloadEnd) {
-      const take = Math.min(W.mag - ws.mag, ws.reserve);
-      ws.mag += take; ws.reserve -= take; p.reloadEnd = 0;
+      [ws.mag, ws.reserve] = reloaded(W, ws); p.reloadEnd = 0;
     }
     if (c.rs !== p.done.rs) { p.done.rs = c.rs; if (!dlock) this.startReload(p); }
     if (c.ds !== p.done.ds) {
@@ -750,16 +819,16 @@ export class Sim {
       for (const q of this.players.values()) {
         if (!q.alive) continue;
         if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire && !this.cfg.nadeFriendlyFire) continue;
-        const cy = q.pos.y + 1.0, d = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z);
+        const cy = q.pos.y + BODY, d = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z);
         if (d > W.radius) continue;
         const o = [g.x, g.y + 0.15, g.z];
-        if (![q.pos.y + 0.3, cy, q.pos.y + 1.6].some(y => !raycastSeg(o, [q.pos.x, y, q.pos.z]))) continue;
+        if (![q.pos.y + 0.3, cy, q.pos.y + 1.6 * BODY].some(y => !raycastSeg(o, [q.pos.x, y, q.pos.z]))) continue;
         const dmg = W.damage * Math.pow(1 - d / W.radius, 1.5);
         if (dmg < 1) continue;
         const dir = d > 0.01 ? [(q.pos.x - g.x) / d, (cy - g.y) / d, (q.pos.z - g.z) / d] : null;
         this.damage(q, owner, dmg, 'chest', W, dir, 'he');
       }
-      for (const q of this.players.values()) if (q.brain && q.alive) q.brain.hearAt(g, 30);
+      for (const q of this.players.values()) if (q.brain && q.alive) q.brain.hearAt(g, 30 * LEGACY_GROW);
     } else if (g.kind === 'flash') {
       this.emit(ev);
       for (const q of this.players.values()) {
@@ -790,35 +859,54 @@ export class Sim {
       const gy = standHeight(g.x, g.z, g.y - NADE.radius);
       const smoked = this.smokes.some(s => Math.hypot(s.x - g.x, s.z - g.z) < NADE.smokeRadius && Math.abs(s.y - gy) < 3);
       if (g.y - gy > 1.5 || smoked) { this.emit({ ...ev, k: 'fizzle' }); return; }
-      const cells = this.fireCells(g.x, gy, g.z);
+      const cells = this.fireCells(g.x, gy, g.z), fy = this.fireFloor(g.x, gy, g.z);
       if (!cells.length) { this.emit({ ...ev, k: 'fizzle' }); return; }
-      effectY = gy;
-      const f = { id: g.id, w: g.w, owner: g.owner, x: g.x, y: gy, z: g.z, until: t + NADE.fireTime, nextTick: t, cells, set: new Set(cells.map(c => c[1] * SIZE + c[0])) };
+      effectY = fy;
+      const f = { id: g.id, w: g.w, owner: g.owner, x: g.x, y: fy, z: g.z, until: t + NADE.fireTime, nextTick: t, cells, set: new Set(cells.map(c => c[1] * SIZE + c[0])) };
       this.fires.push(f);
-      this.emit({ ...ev, y: r2(gy), fid: f.id, cells });
+      this.emit({ ...ev, y: r2(fy), fid: f.id, cells });
     }
     if (g.team === 'T' && this.phase === 'live' && !this.bomb && BOT_TUNING.supportRotate) teamBrain(this, 'CT').noteSiteUtility(g, effectY);
+  }
+
+  // where a molotov that breaks at (x, y, z) burns: on the street beside a barrel, a car or sandbags, not on top of them
+  fireFloor(x, y, z) {
+    if (!nearProp(x, z)) return y;
+    const levels = floorLevels(x, z), top = levels.findLast(l => l.y < y + 0.05);
+    return top?.material >= 40 ? levels.findLast(l => l.material < 40 && l.y < top.y)?.y ?? y : y;
   }
 
   // flood fill floor cells around a molotov: flames stay on one level and don't pass walls (fire on the CT passage's deck spreads over deck
   // cells and the ground cells within the step of it, never into the passage under it; fire in the passage never reaches the deck)
   fireCells(x, y, z) {
-    const R = NADE.fireRadius, out = [], seen = new Set();
-    const cx = Math.floor(x), cz = Math.floor(z);
-    const q = [[cx, cz]];
-    seen.add(cz * SIZE + cx);
+    const R = NADE.fireRadius, out = [], seen = new Set(), top = y;
+    y = this.fireFloor(x, y, z);
+    // the floor the flames of a cell stand on, null where the cell can't burn
+    const floorOf = (ix, iz) => {
+      if (ix < 1 || iz < 1 || ix >= SIZE - 1 || iz >= SIZE - 1 || propCells.has(iz * SIZE + ix)) return null;
+      const px = ix + 0.5, pz = iz + 0.5, floor = groundAt(px, pz, 0.05, y + 0.05);
+      return Math.abs(floor - y) > 0.6 || blockedAt(px, pz, floor, 0.02, 0.05, 0.32) ? null : floor;
+    };
+    // flames get from one point to another under a hanging door (the lower ray) or over a stair step (the higher one)
+    const open = (px, pz, dx, dz, d, heights) => d < 1e-6 || heights.some(h => { const wall = raycast(px, h, pz, dx / d, 0, dz / d, d); return !wall || Math.abs(wall.ny) >= 0.6; });
+    // The fire starts in the cell of the break. Close to a wall, a ledge or a prop the middle of that cell can lie inside the wall, behind it
+    // or on another level: then it starts in the cells around that can burn and that the break can see, nearest first (in a gap behind sandbags
+    // it can see none: it splashes over them)
+    const from = (ix, iz, rays = FIRE_RAYS) => {
+      const dx = ix + 0.5 - x, dz = iz + 0.5 - z, d = Math.hypot(dx, dz), floor = d < 2.6 ? floorOf(ix, iz) : null;
+      return floor !== null && open(x, z, dx, dz, d, rays.map(h => Math.max(top + h, floor + FIRE_RAYS[0]))) ? [d, ix, iz] : null;
+    };
+    const cx = Math.floor(x), cz = Math.floor(z), own = y === top && from(cx, cz), near = own ? [own] : [];
+    for (const rays of [FIRE_RAYS, [1]]) if (!near.length) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const c = from(cx + i, cz + k, rays); if (c) near.push(c); }
+    const q = near.sort((a, b) => a[0] - b[0]).map(([, ix, iz]) => [ix, iz]);
+    for (const [ix, iz] of q) seen.add(iz * SIZE + ix);
     while (q.length) {
-      const [ix, iz] = q.shift();
-      if (ix < 1 || iz < 1 || ix >= SIZE - 1 || iz >= SIZE - 1) continue;
-      const px = ix + 0.5, pz = iz + 0.5;
-      const floor = groundAt(px, pz, 0.05, y + 0.05);
-      if (Math.abs(floor - y) > 0.6 || blockedAt(px, pz, floor, 0.02, 0.05, 0.32)) continue;
+      const [ix, iz] = q.shift(), floor = floorOf(ix, iz);
+      if (floor === null) continue;
       out.push([ix, iz]);
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const nx = ix + dx, nz = iz + dz, k = nz * SIZE + nx;
-        if (seen.has(k) || Math.hypot(nx + 0.5 - x, nz + 0.5 - z) > R) continue;
-        const wall = raycast(px, floor + 0.35, pz, dx, 0, dz, 1);
-        if (wall && Math.abs(wall.ny) < 0.6) continue;
+        if (seen.has(k) || Math.hypot(nx + 0.5 - x, nz + 0.5 - z) > R || !open(ix + 0.5, iz + 0.5, dx, dz, 1, FIRE_RAYS.map(h => floor + h))) continue;
         seen.add(k); q.push([nx, nz]);
       }
     }
@@ -856,11 +944,11 @@ export class Sim {
       ends.push(end);
     }
     if (rw && this.lagComp.debug) for (const vid of hitAcc.keys()) this.lagComp.log(this, p, this.players.get(vid), rw);
-    for (const [vid, h] of hitAcc) this.damage(this.players.get(vid), p, h.dmg, h.part, W, h.dir, h.wb ? 'wb' : undefined, h.sm);
+    for (const [vid, h] of hitAcc) this.damage(this.players.get(vid), p, h.parts, h.part, W, h.dir, h.wb ? 'wb' : undefined, h.sm);
     const idx = Math.floor(p.recoilIdx);
     const [rp, ry] = recoilAt(W, idx);
     // burst shots kick less (FAMAS) / more controllably (Glock); fanning the R8 kicks harder
-    const kick = mode === 'burst' ? W.burst.recoil : mode === 'fan' ? W.revolver.fanRecoil : 1;
+    const kick = mode === 'burst' ? W.burst.recoil : mode === 'fan' ? W.revolver.fanRecoil : scoped && W.scopedRecoil ? W.scopedRecoil : 1;
     p.punchP = rp * kick; p.punchY = ry * kick; p.recoilIdx += 1;
     const fireAdd = W.inacc.fire * (mode === 'burst' ? W.burst.fire : 1) * shotEase(W, idx);
     p.shotInacc = Math.min(p.shotInacc + fireAdd, W.inacc.fireMax);
@@ -874,9 +962,9 @@ export class Sim {
     for (const q of this.players.values()) {
       if (!q.alive || !this.foe(q, p)) continue;
       const d = Math.hypot(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
-      if (W.silenced && d > 14) continue;
+      if (W.silenced && d > 14 * LEGACY_GROW) continue;
       if (q.brain) { q.brain.hear(p); q.brain.shotNear(p, eye, ends); }   // (shotNear: rounds passing close through a smoke, bot-side only)
-      else if (d < 45) teamIntel(this, q, 'shot', p, 0.6);
+      else if (d < 65) teamIntel(this, q, 'shot', p, 0.6);
     }
   }
 
@@ -885,7 +973,7 @@ export class Sim {
   // the distance travelled inside it, for at most PEN_MAX_SURFACES surfaces, each cutting the damage (penDamageMul).
   // Returns the end point for the shot event, [x, y, z, nx, ny, nz, kind (0 wall / 1 player / 2 nothing), holes?]
   // where holes lists the entry and exit points ([x, y, z, nx, ny, nz]) of every surface the bullet went through.
-  // rw (lag compensation): id -> rewound { pos, crouch, yaw }, null = not hittable then (dead / another life), missing = as now
+  // rw (lag compensation): id -> rewound { pos, crouch, yaw, run }, null = not hittable then (dead / another life), missing = as now
   trace(p, eye, d, maxT, W, acc, rw = null) {
     const budget = this.cfg.penetration === false ? 0 : wallPen(W), holes = [];
     let o = eye, left = maxT, travelled = 0, mul = 1, used = 0;
@@ -906,8 +994,9 @@ export class Sim {
           (s > 0 && p.bot ? BOT_WALLBANG_DAMAGE : 1);
         const prev = acc.get(best.q.id);
         const sm = this.smokeBlocks(eye, [end[0], end[1], end[2]]);   // (the bullet crossed a smoke cloud on its way to the victim)
-        if (prev) { prev.dmg += dmg; if (best.part === 'head') prev.part = 'head'; if (s) prev.wb = true; if (sm) prev.sm = true; }
-        else acc.set(best.q.id, { dmg, part: best.part, dir: d, wb: s > 0, sm });
+        // (a shotgun's pellets each count for the part they hit: the sum is kept in terms of the part that is reported)
+        if (prev) { prev.parts[best.part] = (prev.parts[best.part] || 0) + dmg; if (best.part === 'head') prev.part = 'head'; if (s) prev.wb = true; if (sm) prev.sm = true; }
+        else acc.set(best.q.id, { parts: { [best.part]: dmg }, part: best.part, dir: d, wb: s > 0, sm });
         end.push(0, 0, 0, 1);
       } else if (!wall) end.push(0, 0, 0, 2);
       else end.push(wall.nx, wall.ny, wall.nz, 0);
@@ -950,12 +1039,12 @@ export class Sim {
       const r = rw ? rw.get(q.id) : undefined;
       if (r === null) continue;
       const qp = r ? r.pos : q.pos;
-      const c = [qp.x - eye[0], qp.y + 1.1 - eye[1], qp.z - eye[2]];
+      const c = [qp.x - eye[0], qp.y + 1.1 * BODY - eye[1], qp.z - eye[2]];
       const dist = Math.hypot(c[0], c[2]);
-      if (dist > bd || Math.abs(c[1]) > 1.4) continue;
+      if (dist > bd || Math.abs(c[1]) > 1.4 * BODY) continue;
       const dot = (c[0] * f[0] + c[2] * f[2]) / (dist * Math.hypot(f[0], f[2]) + 1e-6);
       if (dot < (heavy ? 0.85 : 0.75)) continue;
-      if (!this.los(eye, [qp.x, qp.y + 1.1, qp.z])) continue;
+      if (!this.los(eye, [qp.x, qp.y + 1.1 * BODY, qp.z])) continue;
       best = q; bd = dist; bestYaw = r ? r.yaw : q.yaw;
     }
     if (best) {
@@ -975,16 +1064,15 @@ export class Sim {
   // (slow) and aim-punch the victim, armour halves the punch; fire ticks only burn.
   damage(v, a, dmg, part, W, dir, kind, sm = false) {
     if (!v || !v.alive) return;
-    const mult = part === 'head' ? 4 : part === 'stomach' ? 1.25 : part === 'legs' ? 0.75 : 1;
-    let d = dmg * mult;
-    const armored = v.armor > 0 && (part !== 'head' || v.helmet) && part !== 'legs';
-    if (armored) {
-      const hp = d * W.pen;
-      let ad = (d - hp) * 0.5;
-      if (ad > v.armor) { ad = v.armor; }
-      v.armor = Math.max(0, Math.round(v.armor - ad));
-      d = hp;
+    // (bullets: raw damage per hit part, a shotgun's pellets can land on several; armour covers each part on its own)
+    const parts = typeof dmg === 'object' ? dmg : { [part]: dmg };
+    let d = 0, soak = 0, armored = false;
+    for (const k in parts) {
+      const x = parts[k] * partMul(k, W);
+      if (v.armor > 0 && k !== 'legs' && (k !== 'head' || v.helmet)) { armored = true; d += x * W.pen; soak += x * (1 - W.pen) * 0.5; }
+      else d += x;
     }
+    if (armored) v.armor = Math.max(0, Math.round(v.armor - soak));
     d = Math.max(1, Math.round(d));
     const lost = Math.min(d, v.hp);
     v.hp -= d;
@@ -1010,8 +1098,8 @@ export class Sim {
     v.planting = 0; v.defusing = 0; v.reloadEnd = 0;
     v.deathPos = { ...v.pos };
     if (a && a !== v) {
-      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (hs) a.hsKills++; if (!this.dm()) a.money = Math.min(this.cfg.maxMoney, a.money + (WEAPONS[weapon]?.reward ?? 300)); if (this.dm()) this.score[a.team]++; }
-      else { a.kills--; a.money = Math.max(0, a.money - 300); }
+      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (v.team === 'T' && a.team === 'CT') this.tDown++; if (hs) a.hsKills++; if (!this.dm()) { const KW = WEAPONS[weapon]; this.award(a, KW?.reward ?? 300, 'Award for neutralizing an enemy with the ' + (KW?.name || weapon)); } if (this.dm()) this.score[a.team]++; }
+      else { a.kills--; this.award(a, -300, 'Penalty for killing a teammate'); }
     }
     if (this.dm()) v.respawnAt = this.time + this.cfg.dmRespawn;
     if (this.bomb && this.bomb.defuser === v.id) { this.bomb.defuser = 0; }
@@ -1036,7 +1124,8 @@ export class Sim {
       const f = dirFromAngles(p.yaw, 0);
       const eyeY = p.pos.y + eyeHeight(p.crouch);
       const h = raycast(x, eyeY - 0.3, z, f[0], 0, f[2], throwDist + 0.5);
-      const dist = h ? Math.max(0, h.t - 0.5) : throwDist;
+      const low = raycast(x, p.pos.y + 0.3, z, f[0], 0, f[2], throwDist + 0.5), stop = low?.material >= 40 ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
+      const dist = stop !== undefined ? Math.max(0, stop - 0.5) : throwDist;
       x += f[0] * dist; z += f[2] * dist;
     }
     const y = standHeight(x, z, p.pos.y);   // (a drop on the CT passage's deck lies on the deck, one in the passage under it on the passage floor)
@@ -1112,15 +1201,18 @@ export class Sim {
 
   updatePlant(p, holding) {
     const site = this.inSite(p);
-    if (holding && this.phase === 'live' && !this.bomb && site && p.onGround) {
+    // (after the round is decided the C4 can still be planted, in the round-end delay: the planter's award only, the round is
+    // not played on and the bomb never goes off: the next round clears it)
+    if (holding && (this.phase === 'live' || this.phase === 'post') && !this.bomb && site && p.onGround) {
       if (!p.planting) { p.planting = this.time; this.emit({ type: 'plant_start', id: p.id }); }
       if (BOT_TUNING.plantCrouch) p.crouch = true;   // (the whole plant is done crouched: the stance returns to the input once it ends / is cancelled)
       if (this.time - p.planting >= this.cfg.plantTime) {
         p.planting = 0; p.c4 = false;
         p.slot = p.inv[1] ? 1 : 2; p.ctl.slot = p.slot;
-        this.bomb = { x: p.pos.x, y: p.pos.y, z: p.pos.z, site, explodeAt: this.time + this.cfg.bombTime, defuser: 0, defuseStart: 0, defuseEnd: 0, planter: p.id };
-        p.money = Math.min(this.cfg.maxMoney, p.money + 300);
-        this.emit({ type: 'planted', id: p.id, site, x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z) });
+        const post = this.phase === 'post';
+        this.bomb = { x: p.pos.x, y: p.pos.y, z: p.pos.z, site, explodeAt: post ? Infinity : this.time + this.cfg.bombTime, defuser: 0, defuseStart: 0, defuseEnd: 0, planter: p.id, post };
+        this.award(p, 300, 'Award for planting the bomb' + (post ? ' after the round' : ''));
+        this.emit({ type: 'planted', id: p.id, site, x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), ...(post ? { post: 1 } : null) });
       }
     } else p.planting = 0;
   }
@@ -1136,7 +1228,7 @@ export class Sim {
       if (this.phase === 'live') this.endRound('T', 'bomb');
       for (const q of this.players.values()) {
         if (!q.alive) continue;
-        const d = Math.hypot(q.pos.x - b.x, q.pos.y + 1 - b.y, q.pos.z - b.z);
+        const d = Math.hypot(q.pos.x - b.x, q.pos.y + BODY - b.y, q.pos.z - b.z);
         let dmg = 500 * Math.exp(-(d * d) / (2 * 14.5 * 14.5));
         if (q.armor > 0) dmg *= 0.6;
         if (dmg >= 1) {
@@ -1154,7 +1246,7 @@ export class Sim {
       if (!d || !d.alive || !d.ctl.use || dist3(d.pos, b) > 2.0) { b.defuser = 0; if (d) d.defusing = 0; }
       else if (this.time >= b.defuseEnd) {
         b.done = true; d.defusing = 0;
-        d.money = Math.min(this.cfg.maxMoney, d.money + 300);
+        this.award(d, 300, 'Award for defusing the bomb');
         this.emit({ type: 'defused', id: d.id });
         this.endRound('CT', 'defuse');
       }
@@ -1305,7 +1397,7 @@ export class Sim {
     let bomb = null;
     if (this.bomb) {
       const b = this.bomb;
-      bomb = { st: b.done ? 'done' : 'planted', x: r2(b.x), y: r2(b.y), z: r2(b.z), site: b.site, left: r2(Math.max(0, b.explodeAt - t)),
+      bomb = { st: b.done ? 'done' : 'planted', x: r2(b.x), y: r2(b.y), z: r2(b.z), site: b.site, left: b.post ? 0 : r2(Math.max(0, b.explodeAt - t)),
         def: b.defuser, dp: b.defuser ? r2((t - b.defuseStart) / (b.defuseEnd - b.defuseStart)) : -1 };
     }
     return {
@@ -1313,7 +1405,7 @@ export class Sim {
       score: this.score, players, bomb, maxRounds: this.cfg.maxRounds, ot: this.ot, otLen: this.cfg.otRounds,
       buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
       drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null) })),
-      loss: { ...this.lossStreak },
+      loss: { T: this.lossPay('T'), CT: this.lossPay('CT') },   // what losing this round pays
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
@@ -1327,7 +1419,7 @@ export class Sim {
 // The server keeps per player a short history of hitbox states on its own clock (ms): a human at the moment its client
 // sampled the position (the moment the other clients interpolate it at), a bot at the tick time. Every LAN input
 // carries `vt`, the server time the sender's interpolation buffer was showing; that human's bullets and knife are then
-// traced against the others' hitboxes (head sphere + body box, crouch included) at that time, interpolated between
+// traced against the others' hitboxes (body.js capsules: position, facing, crouch, run) at that time, interpolated between
 // samples and clamped to [now - maxRewind, now]. Walls, smoke and the shooter's own (authoritative) position are
 // current; damage, wallbangs and every other rule are unchanged. A death or respawn is a discontinuity: a target that
 // was dead, or not yet in its current life, at that time cannot be hit. Grenades are never rewound.
@@ -1374,7 +1466,7 @@ export class LagComp {
       let t = p.bot ? tickT : sampled(p.id) ?? tickT;
       if (last && (last[6] !== p.alive || last[7] !== p.spawnSeq)) t = Math.max(tickT, last[0] + 0.01);   // died / respawned on this tick
       else if (last && t <= last[0]) continue;   // no newer sample
-      h.push([t, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.crouch, p.alive, p.spawnSeq]);
+      h.push([t, p.pos.x, p.pos.y, p.pos.z, p.yaw, p.crouch, p.alive, p.spawnSeq, Math.hypot(p.vel.x, p.vel.z) > RUN_SPEED]);
       while (h.length > 2 && h[1][0] < tickT - this.keep) h.shift();
     }
     if (this.hist.size > sim.players.size) for (const id of this.hist.keys()) if (!sim.players.has(id)) this.forget(id);
@@ -1393,7 +1485,7 @@ export class LagComp {
     for (const q of sim.players.values()) if (q !== p && q.alive) m.set(q.id, this.stateAt(q, at));
     return m;
   }
-  // { pos, crouch, yaw } of q at server time t; undefined = as now (t is not older than its newest sample);
+  // { pos, crouch, yaw, run } of q at server time t; undefined = as now (t is not older than its newest sample);
   // null = dead or in an earlier life then
   stateAt(q, t) {
     const h = this.hist.get(q.id);
@@ -1402,13 +1494,13 @@ export class LagComp {
     while (i > 0 && h[i][0] > t) i--;
     const A = h[i], B = h[i + 1];   // A at or before t (or the oldest sample), B after it
     if (!A[6] || A[7] !== q.spawnSeq) return null;
-    if (t <= A[0] || B[7] !== A[7]) return { pos: { x: A[1], y: A[2], z: A[3] }, crouch: A[5], yaw: A[4] };
+    if (t <= A[0] || B[7] !== A[7]) return { pos: { x: A[1], y: A[2], z: A[3] }, crouch: A[5], yaw: A[4], run: A[8] };
     // a jump of more than 6 m between samples is a teleport: like the clients, show the newer place
-    if (Math.abs(B[1] - A[1]) + Math.abs(B[3] - A[3]) > 6) return { pos: { x: B[1], y: B[2], z: B[3] }, crouch: B[5], yaw: B[4] };
+    if (Math.abs(B[1] - A[1]) + Math.abs(B[3] - A[3]) > 6) return { pos: { x: B[1], y: B[2], z: B[3] }, crouch: B[5], yaw: B[4], run: B[8] };
     const k = (t - A[0]) / (B[0] - A[0]);
     let dy = B[4] - A[4];
     dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
-    return { pos: { x: A[1] + (B[1] - A[1]) * k, y: A[2] + (B[2] - A[2]) * k, z: A[3] + (B[3] - A[3]) * k }, crouch: A[5], yaw: A[4] + dy * k };
+    return { pos: { x: A[1] + (B[1] - A[1]) * k, y: A[2] + (B[2] - A[2]) * k, z: A[3] + (B[3] - A[3]) * k }, crouch: A[5], yaw: A[4] + dy * k, run: A[8] };
   }
   // --lagcomp-debug: one line per rewound hit (rewound vs current hitbox) and a 'lagcomp' event for the clients
   log(sim, p, q, rw) {
@@ -1421,6 +1513,7 @@ export class LagComp {
 }
 
 // ---------------------------------------------------------------- helpers
+const partMul = (part, W) => part === 'head' ? (W && W.hs) || 4 : part === 'stomach' ? 1.25 : part === 'legs' ? 0.75 : 1;
 function wid(W) { for (const k in WEAPONS) if (WEAPONS[k] === W) return k; return 'world'; }
 
 // tunnel roof slab height per cell (0 = none) for the penetration march (map.js keeps its own copy for raycast)

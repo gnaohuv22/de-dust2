@@ -2,9 +2,11 @@
 // crosshair (names match the carve/ramp/crate/wall calls in shared/map.js), a 1 m cell grid with
 // coordinate labels, region labels and a top-down view. Toggle with F2 (offline games) or start
 // it from the main menu. P copies what you are looking at so it can be pasted as feedback.
+import { PHYS } from '../shared/physics.js';
 import * as THREE from 'three';
 import { SIZE, H, M, MAT, REGIONS, regionsAt, raycast, calloutAt, heightAt, isSolid } from '../shared/map.js';
 import { nearestNode } from '../shared/map-nav.js';
+import { LEGACY_GROW } from '../shared/map-mesh.js';
 
 const MAT_NAME = Object.fromEntries(Object.entries(MAT).map(([k, v]) => [v, k.toLowerCase()]));
 const $ = (id) => document.getElementById(id);
@@ -29,7 +31,7 @@ export class Inspector {
     this.g = game;
     this.on = false; this.top = false;
     this.pos = new THREE.Vector3();
-    this.speed = 10; this.zoom = 1; this.center = new THREE.Vector2(SIZE / 2, SIZE / 2);
+    this.speed = 10 * LEGACY_GROW; this.zoom = 1; this.center = new THREE.Vector2(SIZE / 2, SIZE / 2);
     this.topCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 400);
     this.group = null; this.nextInfo = 0; this.info = null; this.toastUntil = 0;
     this.v = new THREE.Vector3();
@@ -80,7 +82,7 @@ export class Inspector {
     this.coordLabels = new THREE.Group();
     for (let z = 0; z < SIZE; z += 4) for (let x = 0; x < SIZE; x += 4) {
       if (isSolid(M[z * SIZE + x]) || (x % 8 && z % 8)) continue;
-      const s = textSprite(`${x},${z}`, { size: 22, color: '#ffd34d', scale: 0.011 });
+      const s = textSprite(`${x},${z}`, { size: 22, color: '#ffd34d', scale: 0.011 * LEGACY_GROW });
       s.position.set(x + 0.15, H[z * SIZE + x] + 0.35, z + 0.15);
       this.coordLabels.add(s);
     }
@@ -93,8 +95,8 @@ export class Inspector {
       if (seen.has(key)) continue;
       seen.add(key);
       const cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
-      const s = textSprite(r.name, { size: 30, color: '#9fe8ff', bg: 'rgba(0,30,50,0.65)', scale: 0.016 });
-      s.position.set(cx, heightAt(cx, cz) + 1.6, cz);
+      const s = textSprite(r.name, { size: 30, color: '#9fe8ff', bg: 'rgba(0,30,50,0.65)', scale: 0.016 * LEGACY_GROW });
+      s.position.set(cx, heightAt(cx, cz) + PHYS.eyeStand, cz);
       this.regionLabels.add(s);
     }
     G.add(this.regionLabels);
@@ -121,12 +123,11 @@ export class Inspector {
       case 'Minus': case 'NumpadSubtract': this.speed = Math.max(1, this.speed / 1.5); return true;
       case 'KeyF':
         // drop the player at the camera position (offline only) to test walking there
-        if (this.g.conn.sim && this.info && this.info.cell) {
-          const [x, z] = this.info.cell, sim = this.g.conn.sim, p = sim.players.get(this.g.myId);
+        if (this.g.conn.place && this.info && this.info.cell) {
+          const [x, z] = this.info.cell;
           const node = nearestNode(x + 0.5, z + 0.5, 0.8, this.info.h);
-          if (p && node) {
-            p.pos = { x: node.x, y: node.y, z: node.z };
-            p.spawnSeq++;
+          if (node) {
+            this.g.conn.place({ x: node.x, y: node.y, z: node.z });
             this.toast(`Player moved to ${node.x},${node.z}`);
           }
         }

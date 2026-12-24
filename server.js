@@ -58,7 +58,7 @@ if (STATS) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon',
-  '.glb': 'model/gltf-binary', '.obj': 'text/plain; charset=utf-8', '.mtl': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8' };
+  '.glb': 'model/gltf-binary', '.obj': 'text/plain; charset=utf-8', '.mtl': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.txt': 'text/plain; charset=utf-8' };
 // Static files are kept in memory with an ETag (and a gzipped copy of the text formats), so a reload re-downloads nothing that
 // did not change: the browser asks "If-None-Match" and gets an empty 304. The map, textures, models and three.js (assets/, vendor/)
 // may also be reused for a day without asking at all; the code and the page are always revalidated, so an update shows at once.
@@ -86,14 +86,19 @@ function lanIPs() {
   return out;
 }
 
+// the path of a request; null for one that is no valid address (e.g. "/%" or "//"): answered with 400, it must not stop the server
+function pathOf(req) {
+  try { const p = decodeURIComponent(new URL(req.url, 'http://x').pathname); return p.includes('\0') ? null : p; } catch { return null; }
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/api/info') {
+  let p = pathOf(req);
+  if (p === null) { res.writeHead(400); res.end(); return; }
+  if (p === '/api/info') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ server: true, ips: lanIPs(), port: PORT, players: clients.size, cfg: sim.cfg }));
     return;
   }
-  let p = decodeURIComponent(url.pathname);
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(ROOT, p));
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
@@ -199,7 +204,7 @@ const clients = new Map(); // ws -> player id
 const sampledAt = new Map();  // player id -> server time (ms) at which the client sampled its last position
 
 server.on('upgrade', (req, socket) => {
-  if (new URL(req.url, 'http://x').pathname !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket' || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
+  if (pathOf(req) !== '/ws' || req.headers.upgrade?.toLowerCase() !== 'websocket' || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
   const key = req.headers['sec-websocket-key'];
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');

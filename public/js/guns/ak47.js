@@ -5,6 +5,7 @@
 // userData contract (see GUN_STYLE.md): bolt = the bolt carrier with its right-hand charging handle (the draw and the
 // empty reload pull it, every shot cycles it), mag = the curved 30-round magazine (rocks in from the front),
 // fore = support-hand point on the handguard, grip = right-hand block, muzzle = tip of the slant brake.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 
 const SCALE = 0.225;                       // metres per template unit
@@ -12,7 +13,7 @@ const GRIP = [0, -0.297, 0.493];           // the template's grip point
 const ORIGIN = [0, GRIP[1] + 0.065 / SCALE, GRIP[2]];
 
 // view model: [x, y, z] replaces the rifle base pose of viewmodel.js, rot is added (radians); both optional
-export const view = { pos: [0.19, -0.2, -0.46], rot: [0, 0, 0] };
+export const view = hasGlb('ak47') ? { pos: [0.185, -0.17, -0.44] } : { pos: [0.19, -0.2, -0.46], rot: [0, 0, 0] };
 
 function magazine(M, { graphite, edge }, hq) {
   M.profile(graphite, [[-0.19, 0.13], [0.185, 0.105], [0.152, -0.257], [0.051, -0.526], [-0.107, -0.735],
@@ -30,6 +31,11 @@ function magazine(M, { graphite, edge }, hq) {
 }
 
 export function build(g, hq) {
+  const m = glbParts(g, 'ak47', hq);
+  if (m) return {
+    mag: m.mag, bolt: m.bolt, muzzle: [0, 0.021, -0.65], eject: [0.03, 0.05, -0.17], fore: [0, 0.018, -0.33],
+    ud: { grip: { y: -0.065, z: 0, rx: -0.3, w: 0.03, h: 0.095, d: 0.045 }, foreR: 0.026, magHand: [-0.01, -0.06, -0.02] },
+  };
   const K = makeKit(g, { hq, k: SCALE, origin: ORIGIN });
   const P = palette(hq), { steel, graphite, edge, rubber, inset } = P;
   const wood = P.M('#774123', 'wood'), laminate = P.M('#4d271d', 'wood');

@@ -4,15 +4,24 @@
 // rubber grip, exposed hammer, ambidextrous slide safety. Metric kit (pistols_util.js); the bore is at y = 0.053.
 //
 // userData: slide (the rear slide only), mag (single stack, magDir along the grip), pHammer, grip, muzzle, eject.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { slide, grip, guard, trigger, magazine, hammer, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('deagle') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.27, barrel: 0.152, height: 0.149 };
 
 const BORE = 0.053, A = 0.26, GZ = 0.032, GY = -0.035, GH = 0.108;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'deagle', hq);
+  if (m) {
+    m.hammer.userData.rest = 0;
+    return {
+      slide: m.slide, mag: m.mag, pHammer: m.hammer, muzzle: [0, 0.045, -0.209], eject: [0.015, 0.059, -0.032], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.042, z: 0.034, rx: -0.2, w: 0.042, h: 0.115, d: 0.0625 }, magHand: [-0.008, -0.158, 0.021], magDir: [0, -Math.cos(0.17), Math.sin(0.17)] },
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const st = P.M('#a9aeb4', 'steel'), fr = P.M('#7d8389', 'steel');

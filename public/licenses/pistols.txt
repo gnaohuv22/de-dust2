@@ -1,0 +1,85 @@
+PISTOL MODELS (public/assets/weapons: glock, usp, p2000, p250, fiveseven, tec9, cz75, elite, deagle, revolver .glb)
+
+Each of them is licensed under
+Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+No endorsement by the authors is implied.
+
+Changes made to all ten (tools/bake-weapons.py): turned, scaled and moved into the game's gun space; cut into moving
+parts; faces that are never seen removed; the textures joined into one set, made smaller and stored as WebP;
+recoloured in places. Further changes are listed with each model.
+
+glock
+  Title:   "G18"
+  Author:  IVA (https://sketchfab.com/dxmhl)
+  Source:  https://sketchfab.com/3d-models/g18-fdd5cdd7b31c49f2b16a868ebdf4a75f
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the cartridges removed, the bright pins of the frame darkened
+
+usp
+  Title:   "HK Heckler & Koch USP 9x19 LowPoly free download"
+  Author:  Aleksandr Goncharov (https://sketchfab.com/goncharov)
+  Source:  https://sketchfab.com/3d-models/hk-heckler-koch-usp-9x19-lowpoly-free-download-b87a309997bf4ac990f14d8010a2ee5a
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the cartridge removed, a suppressor and the walls of the magazine well added, a bore painted into
+           the suppressor, sight dots recoloured
+
+p2000
+  Title:   "Heckler & Koch USP Pistol"
+  Author:  Urpo (https://sketchfab.com/Urpo)
+  Source:  https://sketchfab.com/3d-models/heckler-koch-usp-pistol-972e3643000246e8959a6df509557bcc
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the cartridge and the safety lever removed, the lettering painted over, the slide made lighter, the
+           muzzle bored, the front edge of the frame lowered, dark inner walls and a stepped magazine added
+
+p250
+  Title:   "Sig Sauer p250"
+  Author:  yarogor (https://sketchfab.com/yarogor)
+  Source:  https://sketchfab.com/3d-models/sig-sauer-p250-66fd4a4ffcb64edfac68131c5ff4973c
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the cartridge removed, a label and the engraving behind it painted over, the mesh thinned
+
+fiveseven
+  Title:   "FN57"
+  Author:  darthrevan271 (https://sketchfab.com/darthrevan271)
+  Source:  https://sketchfab.com/3d-models/fn57-d45a8f79a7c6447baefdc07bb4e49dea
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the mesh thinned, the pins and the barrel darkened
+
+tec9
+  Title:   "Tec-9"
+  Author:  wallon (https://sketchfab.com/realwallon)
+  Source:  https://sketchfab.com/3d-models/tec-9-fed8b9bad25242b8ba7c81d675ff050f
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the mesh thinned, the black parts made lighter
+
+cz75
+  Title:   "CZ-75 Auto"
+  Author:  tomnortheast99 (https://sketchfab.com/tomnortheast99)
+  Source:  https://sketchfab.com/3d-models/cz-75-auto-4b62fc0811a7436e8caeba730958f9e0
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the single mesh cut into slide, hammer, magazine and frame, the magazine in the grip made from a copy
+           of the spare one, a barrel and inner walls added, bore and ejection port darkened, the whole made lighter
+
+elite
+  Title:   "Beretta 92G Brigadier Elite II"
+  Author:  eNse7en (https://sketchfab.com/ense7en)
+  Source:  https://sketchfab.com/3d-models/beretta-92g-brigadier-elite-ii-474cb73931114a669780783c44b5bb88
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; only one of the two guns kept, the suppressors, the loose magazine and the cartridges removed, the
+           mesh thinned, the hammer cocked, the black parts made lighter
+
+deagle
+  Title:   "Desert Eagle"
+  Author:  wallon (https://sketchfab.com/realwallon)
+  Source:  https://sketchfab.com/3d-models/desert-eagle-c41c8c87d9cc4cdba914e100fae70e2f
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the scope and the cartridges removed, the marks of the scope mounts evened out, the steel darker, the
+           black parts lighter, an inner wall added under the barrel
+
+revolver
+  Title:   "Revolver .357 magnum Game Ready 2"
+  Author:  -Arthur- (https://sketchfab.com/.arthur)
+  Source:  https://sketchfab.com/3d-models/revolver-357-magnum-game-ready-2-d0d97c39a3204d16a2fc1ebe0ae21204
+  License: Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Changes: as above; the flashlight, the red dot sight and its rail removed, the mesh thinned, the black steel lighter and
+           its worn edges calmer

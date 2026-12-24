@@ -54,6 +54,6 @@ export function build(g, hq) {
   return {
     pump: Pm.obj,
     muzzle: [0, BORE, -0.3532], eject: [0.028, 0.055, -0.03], fore: [0, -0.012, -0.215],
-    ud: { grip: gr },
+    ud: { grip: gr, port: [0, -0.035, -0.095] },
   };
 }

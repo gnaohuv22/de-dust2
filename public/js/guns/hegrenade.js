@@ -3,6 +3,7 @@
 //
 // userData contract (see nades_util.js): nade = the whole grenade (tossed by the view model on the draw, rotates about
 // its centre), pin = the pull pin + ring (hidden while the grenade is primed), muzzle / fore as the old inline model.
+import { glbNade } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { strip, pin, fuze } from './nades_util.js';
 
@@ -11,6 +12,8 @@ export const dims = { height: 0.102, diameter: 0.065 };
 const R = 0.0325, C = -0.008, RY = R * 1.04;   // sphere radius, centre height, vertical radius
 
 export function build(g, hq) {
+  const m = glbNade(g, 'hegrenade', hq);
+  if (m) return m;
   const K = makeKit(g, { hq });
   const N = K.group(0, 0, 0);
   const P = palette(hq), { steel } = P;

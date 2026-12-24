@@ -1,8 +1,9 @@
 // Menu wiring: offline (in-tab simulation) or LAN (server.js) games.
 import { Game, settings, saveSettings, QUALITY, WARM_GUNS } from './game.js';
-import { warmGun, hasGunTemplate } from './models.js';
+import { warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
-import { LocalConnection, WsConnection } from './net.js';
+import { openLocal, WsConnection } from './net.js';
+import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
 import { createMenuBackground, getRadar } from './menubg.js';
 import { SIZE } from '../shared/map.js';
 
@@ -51,20 +52,21 @@ function startGame(conn) {
   return true;
 }
 
-$('playOffline').onclick = () => {
-  if (game) return;
-  startGame(new LocalConnection({
-    name: getName(), team: getTeam(), quota: +$('quotaSel').value, difficulty: $('diffSel').value, maxRounds: +$('roundsSel').value,
-    mode: $('modeSel').value, dmTime: DM_MIN[$('roundsSel').value] * 60,
-  }));
-};
+let opening = false;
+async function playLocal(opts) {
+  if (game || opening) return false;
+  opening = true;
+  try { return startGame(await openLocal({ name: getName(), team: getTeam(), ...opts })); }
+  finally { opening = false; }
+}
+$('playOffline').onclick = () => playLocal({
+  quota: +$('quotaSel').value, difficulty: $('diffSel').value, maxRounds: +$('roundsSel').value,
+  mode: $('modeSel').value, dmTime: DM_MIN[$('roundsSel').value] * 60,
+});
 
 // map inspector: an empty offline match with a free camera
-$('inspectMap').onclick = () => {
-  if (game) return;
-  startGame(new LocalConnection({ name: getName(), team: getTeam(), quota: 0, difficulty: 'easy', maxRounds: 30 }));
-  game.conn.sim.cfg.roundTime = 1e6;
-  game.startInspector = true;
+$('inspectMap').onclick = async () => {
+  if (await playLocal({ quota: 0, difficulty: 'easy', maxRounds: 30, roundTime: 1e6 })) game.startInspector = true;
 };
 
 let joining = false, joinToken = 0, joinConn = null;
@@ -136,6 +138,7 @@ const SHOW = {
 const APPLY = {
   vol: () => game && game.sfx.setVolume(settings.vol),
   quality: () => game && game.applyGraphics(),
+  playerContrast: () => setPlayerContrast(settings.playerContrast),
   renderScale: () => game && game.applyResolution(),
   dynRes: () => { if (game && !settings.dynRes) { game.dynScale = 1; game.applyResolution(); } },
 };
@@ -265,6 +268,12 @@ function showTip(step) {
   setTimeout(() => { el.textContent = TIPS[tipIdx]; el.classList.add('in'); }, el.textContent ? 260 : 0);
 }
 $('mmTipNext').onclick = () => { showTip(1); startTips(); };
+// a browser that only interprets the game's JavaScript: say so, and how to change it
+setTimeout(() => {
+  if (settings.slowJsOk || !interpreted()) return;
+  const box = $('mmSlow'); box.querySelector('b').textContent = SLOW_JS; box.querySelector('span').textContent = SLOW_JS_FIX; box.hidden = false;
+  box.querySelector('button').onclick = () => { box.hidden = true; settings.slowJsOk = true; saveSettings(); };
+}, 1500);
 const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 // auto-rotation pauses while the tip is hovered/focused and is off entirely with reduced motion (use the next button)
 function startTips() {
@@ -314,8 +323,8 @@ for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () =
 $('teamSel').addEventListener('change', syncTeam);
 
 const DIFF = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
-const DM_MIN = { 6: 5, 16: 10, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
-const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 30: 'Standard (MR15 · 30 rounds)' };
+const DM_MIN = { 6: 5, 16: 10, 24: 12, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
+const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 24: 'Competitive (MR12 · 24 rounds)', 30: 'Long (MR15 · 30 rounds)' };
 function syncSummary() {
   const n = $('quotaSel').value, dm = $('modeSel').value === 'dm';
   const r = +$('roundsSel').value;

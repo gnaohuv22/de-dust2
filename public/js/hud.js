@@ -1,8 +1,9 @@
 // DOM heads-up display: vitals, ammo, timer, killfeed, radar, buy menu, scoreboard,
 // canvas crosshair (customisable), sniper scope overlay, flash / smoke screen overlays.
-import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed } from '../shared/weapons.js';
+import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed, spareAmmo } from '../shared/weapons.js';
 import { makeRadarCanvas } from './world.js';
 import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
+import { LEGACY_GROW } from '../shared/map-mesh.js';
 
 const $ = (id) => document.getElementById(id);
 // per-frame HUD writes only touch the DOM when the value changed (each write costs a style / layout pass)
@@ -35,7 +36,7 @@ function buyTip(it) {
   if (!it.mag) return it.name;
   const dmg = it.pellets ? `${it.damage}×${it.pellets}` : it.damage;
   const extra = [it.burst && 'RMB: burst mode', it.revolver && 'RMB: fan the hammer', (it.scope || it.sight) && 'RMB: zoom', it.silenced && 'silenced'].filter(Boolean);
-  return `${it.name} · ${dmg} dmg · armor pen ${Math.round(it.pen * 100)}% · ${Math.round(60 / it.rof)} RPM · ${it.mag}/${it.reserve} · ` +
+  return `${it.name} · ${dmg} dmg · armor pen ${Math.round(it.pen * 100)}% · ${Math.round(60 / it.rof)} RPM · ${it.mag} + ${spareAmmo(it, it.reserve)} ${it.shells ? 'shells' : 'mags'} · ` +
     `kill reward $${it.reward}${extra.length ? ' · ' + extra.join(' · ') : ''}`;
 }
 
@@ -163,7 +164,7 @@ export class Hud {
     fm.className = label ? (W.burst ? 'sw' : '') + (cur.burst ? ' burst' : '') : 'hidden';
     fm.title = W.burst ? 'RMB: switch fire mode' : '';
     if (W.mag) {
-      $('ammo').innerHTML = `<span class="${mag <= W.mag * 0.25 ? 'lowammo' : ''}">${mag}</span><small> / ${res}</small>`;
+      $('ammo').innerHTML = `<span class="${mag <= W.mag * 0.25 ? 'lowammo' : ''}">${mag}</span><small> / ${spareAmmo(W, res)}${W.shells ? '' : ' mag'}</small>`;
       const n = Math.min(W.mag, 40), filled = Math.round(mag / W.mag * n);
       let h = '';
       for (let i = 0; i < n; i++) h += `<i class="${i < filled ? '' : 'e'}"></i>`;
@@ -413,7 +414,7 @@ export class Hud {
   // me = the viewed player (the local player, or the one being spectated while dead); myPos/myYaw their position and heading
   radar(snap, me, myPos, myYaw, visibleIds) {
     const g = this.radarCtx, cv = g.canvas, W = cv.width, H = cv.height, S = Math.min(W, H);
-    const u = S / 200, scale = 2.4 * u, cx = W / 2, cy = H / 2, half = S / 2;   // u: px per design pixel, scale: px per metre
+    const u = S / 200, scale = 2.4 * u / LEGACY_GROW, cx = W / 2, cy = H / 2, half = S / 2;   // u: px per design pixel, scale: px per metre
     const now = performance.now(), dt = Math.min(0.1, (now - (this.bT || now)) / 1000); this.bT = now;
     const bomb = snap.bomb && snap.bomb.st === 'planted' ? snap.bomb : null;
     if (bomb) { this.bPhase += dt / (0.12 + 0.88 * Math.min(1, Math.max(0, bomb.left / 40))); this.bPhase -= Math.floor(this.bPhase); }
@@ -600,11 +601,10 @@ export class Hud {
   }
 
   // Team economy under the shop: each teammate's money and primary, the team total, and what a loss pays next round
-  // (CS loss bonus: $1400 + $500 per extra loss in a row, capped at 5).
+  // (snap.loss, from the sim's economy for this match length).
   renderBuyTeam(snap, me) {
     const mates = snap.players.filter(p => p.team === me.team);
-    const streak = (snap.loss && snap.loss[me.team]) || 0;
-    const lossPay = 1400 + 500 * (Math.min(streak + 1, 5) - 1);
+    const lossPay = (snap.loss && snap.loss[me.team]) || 0;
     const dm = snap.cfg && snap.cfg.mode === 'dm';
     $('buyDropReq').classList.toggle('hidden', dm);   // (Deathmatch: no teammates to drop a gun)
     const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay, dm, snap.dmPh]);

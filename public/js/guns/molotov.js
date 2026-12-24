@@ -4,6 +4,7 @@
 //
 // userData contract: nade = the whole bottle (tossed / caught on the draw), rag = the rag group (the view model never
 // moves it, but it is a separate group for a flame later). Cheap model: one cached lathe, label, two straight rag boxes.
+import { glbNade } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { lathe } from './nades_util.js';
 
@@ -15,6 +16,8 @@ const BOTTLE = [[0, -0.0765], [0.0235, -0.0765], [0.0285, -0.0715], [0.0305, -0.
 const FUEL = [[0, -0.0735], [0.0221, -0.0735], [0.0270, -0.0690], [0.0287, -0.058], [0.0287, 0.002], [0.0278, 0.0120], [0.0246, 0.0235], [0.0, 0.0235]];
 
 export function build(g, hq) {
+  const m = glbNade(g, 'molotov', hq);
+  if (m) return m;
   const K = makeKit(g, { hq });
   const N = K.group(0, 0, 0);
   const P = palette(hq);

@@ -4,17 +4,31 @@
 // bore is at y = 0.055, the cylinder axis 16 mm below it.
 //
 // userData: crane (swings the cylinder out to the left, rotation.z), cyl (indexes one chamber = 1/8 turn per shot,
-// rotation.z about the bore axis), hammer (cocks back, rotation.x), grip, muzzle, eject. No magazine.
+// rotation.z about the bore axis), rounds (in the cylinder, downloaded model only), hammer (cocks back, rotation.x),
+// grip, muzzle, eject. No magazine.
+import * as THREE from 'three';
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { grip, guard, trigger, hammer, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('revolver') ? { pos: [0.185, -0.182, -0.53] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.285, barrel: 0.127, cylinder: 0.043 };
 
 const BORE = 0.055, CY = 0.039, CZ = -0.02, CR = 0.0215, CL = 0.044;
 const A = 0.3, GZ = 0.05, GY = -0.045, GH = 0.11;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'revolver', hq);
+  if (m) {
+    // the moving parts get groups of their own (bare meshes would be merged into the frame): the crane carries the cylinder
+    const group = (part, parent) => { const o = new THREE.Group(); o.position.copy(part.position).sub(parent.position); part.position.set(0, 0, 0); o.add(part); parent.add(o); return o; };
+    const crane = group(m.crane, g), cyl = group(m.cyl, crane), hammer = group(m.hammer, g), rounds = new THREE.Group(); hammer.userData.rest = 0;
+    m.rounds.position.set(0, 0, 0); (hq ? rounds : cyl).add(m.rounds); if (hq) cyl.add(rounds);   // out of the cylinder for a while in a reload (first person only)
+    return {
+      crane, cyl, hammer, rounds, muzzle: [0, 0.06, -0.201], eject: [0, 0.0425, -0.004], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.049, z: 0.055, rx: -0.3, w: 0.034, h: 0.116, d: 0.056 }, chambers: 0.0176 },   // (chambers: their circle in the cylinder, for the speed loader)
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const fr = P.M('#55595e', 'steel'), cyl = P.M('#9aa0a6', 'steel');

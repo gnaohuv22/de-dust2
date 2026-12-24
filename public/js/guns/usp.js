@@ -4,15 +4,24 @@
 //
 // userData: slide, mag (raked double stack, magDir along the grip), pHammer (cocked by the view model), suppressed
 // (muzzle at the can's tip, z = -0.313), grip, eject.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, slide, grip, guard, trigger, magazine, hammer, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('usp') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { pistol: 0.194, suppressor: 0.172, overall: 0.37 };
 
 const A = 0.3, GZ = 0.026, GY = -0.029, GH = 0.1;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'usp', hq);
+  if (m) {
+    m.hammer.userData.rest = 0;
+    return {
+      slide: m.slide, mag: m.mag, pHammer: m.hammer, muzzle: [0, BORE, -0.301], eject: [0.018, 0.053, -0.041], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.038, z: 0.027, rx: -0.28, w: 0.036, h: 0.11, d: 0.057 }, magHand: [-0.008, -0.132, 0.019], magDir: [0, -Math.cos(0.269), Math.sin(0.269)], suppressed: true },
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#2b2c2e', 'metal'), poly = P.M('#232427', 'polymer'), dots = P.M('#d9d6c8', 'paint');

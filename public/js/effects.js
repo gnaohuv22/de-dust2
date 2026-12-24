@@ -397,7 +397,7 @@ export class Effects {
     for (let i = 0; busy && i < this.tracers.length; i++) {
       const t = this.tracers[i], qs = i * 2, qt = i * 2 + 1;
       if (!t.live) { this.hideRibbon(qs); this.hideRibbon(qt); continue; }
-      t.age += dt;
+      t.age += t.age ? dt : Math.min(dt, 0.04);
       if (t.age >= t.end) { t.live = false; this.hideRibbon(qs); this.hideRibbon(qt); continue; }
       live++;
       const run = start + t.age * TRACER_SPEED, head = Math.min(t.len, run), tail = Math.max(start, run - t.streak);
@@ -781,8 +781,8 @@ export class Effects {
       w.mesh.material.opacity = 0.48 * (1 - k) ** 1.75;
       if (k >= 1) w.mesh.visible = false;
     }
-    if (this.flashT > 0) { this.flashT -= dt; const s = 6 * (1 - this.flashT / 0.12) + 1; this.flashSprite.scale.set(s, s, 1); if (this.flashT <= 0) this.flashSprite.visible = false; }
-    for (const L of this.lights) if (L.t > 0) { L.t -= dt; L.l.intensity = L.t > 0 ? L.i0 * (L.t / L.max) : 0; }
+    if (this.flashT > 0) { this.flashT -= Math.min(dt, 0.04); const s = 6 * (1 - this.flashT / 0.12) + 1; this.flashSprite.scale.set(s, s, 1); if (this.flashT <= 0) this.flashSprite.visible = false; }
+    for (const L of this.lights) if (L.t > 0) { L.t -= Math.min(dt, 0.1); L.l.intensity = L.t > 0 ? L.i0 * (L.t / L.max) : 0; }
     for (const g of this.mags) {
       if (g.life <= 0) continue;
       g.life -= dt;
@@ -794,10 +794,10 @@ export class Effects {
       if (g.life <= 0) g.m.visible = false;
     }
     for (const f of this.flashes) if (f.life > 0) {
-      f.life -= dt; f.glow.material.opacity = 0.35 * Math.max(0, f.life / 0.05);
+      f.life -= Math.min(dt, 0.04); f.glow.material.opacity = 0.35 * Math.max(0, f.life / 0.05);
       if (f.life <= 0) { f.s.visible = false; f.glow.visible = false; }
     }
-    if (this.lightT > 0) { this.lightT -= dt; if (this.lightT <= 0) { this.light.intensity = 0; this.light.distance = 9; } else if (this.light.intensity > 10) this.light.intensity *= Math.exp(-dt * 4); }
+    if (this.lightT > 0) { this.lightT -= Math.min(dt, 0.04); if (this.lightT <= 0) { this.light.intensity = 0; this.light.distance = 9; } else if (this.light.intensity > 10) this.light.intensity *= Math.exp(-dt * 4); }
     this.shake.age += dt;
   }
   clearHoles() { this.holeN = 0; this.hi = 0; this.holeMesh.count = 0; this.holeMesh.visible = false; }

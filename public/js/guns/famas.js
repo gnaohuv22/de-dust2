@@ -9,7 +9,7 @@
 import { makeKit, palette } from './geom.js';
 import { grip, trigger, magazine } from './rifles_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.46], rot: [0, 0, 0] };
+export const view = { pos: [0.205, -0.225, -0.52], rot: [0, 0, 0] };
 export const dims = { overall: 0.78, barrel: 0.49 };
 
 const BORE = 0.045;

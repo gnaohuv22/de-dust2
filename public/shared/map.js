@@ -1,6 +1,7 @@
 // Shared gameplay metadata for the supplied OBJ. Physics uses the source triangles;
 // the metre grid is a view of the walkable surfaces for radar and bot queries.
-import { SIZE, STEP_HEIGHT, MAP_SCALE, scaleMapPoint, floorLevels, meshGround, meshRaycast } from './map-mesh.js';
+import { SIZE, STEP_HEIGHT, MAP_SCALE, LEGACY_GROW, fromLegacy, scaleMapPoint, floorLevels, meshGround, meshRayBlocked, meshRaycast } from './map-mesh.js';
+import { MOVE } from './body.js';
 import { navNodes, nearestNode } from './map-nav.js';
 import { LINEUPS } from './lineups.js';
 export { SIZE } from './map-mesh.js';
@@ -26,7 +27,7 @@ for (let i = 0; i < samples.length; i++) {
   H[i] = low.y;
   M[i] = floorPalette.get(low.material) || MAT.SAND;
   WALK[i] = 1;
-  if (high.y - low.y >= 1.75) DECK.set(i, high.y);
+  if (high.y - low.y >= 1.75 * LEGACY_GROW) DECK.set(i, high.y);
 }
 
 export const isSolid = material => material === MAT.WALL;
@@ -53,7 +54,7 @@ export function standHeight(x, z, refY) {
 
 // Footstep surface under (x, z) at about height y: the walkable face closest to y, by its texture
 // ('tile' = the paved floors, 'wood' = crates / planks / doors, else 'sand').
-const WOOD_MATS = new Set([2, 9, 12, 17, 20, 21, 26, 29, 31]);
+const WOOD_MATS = new Set([2, 9, 12, 17, 20, 21, 26, 29, 31, 40, 41]);   // (40, 41: barrels and cars, props.js)
 export function floorSurfaceAt(x, z, y) {
   if (!inBounds(x, z)) return 'sand';
   let best = null, gap = 0.8;
@@ -63,7 +64,7 @@ export function floorSurfaceAt(x, z, y) {
 }
 
 export const raycast = meshRaycast;
-export const rayBlocked = (...args) => meshRaycast(...args) !== null;
+export const rayBlocked = meshRayBlocked;
 
 export function nearestWalkable(x, z, radius = 8) {
   const node = nearestNode(x, z, radius);
@@ -89,11 +90,9 @@ export const SITES = {
 
 // Centres of the painted X marks on the imported floor materials (15 and 25).
 export const PLANT_HEIGHT_TOLERANCE = 0.22;
-const PLANT_RADIUS = 1.8;
-export const PLANT_ZONES = {
-  A: { x: 73.9072, y: 3.9424, z: 25.2608, radius: PLANT_RADIUS },
-  B: { x: 25.2256, y: 2.2528, z: 20.3, radius: PLANT_RADIUS },
-};
+const PLANT_RADIUS = 1.8 * LEGACY_GROW;
+const plantZone = (x, y, z) => { const [px, pz] = fromLegacy(x, z); return { x: px, y: y * LEGACY_GROW, z: pz, radius: PLANT_RADIUS }; };
+export const PLANT_ZONES = { A: plantZone(73.9072, 3.9424, 25.2608), B: plantZone(25.2256, 2.2528, 20.3) };
 const plantZones = Object.entries(PLANT_ZONES);
 const withinPlantZone = (zone, x, y, z, margin = 0) =>
   Math.abs(y - zone.y) <= PLANT_HEIGHT_TOLERANCE &&
@@ -161,7 +160,7 @@ function translate(x, z) {
 
 export function mapTacticPoint(x, z) {
   const [tx, tz] = translate(x, z);
-  const node = nearestNode(tx, tz, 5);
+  const node = nearestNode(tx, tz, 5 * LEGACY_GROW);
   return node ? [node.x, node.z] : [tx, tz];
 }
 
@@ -578,45 +577,62 @@ if (!globalThis.__NO_LINEUPS) {
   for (const [site, o] of Object.entries(LINEUPS.earlyUtil)) if (TACTICS.earlyUtil[site]) Object.assign(TACTICS.earlyUtil[site], o);
   for (const [site, L] of Object.entries(LINEUPS.plantUtil)) L.forEach((o, i) => { if (TACTICS.plantUtil[site]?.[i]) Object.assign(TACTICS.plantUtil[site][i], o); });
 }
-// Loaded-map points for the Long Doors flash and the two players in the tunnel.
+// Points below were measured on the loaded map (legacy scale, map-mesh.js): post = a place to stand (the closest nav node),
+// fromLegacy = a point to look at.
+const post = (x, z) => {
+  const p = fromLegacy(x, z), node = nearestNode(...p, 1.5);
+  return node ? [node.x, node.z] : p;
+};
+// The Long Doors flash and the two players in the tunnel.
 TACTICS.longOpening = {
-  flashFrom: [63.25, 60.25],
-  flashTarget: [67.25, 51.25],
-  entry: [65.25, 58.25],
-  trade: [65.25, 59.75],
-  wait: [64.25, 61.25],
-  waitOut: [[63.25, 64.25], [64.75, 64.75], [62.25, 65.25]],   // the rest of the group before the pop: in the open just outside the 2-cell neck (z 62), off the thrower's way to flashFrom (player collision)
-  exit: [66.25, 53.25],
+  flashFrom: post(63.25, 60.25),
+  flashTarget: post(67.25, 51.25),
+  entry: post(65.25, 58.25),
+  trade: post(65.25, 59.75),
+  wait: post(64.25, 61.25),
+  waitOut: [post(63.25, 64.25), post(64.75, 64.75), post(62.25, 65.25)],   // the rest of the group before the pop: in the open just outside the 2-cell neck (z 62), off the thrower's way to flashFrom (player collision)
+  exit: post(66.25, 53.25),
   // longPop (bot.js): two pop-flashes from flashFrom (standing eye), found by searching throws with the real grenade physics and
   // scoring the pop with the sim's blind rule: CT eyes at TACTICS.ctPlan.long.holds / fall watching the doors blinded, no T in the
   // tunnel (entry at `cover`, trade, thrower) blinded. flash1 = best on the doors-side holds, flash2 = best on the deep spots, 4 m+ apart.
   // With two flashes the second follows right after the first and the entry swings on the second pop (both pop before anyone is out).
-  flash1: { yaw: -0.3659, pitch: 0, str: 1, pop: [69.72, 2.53, 53.35] },   // (worst case over +-0.25 m stance / +-0.02 rad aim: 3.9 s on the holds, 2.2 s deep, no T)
-  flash2: { yaw: -0.3659, pitch: 0, str: 1, pop: [69.72, 2.53, 53.35] },   // (no other throw is that robust: the same pop again re-blinds ~1 s later)
-  cover: [65.9, 55.0],     // the entry's last covered spot: the pop is not visible from it (0.5 m north of it Long sees the entry: z 55 keeps a margin)
-  minPop: 9.5,             // the first pop is not before this (s of the round) unless a CT is known at Long: the CTs are in place by then
+  flash1: { yaw: -0.3805, pitch: 0.07, str: 1, pop: [102.40, 3.56, 76.02] },   // (over +-0.25 m stance / +-0.02 rad aim: 3 s on the holds always, a T blinded in 6%)
+  flash2: { yaw: -0.3805, pitch: 0.07, str: 1, pop: [102.40, 3.56, 76.02] },   // (no other throw is that robust: the same pop again re-blinds ~1 s later)
+  cover: fromLegacy(65.9, 55.0),     // the entry's last covered spot: the pop is not visible from it (0.5 m north of it Long sees the entry: z 55 keeps a margin)
+  minPop: 13.5 / MOVE,             // the first pop is not before this (s of the round) unless a CT is known at Long: the CTs are in place by then
 };
 // Set a crossfire from the CT side. Even the forward positions keep the
 // squad on this side of the narrow gap between the Mid door leaves.
 TACTICS.pistolMid.CT = {
-  hold: [[45.75, 36.25], [46.75, 37.25], [48.25, 35.75], [46.25, 33.75], [47.75, 33.75]],
-  push: [[45.75, 37.75], [46.75, 37.25], [48.25, 36.75], [46.25, 34.75], [48.25, 33.75]],
-  watch: [[46.6, 38.65], [47.2, 39.2]],
+  hold: [post(45.75, 36.25), post(46.75, 37.25), post(48.25, 35.75), post(46.25, 33.75), post(47.75, 33.75)],
+  push: [post(45.75, 37.75), post(46.75, 37.25), post(48.25, 36.75), post(46.25, 34.75), post(48.25, 33.75)],
+  watch: [fromLegacy(46.6, 38.65), fromLegacy(47.2, 39.2)],
+  // a rifle's hold on the gap: sees Mid through it but not Top Mid, where a rifle picks off whoever stands in line with the gap
+  offLane: post(44.4, 31.5),
   goAfter: 18,
 };
 // Rally on the CT side of Mid Doors before the group crosses the gap.
-TACTICS.roam.mid.legs[0] = { pos: [46.75, 36.25], alt: [45.75, 35.75], watch: [[46.6, 38.65], [47.2, 39.2]] };
+TACTICS.roam.mid.legs[0] = { pos: post(46.75, 36.25), alt: post(45.75, 35.75), watch: [fromLegacy(46.6, 38.65), fromLegacy(47.2, 39.2)] };
 // Nearby posts for squads responding to a confirmed attack on a site.
 TACTICS.roam.defend = {
   A: [
-    { pos: [65.25, 23.25], alt: [71.25, 23.25], watch: [[63.75, 31.25], [80.75, 30.25]] },
-    { pos: [67.25, 24.25], alt: [73.25, 23.75], watch: [[63.75, 31.25], [80.75, 30.25]] },
+    { tol: 0.5, pos: post(64.11, 24.61), alt: post(71.39, 24.61), watch: [fromLegacy(63.75, 31.25), fromLegacy(80.75, 30.25)] },
+    { tol: 0.5, pos: post(67.23, 24.61), alt: post(74.16, 23.92), watch: [fromLegacy(63.75, 31.25), fromLegacy(80.75, 30.25)] },
   ],
   B: [
-    { pos: [22.25, 22.25], alt: [25.75, 26.25], watch: [[20.75, 31.75], [19.75, 35.25]] },
-    { pos: [23.75, 19.25], alt: [24.75, 26.75], watch: [[20.75, 31.75], [19.75, 35.25]] },
+    { tol: 0.5, pos: post(20.80, 22.19), alt: post(25.75, 26.25), watch: [fromLegacy(20.75, 31.75), fromLegacy(19.75, 35.25)] },
+    { tol: 0.5, pos: post(24.96, 20.46), alt: post(24.75, 26.75), watch: [fromLegacy(20.75, 31.75), fromLegacy(19.75, 35.25)] },
   ],
 };
+// Posts that lost their view behind the full-size cover, moved to the nearest cell that sees the watch points again.
+TACTICS.ctPlan.midForward[0].pos = TACTICS.rush.CT[0].spots[0] = post(46.75, 37.75);
+TACTICS.peeks.find(p => p.name === 'Mid Doors').pos = post(46.75, 36.75);
+TACTICS.staging.B.spots = [post(32.75, 30.25), post(41.24, 22.88)];
+TACTICS.staging.B.fallback = TACTICS.staging.B.spots.slice();
+TACTICS.holds.A[2].pos = post(73.8, 23.9);
+TACTICS.holds.A[3].pos = post(67.5, 24.6);
+TACTICS.pistolMid.T.hold[0] = post(48.87, 57.18);
+TACTICS.pistolMid.T.hold[2] = post(48.52, 55.8);
 TACTICS.zones = referenceTactics.zones.map(([name, x0, z0, x1, z1, weights]) =>
   [name, ...translateRect(x0, z0, x1, z1), weights]);
 export const REGIONS = TACTICS.zones.map(([name, x0, z0, x1, z1]) => ({ kind: 'floor', name, x0, z0, x1, z1 }));

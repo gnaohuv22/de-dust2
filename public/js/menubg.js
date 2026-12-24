@@ -144,7 +144,7 @@ export function createMenuBackground(host, dustCanvas, quality) {
     scene.traverse((o) => {
       if (o.isHemisphereLight) { o.color.set(tod.hemi[0]); o.groundColor.set(tod.hemi[1]); o.intensity = tod.hemiI; }
       const u = o.material && o.material.uniforms;
-      if (u && u.top && u.mid && u.hor) { u.top.value.set(tod.sky[0]); u.mid.value.set(tod.sky[1]); u.hor.value.set(tod.sky[2]); u.sunCol.value.set(tod.sunCol); }
+      if (u && u.top && u.mid && u.hor) { u.top.value.set(tod.sky[0]); u.mid.value.set(tod.sky[1]); u.hor.value.set(tod.sky[2]); u.sunCol.value.set(tod.sunCol); if (u.photo) u.photo.value = tod.id === 'noon' ? 1 : 0; }
     });
     placeCamera(0);
   }

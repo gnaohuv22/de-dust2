@@ -6,7 +6,7 @@
 //   plantUtil -> planThrow + the landing within 1.5 m (bot.js exactSol)
 // A cell is kept only if the throw also works from 0.25 m off it in at least 3 of the 4 directions (bots stop near, not on,
 // the cell). Old cells that still pass are kept; new ones are searched for around the old ones (and in the entry's `from`
-// rects), spaced >= 1.2 m apart.  Run after any map / grenade-physics change:  node tools/gen-lineups.mjs
+// rects), spaced >= 1.7 m apart.  Run after any map / grenade-physics change:  node tools/gen-lineups.mjs
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 const root = new URL('../public/shared/', import.meta.url).href;
@@ -15,6 +15,7 @@ const M = await import(root + 'map.js');
 const B = await import(root + 'bot.js');
 const { eyeHeight } = await import(root + 'physics.js');
 const { WEAPONS } = await import(root + 'weapons.js');
+const { LEGACY_GROW: K } = await import(root + 'map-mesh.js');   // (search distances are map distances)
 const { TACTICS, heightAt, WALK, SIZE } = M;
 const walk = (x, z) => x >= 0 && z >= 0 && x < SIZE && z < SIZE && WALK[Math.floor(z) * SIZE + Math.floor(x)] === 1;
 const tgt = (pt) => ({ x: pt[0], y: heightAt(pt[0], pt[1]), z: pt[1] });
@@ -38,10 +39,10 @@ function robust(c, jobs) {
   return n >= 3;
 }
 function search(old, rects, jobs, opt = {}) {
-  const r = search1(old, rects, jobs, opt, 3);
-  return r.cells.length >= 6 || opt.add === false ? r : search1(old, rects, jobs, opt, 7);   // (few cells: look further around)
+  const r = search1(old, rects, jobs, opt, 3 * K);
+  return r.cells.length >= 6 || opt.add === false ? r : search1(old, rects, jobs, opt, 7 * K);   // (few cells: look further around)
 }
-function search1(old, rects, jobs, { add = true, max = 16, minD = 6, maxD = 30 } = {}, pad) {
+function search1(old, rects, jobs, { add = true, max = 16, minD = 6, maxD = 30 * K } = {}, pad) {
   const T0 = jobs[0][1];
   const keep = old.filter(c => robust(c, jobs));
   const out = keep.slice();
@@ -61,7 +62,7 @@ function search1(old, rects, jobs, { add = true, max = 16, minD = 6, maxD = 30 }
     cand.sort((a, b) => Math.min(...ref.map(o => Math.hypot(a[0] - o[0], a[1] - o[1]))) - Math.min(...ref.map(o => Math.hypot(b[0] - o[0], b[1] - o[1]))));
     for (const c of cand) {
       if (out.length >= max) break;
-      if (out.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 1.2)) continue;
+      if (out.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 1.2 * K)) continue;
       if (robust(c, jobs)) out.push(c);
     }
   }
@@ -89,17 +90,17 @@ for (const [site, U] of Object.entries(TACTICS.plantUtil)) {
     return o;
   });
 }
-// T exec smoke (bot.js execSmokeWalk): per site, per SPOTS[site].watchT angle, cells 12-30 m from the site centre (where the
-// exec smoke is decided) that land the smoke on it; a bot with no throw from where it stands walks <= 8 m to the nearest
+// T exec smoke (bot.js execSmokeWalk): per site, per SPOTS[site].watchT angle, cells 17-43 m from the site centre (where the
+// exec smoke is decided) that land the smoke on it; a bot with no throw from where it stands walks <= 12 m to the nearest
 res.execSmoke = {};
 for (const site of ['A', 'B']) {
   const S = M.SITES[site], cx = (S.x0 + S.x1) / 2, cz = (S.z0 + S.z1) / 2;
   res.execSmoke[site] = M.SPOTS[site].watchT.map((w, i) => {
     const T = tgt([w[0] + 0.5, w[1] + 0.5]), out = [];
-    for (let z = Math.floor(cz - 30); z < cz + 30; z++) for (let x = Math.floor(cx - 30); x < cx + 30; x++) {
+    for (let z = Math.floor(cz - 30 * K); z < cz + 30 * K; z++) for (let x = Math.floor(cx - 30 * K); x < cx + 30 * K; x++) {
       const c = [x + 0.5, z + 0.5], d = Math.hypot(c[0] - cx, c[1] - cz);
-      if (d <= 12 || d >= 30 || !walk(c[0], c[1]) || Math.hypot(c[0] - T.x, c[1] - T.z) < 6) continue;
-      if (out.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 1.5)) continue;
+      if (d <= 12 * K || d >= 30 * K || !walk(c[0], c[1]) || Math.hypot(c[0] - T.x, c[1] - T.z) < 6) continue;
+      if (out.some(o => Math.hypot(o[0] - c[0], o[1] - c[1]) < 1.5 * K)) continue;
       if (robust(c, [['smokegrenade', T, 'plan']])) out.push(c);
     }
     log.push(`exec ${site} smoke ${i} (${w})`.padEnd(28) + ` -> ${out.length}`);

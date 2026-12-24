@@ -50,10 +50,14 @@ function knifeParts(blade, tip) {
 const Z = [0, 0, 0, 0, 0, 0];
 export const view = {
   // base pose (the straight knife uses [0.17, -0.165, -0.45]) and extra rotation instead of the knife's own (0.1, 0.22, -0.12)
-  pos: [0.15, -0.095, -0.42], rot: [0.1, 0.22, -0.12],
-  // horizontal hold (user request 2026-11-13): the fist + knife turned 90 deg to the left about the forearm
-  // (viewmodel.js wristRoll), so the handle lies across the screen instead of upright
-  wristRoll: Math.PI / 2,
+  // (the forearm comes from the lower right, so that the blade shows beside a fist on a straight wrist)
+  pos: [0.15, -0.095, -0.42], rot: [0.1, 0.22, 0.3],
+  // horizontal hold (user request 2026-11-13): the fist + knife turned ~100 deg to the left about the forearm
+  // (viewmodel.js wristRoll), so the handle lies across the screen instead of upright; wristBend: the fist brought into line
+  // with the forearm (on its own a pistol grip leaves the wrist bent 53 deg to the little finger's side, a wrist does ~35)
+  wristRoll: 1.75, wristBend: 0.42,
+  // light slashes: the blade lies flat and leads with its edge, across the screen (the tracks slashR / slashL are drawn for this hold)
+  slashHold: { rot: [0.1, 0.22, -0.12], wristRoll: Math.PI / 2, wristBend: 0 },
   // hand: forearm / grip tweaks merged into the right hand's makeArm options
   hand: { foreRx: 0.78, foreRy: -0.1 },
   tracks: {
@@ -62,16 +66,16 @@ export const view = {
     // backhand (every 2nd light attack): from the left back across to the right, a plain swing, no wrist flip
     slashL: [[0, ...Z], [0.18, -0.13, 0.05, 0.0, 0.26, 0.58, 0.22], [0.44, -0.1, -0.01, -0.07, 0.22, -0.36, -0.24], [0.6, -0.1, -0.02, -0.06, 0.2, -0.42, -0.26], [1, ...Z]],
     // heavy: an uppercut hook (2026-11-13): the hand drops low and pulls back in the wind-up, then the hook is
-    // driven up and forward through the target, held, recover (the wrist is bent down for the whole hook: meleeFlex)
+    // driven up and forward through the target, held, recover (the forearm is turned over for the whole hook: meleeWrist)
     stab: [[0, ...Z], [0.2, 0.0, -0.06, 0.04, -0.15, 0.04, 0], [0.36, -0.07, 0.15, -0.16, 0.25, 0.1, 0.0], [0.56, -0.07, 0.152, -0.15, 0.26, 0.1, 0.0], [1, ...Z]],
     // inspect: show the blade side-on, hold it up, back to rest (the ring twirl itself is `inspectSpin`)
     inspectKnife: [[0, ...Z], [0.2, -0.05, 0.04, 0.02, 0.34, 0.3, 0.2], [0.56, -0.05, 0.045, 0.02, 0.36, 0.34, 0.22], [0.72, -0.02, 0.03, 0.01, 0.22, 0.1, -0.1], [0.86, -0.02, 0.03, 0.01, 0.22, 0.1, -0.1], [1, ...Z]],
   },
   // extra wrist roll about the forearm during a melee track, keys [u, rad] (+ = left, added to wristRoll):
-  // heavy: the wrist bends down (~130 deg, the blade clear of the forearm, down and to the left) in the wind-up (the blade and point hang below the fist, in view) and stays
-  // bent through the whole upward hook (the arm carries the point from below to above); only then does the wrist
-  // turn slowly back to the horizontal hold. Bend in the screen plane, rad, - = down (viewmodel.js setWrist flex)
-  meleeFlex: { stab: [[0, 0], [0.18, -2.25], [0.58, -2.25], [0.95, 0], [1, 0]] },
+  // heavy: in the wind-up the forearm turns over (palm towards the face, the thumb up), so that the blade points forward and to the
+  // left past the fist, and stays so through the whole upward hook (the arm carries the point from below to above); only then does it
+  // turn slowly back to the horizontal hold
+  meleeWrist: { stab: [[0, 0], [0.18, -2.3], [0.58, -2.3], [0.95, 0], [1, 0]] },
   // light attacks alternate forehand / backhand (viewmodel.js knife())
   altSlash: true,
   // inspect: one full turn about the ring, then the knife is rolled over in the hand and back; (u, sm) -> [about X, about Z]

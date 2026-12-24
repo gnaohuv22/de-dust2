@@ -1,4 +1,4 @@
-import { SIZE, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT, floorLevels, meshGround, meshBlocked, scaleMapPoint } from './map-mesh.js';
+import { SIZE, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT, floorLevels, meshGround, meshBlocked, scaleMapPoint, fromLegacy, LEGACY_GROW } from './map-mesh.js';
 
 const CELL = 0.5;
 const STRIDE = SIZE / CELL;
@@ -8,15 +8,17 @@ const coordinate = i => (i + 0.5) * CELL;
 const cellIndex = (x, z) => z * STRIDE + x;
 const FLOOR_MATERIALS = new Set([0, 1, 5, 6, 10, 11, 15, 22, 25]);
 
+let flat = false;   // the last walkSegment stayed at its start height the whole way
 // Try the same-sized standing body at intervals short enough to cross a stair or doorway.
 function walkSegment(x, y, z, tx, tz, targetY = null, clearance = 0) {
   const radius = PLAYER_RADIUS + clearance;
   const count = Math.max(1, Math.ceil(Math.hypot(tx - x, tz - z) / (clearance ? 0.05 : 0.23)));
+  flat = true;
   for (let i = 1; i <= count; i++) {
     const px = x + (tx - x) * i / count, pz = z + (tz - z) * i / count;
-    if (meshBlocked(px, pz, y, STEP_HEIGHT, radius, STAND_HEIGHT)) return false;
     const floor = meshGround(px, pz, radius, y + STEP_HEIGHT);
-    if (floor < y - STEP_HEIGHT) return false;
+    if (floor < y - STEP_HEIGHT || meshBlocked(px, pz, y, STEP_HEIGHT, radius, STAND_HEIGHT, floor)) return false;
+    if (floor !== y) flat = false;
     y = floor;
   }
   return targetY === null || Math.abs(y - targetY) <= STEP_HEIGHT;
@@ -38,6 +40,7 @@ for (let z = 1; z < STRIDE - 1; z++) {
   }
 }
 
+const both = new Set();   // links already walked on level ground from the other end
 for (const node of nodes) {
   const x = Math.floor(node.x / CELL), z = Math.floor(node.z / CELL);
   for (let dz = -1; dz <= 1; dz++) {
@@ -45,7 +48,11 @@ for (const node of nodes) {
       if (!dx && !dz) continue;
       for (const next of cells[cellIndex(x + dx, z + dz)]) {
         if (Math.abs(next.y - node.y) > 0.75) continue;
-        if (walkSegment(node.x, node.y, node.z, next.x, next.z, next.y)) node.links.push(next);
+        if (both.has(next.id * 65536 + node.id)) node.links.push(next);
+        else if (walkSegment(node.x, node.y, node.z, next.x, next.z, next.y)) {
+          node.links.push(next);
+          if (flat && next.id > node.id && next.y === node.y) both.add(node.id * 65536 + next.id);
+        }
       }
     }
   }
@@ -75,11 +82,17 @@ function closest(x, z, maxR, y, reachableOnly) {
 }
 
 // The regular grid can miss a diagonal gap between partially open doors.
-function linkNarrowDoorway(floor, points, clearance) {
+// (floor / points: legacy-scale map coordinates; the two ends snap to the closest grid node on that floor)
+function linkNarrowDoorway(legacyFloor, legacyPoints, clearance) {
+  const floor = legacyFloor * LEGACY_GROW, points = legacyPoints.map(([x, z]) => fromLegacy(x, z));
   const cellAtPoint = (x, z) => cells[cellIndex(Math.floor(x / CELL), Math.floor(z / CELL))];
-  const end = point => cellAtPoint(...point).find(node => Math.abs(node.y - floor) < 0.02);
+  const end = ([x, z]) => {
+    const node = closest(x, z, 1, floor, false);
+    return node && Math.abs(node.y - floor) < 0.02 ? node : null;
+  };
   const inside = end(points[0]), outside = end(points.at(-1));
   if (!inside || !outside) return;
+  points[0] = [inside.x, inside.z]; points[points.length - 1] = [outside.x, outside.z];
   for (let i = 1; i < points.length; i++) {
     const [x, z] = points[i - 1], [tx, tz] = points[i];
     if (!walkSegment(x, floor, z, tx, tz, floor, clearance) ||
@@ -103,7 +116,7 @@ linkNarrowDoorway(2.2528, [[28.25, 28.75], [29.35, 29.75], [30.4, 29.75], [30.8,
 linkNarrowDoorway(0, [[46.75, 37.75], [46.6, 37.75], [46.4, 38.65], [47.2, 39.2], [47.25, 40.25]], 0.04); // Mid Doors
 linkNarrowDoorway(2.2528, [[64.25, 63.25], [64.6, 62.8], [65.25, 62.45], [65.25, 62.25]], 0.06); // Long Doors
 
-const home = closest(...scaleMapPoint(39.25, 74.25), 4, 2.2, false);
+const home = closest(...scaleMapPoint(39.25, 74.25), 4, 2.2 * LEGACY_GROW, false);
 if (!home) throw new Error('No playable floor near T Spawn.');
 const queue = [home];
 home.reachable = true;
@@ -151,6 +164,8 @@ class Frontier {
 }
 
 const length = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+// Distance on the 8-way grid: the real cost on open ground (up to 8% over it inside a doorway link), much tighter than the straight line.
+const octile = (a, b) => { const dx = Math.abs(a.x - b.x), dz = Math.abs(a.z - b.z); return Math.max(dx, dz) + 0.41421 * Math.min(dx, dz); };
 const costTo = new Float64Array(nodes.length);
 const previous = new Int32Array(nodes.length);
 function search(sources, target) {
@@ -159,18 +174,18 @@ function search(sources, target) {
   for (const node of sources) {
     costTo[node.id] = 0;
     previous[node.id] = -1;
-    frontier.push(node, target ? length(node, target) : 0);
+    frontier.push(node, target ? octile(node, target) : 0);
   }
   while (frontier.entries.length) {
     const { node, cost } = frontier.pop();
-    if (cost > costTo[node.id] + (target ? length(node, target) : 0)) continue;
+    if (cost > costTo[node.id] + (target ? octile(node, target) : 0)) continue;
     if (node === target) return true;
     for (const next of node.links) {
       const distance = costTo[node.id] + length(node, next);
       if (distance >= costTo[next.id]) continue;
       costTo[next.id] = distance;
       previous[next.id] = node.id;
-      frontier.push(next, distance + (target ? length(next, target) : 0));
+      frontier.push(next, distance + (target ? octile(next, target) : 0));
     }
   }
   return false;
@@ -198,7 +213,7 @@ export function findPath(sx, sz, tx, tz, sy, gy) {
     while (j > i + 1) {
       const q = route[j];
       if (walkSegment(p.x, p.y, p.z, q.x, q.z, q.y)) break;
-      j--;
+      j -= j - i > 8 ? 4 : 1;
     }
     i = j;
   }

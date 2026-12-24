@@ -8,7 +8,7 @@
 import { makeKit, palette } from './geom.js';
 import { trigger } from './smg_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.5] };
+export const view = { pos: [0.2, -0.215, -0.54] };
 export const dims = { overall: 0.51, barrel: 0.1 };
 
 export function build(g, hq) {

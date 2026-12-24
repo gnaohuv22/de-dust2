@@ -3,15 +3,21 @@
 // the grip and mag run deep), concealed hammer. Metric kit (pistols_util.js).
 //
 // userData: slide, mag (magDir along the grip), grip, muzzle, eject.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, slide, grip, guard, trigger, magazine, rail, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('fiveseven') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.208, slide: 0.2, height: 0.137 };
 
 const A = 0.3, GZ = 0.028, GY = -0.031, GH = 0.104;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'fiveseven', hq);
+  if (m) return {
+    slide: m.slide, mag: m.mag, muzzle: [0, BORE, -0.147], eject: [0.015, 0.056, -0.043], fore: [-0.02, -0.06, 0.03],
+    ud: { grip: { y: -0.038, z: 0.03, rx: -0.23, w: 0.031, h: 0.112, d: 0.058 }, magHand: [-0.008, -0.136, 0.034], magDir: [0, -Math.cos(0.242), Math.sin(0.242)] },
+  };
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#2b2c2e', 'metal'), poly = P.M('#5d5c50', 'polymer'), dots = P.M('#d9d6c8', 'paint');

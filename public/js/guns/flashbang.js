@@ -2,6 +2,7 @@
 // the stun charge goes off through, black end caps, a cream marking band, the fuze with its lever and pull pin.
 //
 // userData contract (see nades_util.js): nade = the whole grenade (tossed on the draw), pin = pull pin + ring.
+import { glbNade } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { strip, pin, fuze, ringOfBoxes } from './nades_util.js';
 
@@ -10,6 +11,8 @@ export const dims = { height: 0.13, diameter: 0.053 };
 const R = 0.0265;
 
 export function build(g, hq) {
+  const m = glbNade(g, 'flashbang', hq);
+  if (m) return m;
   const K = makeKit(g, { hq });
   const N = K.group(0, 0, 0);
   const P = palette(hq), { steel, graphite, inset } = P;

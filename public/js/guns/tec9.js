@@ -5,15 +5,21 @@
 //
 // userData: bolt = the cocking knob + bolt (left side, pulled back by the draw and the empty reload: rel 'knob'),
 // mag (straight down out of the well ahead of the guard), grip, muzzle, eject.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, grip, guard, trigger, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('tec9') ? { pos: [0.19, -0.19, -0.56] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.317, barrel: 0.127, mag: 0.205 };
 
 const A = 0.22, GZ = 0.034, GY = -0.036, GH = 0.105;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'tec9', hq);
+  if (m) return {   // (the bolt's origin is its knob)
+    bolt: m.bolt, mag: m.mag, muzzle: [0, BORE, -0.247], eject: [0.018, 0.058, -0.076], fore: [-0.02, -0.06, 0.03],
+    ud: { grip: { y: -0.038, z: 0.03, rx: -0.28, w: 0.03, h: 0.11, d: 0.054 }, magHand: [-0.008, -0.155, 0], magDir: [0, -1, 0] },
+  };
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const body = P.M('#3a3a36', 'metal'), poly = P.M('#202123', 'polymer');

@@ -3,15 +3,24 @@
 // spare magazine clipped upside down ahead of the trigger guard as a fore-grip. Metric kit (pistols_util.js).
 //
 // userData: slide, mag (magDir along the grip), pHammer, grip, muzzle, eject. The spare mag is static.
+import { glbParts, hasGlb } from './glb.js';
 import { makeKit, palette } from './geom.js';
 import { BORE, slide, grip, guard, trigger, magazine, hammer, controls } from './pistols_util.js';
 
-export const view = { pos: [0.19, -0.2, -0.56] };
+export const view = hasGlb('cz75') ? { pos: [0.185, -0.186, -0.53] } : { pos: [0.19, -0.2, -0.56] };
 export const dims = { overall: 0.206, slide: 0.196, height: 0.138 };
 
 const A = 0.32, GZ = 0.026, GY = -0.029, GH = 0.1;
 
 export function build(g, hq) {
+  const m = glbParts(g, 'cz75', hq);   // the spare magazine in front of the guard is part of the body
+  if (m) {
+    m.hammer.userData.rest = m.hammer.rotation.x = 0.2;
+    return {
+      slide: m.slide, mag: m.mag, pHammer: m.hammer, muzzle: [0, BORE, -0.186], eject: [0.014, 0.056, -0.028], fore: [-0.02, -0.06, 0.03],
+      ud: { grip: { y: -0.034, z: 0.026, rx: -0.24, w: 0.036, h: 0.105, d: 0.058 }, magHand: [-0.008, -0.132, 0.024], magDir: [0, -Math.cos(0.33), Math.sin(0.33)] },
+    };
+  }
   const K = makeKit(g, { hq });
   const P = palette(hq);
   const sl = P.M('#26272a', 'metal'), fr = P.M('#8c9197', 'steel'), wood = P.M('#3a2a20', 'wood'), dots = P.M('#d9d6c8', 'paint');
