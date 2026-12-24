@@ -12,7 +12,7 @@ import { Hud, XH_DEFAULT, gearText } from './hud.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { TouchControls } from './touch.js';
-import { WEAPONS, GRENADES, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter } from '../shared/weapons.js';
+import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, viewJolt } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
@@ -25,6 +25,8 @@ const BASE_VFOV = 73.74;
 // one physical Esc can arrive both as pointer-lock loss and as a keydown (Firefox): ignore the second
 const ESC_DEBOUNCE = 350;
 const KILLCAM = 4;   // seconds of the killer's first-person view after dying
+const VIEW_PUNCH = 0.5;   // share of the recoil the view shows; the rest is up to the player (Follow recoil and the AUG / SG 553 dot show where the shots go)
+const JOLT_W = 30, JOLT_Z = 0.6;   // the jolt of a shot: a damped spring at its peak after 0.04 s, still after 0.2 s
 const zoomVFov = (h) => 2 * Math.atan(Math.tan(h / 2 * DEG) / (4 / 3)) / DEG;
 
 // Sound occlusion 0..1 between the listener's ear and a source: three rays, to the source and to points 1.2 m
@@ -124,6 +126,7 @@ export class Game {
 
     this.body = { x: 64, y: 2, z: 110, vx: 0, vy: 0, vz: 0, onGround: true };
     this.yaw = 0; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.lastShotT = -9; this.shotInacc = 0;
+    this.recP = 0; this.recY = 0; this.jolt = [0, 0, 0, 0, 0, 0]; this.specShotT = -9;   // recoil shown by the view; the jolt of the shots: pitch, yaw, roll and their speeds (degrees)
     // being hit (mirrors the sim): aim punch shown in full on the view, tagging slows the local movement
     this.hitP = 0; this.hitY = 0; this.tagUntil = 0; this.lastAliveRound = 0;
     this.deadNow = new Set();   // kills seen since the last snapshot (events run ahead of it)
@@ -750,7 +753,7 @@ export class Game {
       this.ss = me.ss;
       Object.assign(this.body, { x: me.x, y: me.y, z: me.z, vx: 0, vy: 0, vz: 0, onGround: true });
       this.viewY = me.y;
-      this.yaw = me.yaw; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.shotInacc = 0;
+      this.yaw = me.yaw; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.shotInacc = 0; this.recP = this.recY = 0; this.jolt.fill(0);
       this.slot = me.slot; this.scopeLevel = 0; this.rezoom = 0; this.specId = 0; this.killerId = 0; this.vm.id = null;   // fresh view model on every spawn
       this.hitP = this.hitY = 0; this.tagUntil = 0; this.body.stam = 0;   // like the sim's spawn()
     }
@@ -832,10 +835,28 @@ export class Game {
     else this.viewY = b.y;
     // recoil recovery mirrors the sim
     if (this.time - this.lastShotT > punchRecoverAfter(W)) { const k = Math.exp(-dt * 7); this.punchP *= k; this.punchY *= k; }
-    if (this.hitP || this.hitY) { const k = Math.exp(-dt * 6); this.hitP *= k; this.hitY *= k; if (Math.abs(this.hitP) + Math.abs(this.hitY) < 0.05) this.hitP = this.hitY = 0; }
+    if (this.hitP || this.hitY) { const k = Math.exp(-dt * HIT_PUNCH.back); this.hitP *= k; this.hitY *= k; if (Math.abs(this.hitP) + Math.abs(this.hitY) < 0.05) this.hitP = this.hitY = 0; }
+    { const k = 1 - Math.exp(-dt * 60); this.recP += (this.punchP * VIEW_PUNCH - this.recP) * k; this.recY += (this.punchY * VIEW_PUNCH - this.recY) * k; }
+    this.stepJolt(dt);
     if (W.inacc) this.shotInacc *= Math.exp(-dt / W.inacc.recover);
     if (this.rezoom && this.time >= this.rezoomAt) { if (WEAPONS[wid].scope && me.alive) this.scopeLevel = this.rezoom; this.rezoom = 0; }
     if (!me.alive) this.scopeLevel = 0;
+  }
+
+  // a shot jolts the view: up, a little to a random side and a touch of roll; on the screen a zoomed view jolts as much as an
+  // open one, half as much through a rifle's sight. Only the picture moves (weapons.js viewJolt)
+  addJolt(id, first, scoped) {
+    const W = WEAPONS[id], z = Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG), a = viewJolt(id, first) * Math.min(1, z) * (scoped && W.sight ? 0.5 : 1) * 2 * JOLT_W, j = this.jolt;
+    j[3] += a; j[4] += a * (0.2 + 0.4 * Math.random()) * (Math.random() < 0.5 ? -1 : 1); j[5] += a * (0.3 + 0.5 * Math.random()) * (Math.random() < 0.5 ? -1 : 1);
+  }
+  stepJolt(dt) {
+    const j = this.jolt;
+    if (!j[3] && !j[4] && !j[5] && !j[0]) return;
+    for (let t = Math.min(dt, 0.1); t > 0; t -= 1 / 120) {
+      const h = Math.min(t, 1 / 120);
+      for (let i = 0; i < 3; i++) { j[i + 3] += (-JOLT_W * JOLT_W * j[i] - 2 * JOLT_Z * JOLT_W * j[i + 3]) * h; j[i] += j[i + 3] * h; }
+    }
+    if (Math.abs(j[0]) + Math.abs(j[1]) + Math.abs(j[2]) < 0.002 && Math.abs(j[3]) + Math.abs(j[4]) + Math.abs(j[5]) < 0.05) j.fill(0);
   }
 
   // the other living players as collision bodies, at the positions their models are drawn (what we walk into)
@@ -1051,7 +1072,7 @@ export class Game {
     this.rvT = null;   // player the radar follows while dead
     if (me.alive) {
       cam.position.set(this.body.x, this.viewY + this.eye - this.landDip, this.body.z);
-      cam.rotation.set(this.pitch + (this.punchP * 0.5 + this.hitP) * DEG, this.yaw - (this.punchY * 0.5 + this.hitY) * DEG, 0);   // half the recoil, the whole hit flinch
+      cam.rotation.set(this.pitch + (this.recP + this.hitP + this.jolt[0]) * DEG, this.yaw - (this.recY + this.hitY + this.jolt[1]) * DEG, this.jolt[2] * DEG);   // half the recoil, the whole hit flinch, the jolt
       if (this.scopeLevel > 0 && W.zoom) fov = zoomVFov(W.zoom[this.scopeLevel - 1]);
       this.hud.spectate(null);
     } else {
@@ -1090,7 +1111,7 @@ export class Game {
           const yaw = m ? m.root.rotation.y : target.yaw;
           if (m) cam.position.set(m.root.position.x, m.root.position.y + this.specEye, m.root.position.z);
           else cam.position.set(target.x, target.y + this.specEye, target.z);
-          cam.rotation.set(this.specPitch, yaw, 0);
+          cam.rotation.set(this.specPitch + this.jolt[0] * DEG, yaw - this.jolt[1] * DEG, this.jolt[2] * DEG);
         }
         this.hud.spectate(killcam
           ? `Killed by ${target.name}  ·  ${target.hp} HP  ·  ${WEAPONS[this.killWeapon]?.name || tname}`
@@ -1109,7 +1130,7 @@ export class Game {
       const prev = this.models.get(this.specViewId);
       if (prev) prev.root.visible = true;
       this.specViewId = fid;
-      this.specJoin = true;
+      this.specJoin = true; this.jolt.fill(0);
       this.vm.id = null;   // rebuild: no reload / recoil / melee state carries over between players (or back to mine)
     }
     if (fp) { const fm = this.models.get(fid); if (fm) fm.root.visible = false; }
@@ -1182,13 +1203,14 @@ export class Game {
     // snipers get the black scope overlay, AUG / SG 553 a red-dot sight with a vignette
     if (me.alive) hud.scope(scoped, spreadPx, t, W.sight ? 'sight' : 'scope');
     else hud.scope(!!this.specScope, 0, t, this.specScope || 'scope');   // spectating a scoped player
-    // the view only shows half of the recoil punch; optionally move the crosshair to where bullets land
+    // the view only shows a part of the recoil: the dot of the AUG / SG 553 sight, and optionally the crosshair, move to where the bullets go
+    const dot = me.alive ? scoped && !!W.sight : this.specScope === 'sight';
     let ox = 0, oy = 0;
-    if (settings.xh.recoil && W.recoil) { ox = Math.tan(this.punchY * 0.5 * DEG) * focal; oy = -Math.tan(this.punchP * 0.5 * DEG) * focal; }
+    if (me.alive && W.recoil && (dot || settings.xh.recoil)) { ox = Math.tan((this.punchY - this.recY - this.jolt[1]) * DEG) * focal; oy = -Math.tan((this.punchP - this.recP - this.jolt[0]) * DEG) * focal; }
     // Low health is indicated by the red vignette.
     const lowHp = me.alive && me.hp <= 25;
     hud.lowHealth(lowHp ? 1 - me.hp / 30 : 0);
-    hud.crosshair(spreadPx, me.alive && W.type !== 'sniper' && !(W.sight && scoped) && !this.ui, ox, oy);
+    hud.crosshair(dot && !me.alive ? 0 : spreadPx, dot || (me.alive && W.type !== 'sniper' && !this.ui), ox, oy, dot);
     // flashbang: full white for the first part, then the white and the afterimage fade out
     const fe = t - this.flashStart, fd = this.flashDur;
     if (me.alive && fe < fd) {
@@ -1258,6 +1280,7 @@ export class Game {
         const W = WEAPONS[e.w];
         let from;
         if (mine) {
+          this.addJolt(e.w, !W.auto || t - this.lastShotT > W.rof + 0.12, this.scopeLevel > 0);
           this.punchP = e.rp[0]; this.punchY = e.rp[1]; this.lastShotT = t;
           this.vm.fire(e); this.sfx.gun(e.w, null);
           // the sim sends its inaccuracy after the shot (burst / fan / Negev settle all change it)
@@ -1272,6 +1295,7 @@ export class Game {
             const sp = this.players.get(e.id);
             if (sp) { this.vm.setWeapon(e.w, sp.team); this.specShot = { id: e.id, w: e.w, t: this.time }; }   // events run ahead of the snapshot: make sure the right gun fires
             this.vm.fire(e);
+            this.addJolt(e.w, !W.auto || t - this.specShotT > W.rof + 0.12, !!this.specScope); this.specShotT = t;
           }
           if (e.id === this.specViewId && this.specVM) {   // flash and tracer come from the view model
             from = this.vm.muzzleWorld(this.camera, new THREE.Vector3());
@@ -1325,7 +1349,7 @@ export class Game {
           const a = this.players.get(e.a);
           if (a && me && e.dir && e.a !== this.myId) { const rel = wrapAngle(Math.atan2(-(a.x - this.body.x), -(a.z - this.body.z)) - this.yaw); hud.damageDir(-rel); }
           // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
-          if (e.ap) { this.hitP = Math.min(25, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
+          if (e.ap) { this.hitP = Math.min(HIT_PUNCH.sum, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
           if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
         } else if (e.a !== this.myId && e.part === 'head') this.sfx.headshot(this.posOf(e.v));   // (no hit marker on my own hits)
         break;

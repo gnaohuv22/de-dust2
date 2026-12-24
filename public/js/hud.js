@@ -1,6 +1,6 @@
 // DOM heads-up display: vitals, ammo, timer, killfeed, radar, buy menu, scoreboard,
 // canvas crosshair (customisable), sniper scope overlay, flash / smoke screen overlays.
-import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed, spareAmmo } from '../shared/weapons.js';
+import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed, spareAmmo, accurateRange } from '../shared/weapons.js';
 import { makeRadarCanvas } from './world.js';
 import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
@@ -36,11 +36,11 @@ function buyTip(it) {
   if (!it.mag) return it.name;
   const dmg = it.pellets ? `${it.damage}×${it.pellets}` : it.damage;
   const extra = [it.burst && 'RMB: burst mode', it.revolver && 'RMB: fan the hammer', (it.scope || it.sight) && 'RMB: zoom', it.silenced && 'silenced'].filter(Boolean);
-  return `${it.name} · ${dmg} dmg · armor pen ${Math.round(it.pen * 100)}% · ${Math.round(60 / it.rof)} RPM · ${it.mag} + ${spareAmmo(it, it.reserve)} ${it.shells ? 'shells' : 'mags'} · ` +
+  return `${it.name} · ${dmg} dmg · accurate to ${Math.round(accurateRange(it))} m · armor pen ${Math.round(it.pen * 100)}% · ${Math.round(60 / it.rof)} RPM · ${it.mag} + ${spareAmmo(it, it.reserve)} ${it.shells ? 'shells' : 'mags'} · ` +
     `kill reward $${it.reward}${extra.length ? ' · ' + extra.join(' · ') : ''}`;
 }
 
-export const XH_DEFAULT ={ style: 'classic', color: '#4cff4c', size: 6, thick: 2, gap: 3, dot: true, dotSize: 3, outline: true, alpha: 1, tstyle: false, recoil: false };
+export const XH_DEFAULT = { style: 'classic', color: '#4cff4c', size: 6, thick: 2, gap: 3, dot: true, dotSize: 3, outline: true, alpha: 1, tstyle: false, recoil: false };
 
 // Draws a crosshair centred on (cx, cy) in canvas pixels. gap = extra dynamic spread in px.
 export function drawCrosshair(g, cx, cy, xh, spread = 0, scale = 1) {
@@ -193,22 +193,30 @@ export class Hud {
   }
 
   // canvas crosshair, redrawn only when something visible changes
-  crosshair(spread, visible, ox = 0, oy = 0) {
+  // dot: the red dot of a rifle's sight instead; it grows and blurs while the shot would be inaccurate
+  crosshair(spread, visible, ox = 0, oy = 0, dot = false) {
     const c = this.chCanvas;
     setStyle('chCanvas', 'display', visible ? 'block' : 'none');
     if (!visible) { this.chKey = ''; return; }
     const dpr = window.devicePixelRatio || 1, S = 320;
     if (c.width !== Math.round(S * dpr)) { c.width = c.height = Math.round(S * dpr); c.style.width = c.style.height = S + 'px'; this.chKey = ''; }
-    const key = Math.round(spread) + '|' + Math.round(ox) + '|' + Math.round(oy) + '|' + (this.xhKey || (this.xhKey = JSON.stringify(this.xh)));
+    const key = Math.round(spread) + '|' + Math.round(ox) + '|' + Math.round(oy) + '|' + (dot ? 'dot' : this.xhKey || (this.xhKey = JSON.stringify(this.xh)));
     if (key === this.chKey) return;
     this.chKey = key;
     const g = this.chCtx;
     g.clearRect(0, 0, c.width, c.height);
-    drawCrosshair(g, c.width / 2 + Math.round(ox * dpr), c.height / 2 + Math.round(oy * dpr), this.xh, Math.min(spread, 110), dpr);
+    const x = c.width / 2 + Math.round(ox * dpr), y = c.height / 2 + Math.round(oy * dpr);
+    if (!dot) { drawCrosshair(g, x, y, this.xh, Math.min(spread, 110), dpr); return; }
+    const blur = Math.min(10, spread * 0.12);
+    g.save();
+    g.shadowColor = 'rgba(255,40,30,0.9)'; g.shadowBlur = (6 + blur) * dpr;
+    g.fillStyle = `rgba(255,45,35,${Math.max(0.45, 1 - blur / 16).toFixed(2)})`;
+    g.beginPath(); g.arc(x, y, (3 + blur * 0.45) * dpr, 0, Math.PI * 2); g.fill();
+    g.restore();
   }
 
   // sniper scope: dark surround, lens vignette, reticle that blurs/thickens while inaccurate
-  // kind 'sight' (AUG / SG 553): no black surround, just a soft vignette and a red dot
+  // kind 'sight' (AUG / SG 553): no black surround, just a soft vignette (its red dot: crosshair)
   scope(on, spreadPx = 0, now = 0, kind = 'scope') {
     const c = this.scCanvas;
     if (on && !this.scopeOn) this.scopeAt = now;
@@ -219,12 +227,12 @@ export class Hud {
     const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; this.scKey = ''; }
     const anim = Math.min(1, (now - this.scopeAt) / 0.12);
-    const blur = Math.min(10, spreadPx * 0.12);
+    const blur = kind === 'sight' ? 0 : Math.min(10, spreadPx * 0.12);
     const key = [kind, W, H, anim.toFixed(2), blur.toFixed(1)].join('|');
     if (key === this.scKey) return;
     this.scKey = key;
     const g = this.scCtx, cx = W / 2, cy = H / 2;
-    if (kind === 'sight') { this.drawSight(g, W, H, anim, blur, dpr); return; }
+    if (kind === 'sight') { this.drawSight(g, W, H, anim, dpr); return; }
     const R = H * 0.47 * (1.12 - 0.12 * (1 - Math.pow(1 - anim, 3)));
     g.clearRect(0, 0, W, H);
     // surround
@@ -254,9 +262,8 @@ export class Hud {
     g.restore();
   }
 
-  // rifle sight: darkened edges and a thin housing ring around a clear lens, red dot that
-  // grows / blurs while the shot would be inaccurate
-  drawSight(g, W, H, anim, blur, dpr) {
+  // rifle sight: darkened edges and a thin housing ring around a clear lens
+  drawSight(g, W, H, anim, dpr) {
     const cx = W / 2, cy = H / 2, ease = 1 - Math.pow(1 - anim, 3);
     const R = H * 0.44 * (1.15 - 0.15 * ease);
     g.clearRect(0, 0, W, H);
@@ -270,13 +277,6 @@ export class Hud {
     g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.stroke();
     g.strokeStyle = 'rgba(255,255,255,0.08)'; g.lineWidth = Math.max(1, dpr);
     g.beginPath(); g.arc(cx, cy, R - 4 * dpr, 0, Math.PI * 2); g.stroke();
-    // red dot
-    const r = (3 + blur * 0.45) * dpr;
-    g.save();
-    g.shadowColor = 'rgba(255,40,30,0.9)'; g.shadowBlur = (6 + blur) * dpr;
-    g.fillStyle = `rgba(255,45,35,${Math.max(0.45, 1 - blur / 16).toFixed(2)})`;
-    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
-    g.restore();
   }
 
   // flashbang whiteout: white wash + a frozen afterimage of the moment of the flash

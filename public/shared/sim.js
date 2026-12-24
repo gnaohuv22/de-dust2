@@ -2,7 +2,7 @@
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, shotEase, punchRecoverAfter, HIT_PUNCH_RECOVERY, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels } from './map-mesh.js';
@@ -102,7 +102,7 @@ export class Sim {
       yaw: 0, pitch: 0, crouch: false, walk: false,
       inv: { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') }, c4: false, slot: 2,
       nades: {}, nadeSel: null, primed: 0, primeMode: 0, flashUntil: 0,
-      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, shotInacc: 0, recoilIdx: 0, punchP: 0, punchY: 0, lastShot: -9,
+      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, shotInacc: 0, recoilIdx: 0, recoilN: [0, 0], punchP: 0, punchY: 0, lastShot: -9,
       burstLeft: 0, hammerAt: 0, dualSide: 0,
       ctl: { fire: false, alt: false, fs: 0, as: 0, rs: 0, slot: 2, nt: null, scoped: false, use: false, ds: 0, us: 0 },
       done: { fs: 0, as: 0, rs: 0, ds: 0, us: 0 }, synced: false,
@@ -224,7 +224,7 @@ export class Sim {
     p.vel = { x: 0, y: 0, z: 0 }; p.onGround = true;
     const look = this.dm() ? [SIZE / 2, SIZE / 2] : SPAWN_LOOK[p.team] || [SIZE / 2, SIZE / 2];
     p.yaw = Math.atan2(-(look[0] - x), -(look[1] - z)); p.pitch = 0;
-    p.reloadEnd = 0; p.planting = 0; p.defusing = 0; p.primed = 0; p.flashUntil = 0; p.knifeAt = 0; p.recoilIdx = 0; p.punchP = 0; p.punchY = 0; p.shotInacc = 0;
+    p.reloadEnd = 0; p.planting = 0; p.defusing = 0; p.primed = 0; p.flashUntil = 0; p.knifeAt = 0; p.recoilIdx = 0; p.recoilN[0] = p.recoilN[1] = 0; p.punchP = 0; p.punchY = 0; p.shotInacc = 0;
     p.burstLeft = 0; p.hammerAt = 0; p.hitP = 0; p.hitY = 0; p.tagUntil = 0; p.airTop = p.pos.y; p.wasAir = false; p.fireGuard = false; p.dlk = 0;
     p.nextFire = this.time + 0.3;
     p.pickupRackUntil = 0;
@@ -647,11 +647,11 @@ export class Sim {
     // recoil / inaccuracy recovery
     if (t - p.lastShot > punchRecoverAfter(W)) {
       const k = Math.exp(-dt * 7);
-      p.punchP *= k; p.punchY *= k; p.recoilIdx *= k;
+      p.punchP *= k; p.punchY *= k; p.recoilIdx *= k; p.recoilN[0] *= k; p.recoilN[1] *= k;
       if (p.recoilIdx < 0.15) p.recoilIdx = 0;
     }
     if (W.inacc) p.shotInacc *= Math.exp(-dt / W.inacc.recover);
-    if (p.hitP || p.hitY) { const k = Math.exp(-dt * HIT_PUNCH_RECOVERY); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
+    if (p.hitP || p.hitY) { const k = Math.exp(-dt * (p.bot ? HIT_PUNCH_BOT : HIT_PUNCH).back); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
     if (wid !== 'c4') p.planting = 0;   // the C4 left the hands mid-plant (dropped with G): no stuck "planting" state
 
     if (p.reloadEnd && t >= p.reloadEnd) {
@@ -946,12 +946,13 @@ export class Sim {
     if (rw && this.lagComp.debug) for (const vid of hitAcc.keys()) this.lagComp.log(this, p, this.players.get(vid), rw);
     for (const [vid, h] of hitAcc) this.damage(this.players.get(vid), p, h.parts, h.part, W, h.dir, h.wb ? 'wb' : undefined, h.sm);
     const idx = Math.floor(p.recoilIdx);
-    const [rp, ry] = recoilAt(W, idx);
+    const [rp, ry] = recoilAt(W, idx), rn = recoilNoise(W, p.recoilN);
     // burst shots kick less (FAMAS) / more controllably (Glock); fanning the R8 kicks harder
     const kick = mode === 'burst' ? W.burst.recoil : mode === 'fan' ? W.revolver.fanRecoil : scoped && W.scopedRecoil ? W.scopedRecoil : 1;
-    p.punchP = rp * kick; p.punchY = ry * kick; p.recoilIdx += 1;
-    const fireAdd = W.inacc.fire * (mode === 'burst' ? W.burst.fire : 1) * shotEase(W, idx);
-    p.shotInacc = Math.min(p.shotInacc + fireAdd, W.inacc.fireMax);
+    p.punchP = (rp + rn[0]) * kick; p.punchY = (ry + rn[1]) * kick; p.recoilIdx += 1;
+    const steady = scoped && W.scopedFire ? W.scopedFire : 1;
+    const fireAdd = W.inacc.fire * (mode === 'burst' ? W.burst.fire : steady) * shotEase(W, idx);
+    p.shotInacc = Math.max(Math.min(p.shotInacc, W.inacc.fireMax), Math.min(p.shotInacc + fireAdd, W.inacc.fireMax * steady));
     if (W.settle && p.recoilIdx >= W.settle.after) p.shotInacc = Math.min(p.shotInacc, W.settle.inacc);   // Negev laser
     p.lastShot = t;
     const ev = { type: 'shot', id: p.id, w: ws.id, o: eye.map(r2), ends, rp: [r2(p.punchP), r2(p.punchY)], si: r3(p.shotInacc) };
@@ -990,7 +991,7 @@ export class Sim {
       }
       const end = [o[0] + d[0] * bestT, o[1] + d[1] * bestT, o[2] + d[2] * bestT].map(r2);
       if (best) {
-        const dmg = W.damage * Math.pow(W.rangeMod || 1, (travelled + bestT) / 12.7) * mul *
+        const dmg = damageAt(W, travelled + bestT) * mul *
           (s > 0 && p.bot ? BOT_WALLBANG_DAMAGE : 1);
         const prev = acc.get(best.q.id);
         const sm = this.smokeBlocks(eye, [end[0], end[1], end[2]]);   // (the bullet crossed a smoke cloud on its way to the victim)
@@ -1081,8 +1082,9 @@ export class Sim {
     const ev = { type: 'hit', a: a ? a.id : 0, v: v.id, d, ad: lost, part, hp: Math.max(0, v.hp), dir: dir ? dir.map(r2) : null };
     if (kind) ev.k = kind;
     if (kind !== 'fire') {
-      const kp = Math.min(9, 0.6 + d * 0.09) * (armored ? 0.5 : 1), ky = (Math.random() - 0.5) * 0.8 * kp;
-      v.hitP = Math.min(25, v.hitP + kp); v.hitY += ky;
+      const F = v.bot ? HIT_PUNCH_BOT : HIT_PUNCH;
+      const kp = Math.min(F.one, F.base + d * F.per) * (armored ? F.armor : 1), ky = (Math.random() * 2 - 1) * F.side * kp;
+      v.hitP = Math.min(F.sum, v.hitP + kp); v.hitY += ky;
       v.tagUntil = this.time + TAG.time; v.vel.x *= TAG.cut; v.vel.z *= TAG.cut;
       ev.ap = [r2(kp), r2(ky)]; ev.tg = 1;
     }

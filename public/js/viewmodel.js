@@ -1214,7 +1214,7 @@ export class ViewModel {
       // are pulled up toward the centre, CS:GO style, rather than rolled as far)
       const tk = kind === 'pistol' ? 0.7 : 1;
       if (kind === 'pistol') { y += 0.11 * P.tilt; x -= 0.07 * P.tilt; z += 0.03 * P.tilt; rx += 0.05 * P.tilt; ry += 0.16 * P.tilt; rz -= 0.35 * P.roll; }
-      else { y += 0.045 * P.tilt; x -= 0.05 * P.tilt; rx += 0.06 * P.tilt; ry += 0.12 * P.tilt; rz -= 0.55 * P.roll; }
+      else { y += 0.045 * P.tilt; x -= 0.05 * P.tilt; rx += 0.06 * P.tilt; ry += 0.12 * P.tilt; rz -= 0.55 * P.roll; if (this.magDirV.y > 0.3) z += 0.17 * P.tilt; }   // (a magazine on top: held out, so the arm over the gun does not fill the screen)
       if (P.pos) { const o = P.posA; x += o[0]; y += o[1]; z += o[2]; rx += o[3]; ry += o[4]; rz += o[5]; }
       // weight: the gun bobs up and rolls as the mag leaves (drop), the slap / snap jolts it back down and
       // forward; the camera gets short dip / roll spikes in sync (subtle)

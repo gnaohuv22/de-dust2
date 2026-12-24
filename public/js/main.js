@@ -44,6 +44,7 @@ const getTeam = () => $('teamSel').value === 'auto' ? undefined : $('teamSel').v
 function startGame(conn) {
   if (game) { conn.close && conn.close(); return false; }
   cancelJoin();   // a match is already starting (double Enter / click)
+  placeXh(false);
   hideMenu();
   game = new Game(conn, { onExit: () => { game = null; showMenu(); syncSettingsUi(); } });
   syncSettingsUi();
@@ -209,6 +210,14 @@ function drawXhPreview() {
   // show the dynamic style slightly opened up so the movement spread is visible
   drawCrosshair(g, c.width / 2, c.height / 2, settings.xh, settings.xh.style === 'classic' ? 6 : 0, dpr * 1.5);
 }
+// there is one editor: it sits in the pause menu and visits the main menu's sheet while no match is running
+const xhWrap = document.querySelector('#tabXh .xhWrap');
+function placeXh(inMenu) { $(inMenu ? 'xhMenuHost' : 'tabXh').append(xhWrap); if (inMenu) { syncXhUi(); drawXhPreview(); } }
+for (const el of xhWrap.querySelectorAll('.row input, .row select')) {   // (accessible names: the label before each control)
+  let l = el.previousElementSibling;
+  while (l && l.tagName !== 'LABEL') l = l.previousElementSibling;
+  if (l) el.setAttribute('aria-label', el.id === 'xhDotSize' ? 'Center dot size' : l.textContent.trim());
+}
 for (const col of XH_COLORS) {
   const sw = document.createElement('span');
   sw.style.background = col; sw.dataset.c = col;
@@ -251,6 +260,8 @@ const TIPS = [
   'Smoke Mid Doors to cut the map in half; flash for your teammate, not for yourself.',
   'Walk with Shift to stay silent. Bots and humans both listen for footsteps.',
   'Crouch to tighten your first shot; spray control is a pattern you can learn.',
+  'SMGs stay accurate on the run and hit hardest within 8 metres; past 20 metres a rifle wins.',
+  'Through the AUG and SG 553 sight the gun kicks far less, and the red dot shows where the next bullet goes.',
   'Buying the same gear as your team keeps the economy healthy: full-buy together, save together.',
   'Long A, Pit, Goose, Car: learn the callouts and your teammates will know where you are.',
   'Throw an HE where an enemy will run, not where he stands. Utility is timing.',
@@ -335,11 +346,12 @@ function syncSummary() {
 }
 for (const id of ['modeSel', 'quotaSel', 'diffSel', 'roundsSel']) $(id).addEventListener('change', syncSummary);
 
-// sheets (LAN / settings / controls)
+// sheets (LAN / settings / crosshair / controls)
 let sheet = null, sheetFrom = null;
 const shell = mm.querySelector('.mm-shell');
 function openSheet(id) {
   closeSheet(true);
+  if (id === 'sheetXh') placeXh(true);
   sheet = $(id); sheetFrom = document.activeElement;
   sheet.classList.remove('hidden'); shell.inert = true;
   (sheet.querySelector('input, select') || sheet.querySelector('button')).focus({ preventScroll: true });

@@ -3,7 +3,7 @@
 import { findPath, distField, JUMPS, SITES, SPOTS, TACTICS, SPAWNS, BUYZONES, randomWalkableIn, nearestWalkable,
   lineWalkable, heightAt, standHeight, raycast, rayBlocked, WALK, SIZE, mapTacticPoint, SITE_LABEL, inRect,
   scaleMapRect, PLANT_ZONES, PLANT_SPOTS, PLANT_HEIGHT_TOLERANCE, calloutAt } from './map.js';
-import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_RECOVERY, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
+import { WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_BOT, damageAt, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE } from './weapons.js';
 import { LINEUPS } from './lineups.js';
 import { navNodes } from './map-nav.js';
 import { LEGACY_GROW as MK } from './map-mesh.js';
@@ -4717,7 +4717,7 @@ export class Bot {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1, W = WEAPONS.ak47;
     if (this.sim.cfg.penetration === false) return wallBlocked(a, b) ? 0 : 99;
     const r = penetrateTrace(a[0], a[1], a[2], dx / L, dy / L, dz / L, W, L - 0.05);
-    return !r ? 0 : r.through ? W.damage * Math.pow(W.rangeMod || 1, L / 12.7) * r.mul : 99;
+    return !r ? 0 : r.through ? damageAt(W, L) * r.mul : 99;
   }
   // the worst of it for a body standing / crouching at (x, y, z), given up once it is over lim
   wallExposed(src, x, y, z, crouch, lim, B) {
@@ -5911,7 +5911,7 @@ export class Bot {
       const dx = tg[0] - eye[0], dy = tg[1] - eye[1], dz = tg[2] - eye[2], L = Math.hypot(dx, dy, dz);
       const pen = penetrateTrace(eye[0], eye[1], eye[2], dx / L, dy / L, dz / L, W, L - 0.05);   // (up to the guess, not into the wall it may stand against)
       // worthwhile: ~10 damage a bullet before armour (a rifle through one crate cell; doors and corner clips do more)
-      if (pen && pen.through > 0 && W.damage * Math.pow(W.rangeMod || 1, L / 12.7) * pen.mul * BOT_WALLBANG_DAMAGE >= 10) kind = 'wall';
+      if (pen && pen.through > 0 && damageAt(W, L) * pen.mul * BOT_WALLBANG_DAMAGE >= 10) kind = 'wall';
     }
     // (a clear line with nobody in sight means the guess is wrong: nothing to shoot at)
     const sweep = kind === 'smoke' ? Math.max(0.6, s.r * 0.6) : Math.min(0.5, s.r * 0.4);
@@ -7662,7 +7662,7 @@ export class Bot {
     this.errYaw *= k; this.errPitch *= k;
     const wob = Math.sin(t * 3.1 + p.id) * 0.004;
     // updateWeapon damps the hit punch once before it fires this tick.
-    const hitDecay = hardAim && (p.hitY || p.hitP) ? Math.exp(-dt * HIT_PUNCH_RECOVERY) : 0;
+    const hitDecay = hardAim && (p.hitY || p.hitP) ? Math.exp(-dt * HIT_PUNCH_BOT.back) : 0;
     const kickYaw = (p.punchY + p.hitY * hitDecay) * DEG;
     const kickPitch = (p.punchP + p.hitP * hitDecay) * DEG;
     const yaw = tyaw + this.errYaw + wob + kickYaw * sk.comp;

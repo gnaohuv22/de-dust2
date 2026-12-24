@@ -382,6 +382,7 @@
   .mm-sheet .row input[type=text] { width: auto; }
   .mm-sheet .row input[type=number] { width: 76px; }
   .mm-sheet .row input[type=range] { width: 200px; }
+  #sheetXh .row input[type=range] { width: 170px; } #sheetXh #xhDotSize { width: 90px; } #sheetXh .row select { width: auto; }
   .mm-sheet .keys { columns: 2; }
   .mm-sheet .keys b { color: var(--accent2); }
   .mm-sheet .mm-close { float: right; padding: 6px 12px; font-size: 12px; background: rgba(255,255,255,0.08); color: var(--ink); }
@@ -513,6 +514,10 @@
           <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
           <span>Settings<small>Mouse, graphics, audio</small></span>
         </button>
+        <button id="openXh" class="mm-btn" type="button" data-sheet="sheetXh">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>
+          <span>Crosshair<small>Shape, size, colour</small></span>
+        </button>
         <button id="openControls" class="mm-btn" type="button" data-sheet="sheetControls">
           <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
           <span>Controls<small>Keys and mouse</small></span>
@@ -579,7 +584,7 @@
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="setTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
       <h2 id="setTitle">SETTINGS</h2>
-      <div class="sub">Saved automatically. More options (crosshair, bots) in the Esc menu during a match.</div>
+      <div class="sub">Saved automatically. Bots can be changed in the Esc menu during a match.</div>
       <h4>Mouse</h4>
       <div class="row"><label>Sensitivity</label><input type="range" data-set="sens" min="0.1" max="6" step="0.05"><input type="number" data-set="sens" min="0.05" max="20" step="0.01"><span class="note" data-show="cm360"></span></div>
       <div class="row"><label>Scoped sensitivity</label><input type="range" data-set="zoomSens" min="0.2" max="2.5" step="0.05"><input type="number" data-set="zoomSens" min="0.05" max="5" step="0.01"><span class="note">&times; sensitivity while zoomed</span></div>
@@ -595,6 +600,15 @@
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
       <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
       <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">every one of your bullets leaves a tracer and a hit marker</span></div>
+    </div>
+  </div>
+
+  <div id="sheetXh" class="mm-sheetWrap hidden" data-sheet-root>
+    <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="xhTitle">
+      <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
+      <h2 id="xhTitle">CROSSHAIR</h2>
+      <div class="sub">Saved automatically. The same editor is in the Esc menu during a match.</div>
+      <div id="xhMenuHost"></div>
     </div>
   </div>
 

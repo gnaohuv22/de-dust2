@@ -138,16 +138,17 @@ class Kit {
     return o;
   }
   // side profile: points are [z, y] in this kit's frame, extruded `width` across X and centred on x. opts.uv = 'native'
-  // keeps the extrusion's own UVs (template units; for gradient / decal textures) instead of the metric box projection
+  // keeps the extrusion's own UVs (template units; for gradient / decal textures) instead of the metric box projection;
+  // opts.exact: the bevel is cut out of the outline instead of added round it (big soft edges on a measured shape)
   profile(surface, points, width, x = 0, bevel = 0.008, holes = [], opts = {}) {
     const k = this.k, bv = this.hq ? Math.min(bevel, width * 0.3) : 0;
-    const segs = this.hq && bv * k >= 0.0016 ? 2 : 1;
-    const key = `p${width},${bv},${segs},${opts.uv || ''},${k}:${points.join(';')}|${holes.map(h => h.join(';')).join('/')}`;
+    const segs = this.hq && bv * k >= 0.0016 ? opts.exact && bv * k >= 0.004 ? 4 : 2 : 1;
+    const key = `p${width},${bv},${segs},${opts.uv || ''}${opts.exact ? 'x' : ''},${k}:${points.join(';')}|${holes.map(h => h.join(';')).join('/')}`;
     const geo = this.geo(key, () => {
       const shape = new THREE.Shape(points.map(([z, y]) => new THREE.Vector2(z, y)));
       shape.holes = holes.map(hole => new THREE.Path(hole.map(([z, y]) => new THREE.Vector2(z, y))));
       const depth = width - 2 * bv;
-      const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bv > 0, bevelThickness: bv, bevelSize: bv, bevelSegments: segs, steps: 1, curveSegments: 1 });
+      const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bv > 0, bevelThickness: bv, bevelSize: bv, bevelOffset: opts.exact ? -bv : 0, bevelSegments: segs, steps: 1, curveSegments: 1 });
       g.translate(0, 0, -depth / 2);
       g.rotateY(-Math.PI / 2);   // shape x -> +Z, shape y -> +Y, depth -> X
       g.scale(k, k, k);
