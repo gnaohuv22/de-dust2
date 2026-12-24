@@ -6,6 +6,7 @@
 // userData contract: bolt = the left cocking knob (side draw; it cycles with every shot), mag = the flat top mag (it leaves
 // backwards and up, out from under the strap: magDir), fore = the notch in front of the fore grip (support hand),
 // grip = the block between the trigger hole and the thumbhole (right hand), eject = the chute behind the thumbhole.
+// forePost = [y, z, rake] of the fore grip's upper end: the left hand goes round it (arms.js).
 import * as THREE from 'three';
 import { makeKit, palette } from './geom.js';
 
@@ -168,6 +169,6 @@ export function build(g, hq) {
   return {
     mag: Mg.obj, bolt: B.obj,
     muzzle: [0, y(0), -0.2], eject: [0, y(-0.09), 0.136], fore: [0, y(-0.066), -0.094],
-    ud: { grip: { y: y(-0.041), z: 0.008, rx: -0.1, w: 0.044, h: 0.07, d: 0.046 }, magHand: [-0.02, 0.014, 0.03], magDir: [0, 0.55 / md, 0.835 / md] },
+    ud: { forePost: [y(-0.042), -0.094, 0.1], grip: { y: y(-0.041), z: 0.008, rx: -0.1, w: 0.044, h: 0.07, d: 0.046 }, magHand: [-0.02, 0.014, 0.03], magDir: [0, 0.55 / md, 0.835 / md] },
   };
 }

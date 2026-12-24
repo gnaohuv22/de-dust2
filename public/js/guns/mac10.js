@@ -65,7 +65,7 @@ export function build(g, hq) {
 
   return {
     mag: Mg.obj, bolt: B.obj,
-    muzzle: [0, BORE, -0.2272], eject: [0.03, 0.058, -0.05], fore: [0, -0.034, -0.115],
+    muzzle: [0, BORE, -0.2272], eject: [0.03, 0.058, -0.05], fore: [0, -0.034, -0.132],
     ud: { grip: gr, magHand: [-0.004, -0.1, 0.008] },
   };
 }

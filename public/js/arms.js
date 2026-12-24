@@ -202,14 +202,20 @@ export const HOLDS = {
     f: { index: { spread: 3 }, middle: {}, ring: {}, pinky: { spread: -3 } },
     thumb: { to: [0.028, 0.012, -0.03], n: [-1, 0, 0], start: [32, -16, 10, 5, 0] },
   },
-  // the same on a long gun (LONG), held at arm's length: the hand lies more along the gun and a little on its near side, in line with a
+  // the same on a gun with a stock (LONG), held at arm's length: the hand lies more along the gun and a little on its near side, in line with a
   // forearm that comes from the left shoulder (ELBOW.long)
   long: {
     dir: [-0.63, 0.14, -0.76], idx: [0.71, 0.29, -0.54], knuckle: [0.029, -0.058, 0.0], press: 0.004,
     f: { index: { spread: 3, lo: [-20, 8, 4] }, middle: { lo: [-10, 8, 4] }, ring: {}, pinky: { spread: -3 } },
     thumb: { to: [0.028, 0.012, -0.03], n: [-1, 0, 0], start: [32, -16, 10, 5, 0] },
   },
-  // upright fore grip, magazine: the whole hand round it
+  // upright fore grip: the whole hand round it, the wrist in line with a forearm that comes from the lower left
+  upright: {
+    dir: [-0.35, 0.32, -0.93], idx: [0, 1, 0.3], knuckle: [0.047, -0.034, -0.042], press: 0.004,
+    f: { index: { spread: 2 }, middle: {}, ring: {}, pinky: { spread: -2 } },
+    thumb: { to: [-0.022, -0.016, 0.0], n: [1, 0, 0], start: [-10, -44, -4, 20, 50] },
+  },
+  // magazine: the same with the back of the hand to the left
   post: {
     dir: [0.25, 0.1, -1], idx: [0, 1, 0.1], knuckle: [0.06, -0.034, -0.008], press: 0.004,
     f: { index: { spread: 2 }, middle: {}, ring: {}, pinky: { spread: -2 } },
@@ -513,7 +519,7 @@ export function buildArm(team, o) {
   else arm.fore.quaternion.copy(arm.hand.quaternion).multiply(arm.rest);
   return arm.g;
 }
-const LONG = new Set(['rifle', 'sniper', 'shotgun', 'mg']), isLong = (id) => LONG.has(WEAPONS[id]?.type);
+const LONG = new Set(['rifle', 'sniper', 'shotgun', 'mg', 'smg']), isLong = (id) => LONG.has(WEAPONS[id]?.type);
 const mirror = (v, left) => { const p = v.clone(); if (left) p.x = -p.x; return p; };
 const MOVING = (ud) => new Set([ud.muzzle, ud.eject].filter(Boolean));
 function holdsOf(o, ud) {
@@ -526,14 +532,15 @@ function holdsOf(o, ud) {
       if (ud.mag) { const no = new Set(o.gun.children.filter(c => c !== ud.mag)); if (!measure(o.gun, left, f, -0.02, 0.02, 3, [-0.05, 0.05, -0.06, 0.05], no).polys.every(Boolean)) skip.add(ud.mag); }
       // an upright fore grip: a column under the hand, shorter than a hand is wide, 4 cm or taller
       const n = 14, col = measure(o.gun, left, up, -0.085, 0.01, n, [-0.04, 0.04, -0.05, 0.036], skip).polys, post = (p) => p && p.box[1] - p.box[0] < 0.055 && p.box[1] - p.box[0] > 0.016 && p.box[3] - p.box[2] < 0.068 && Math.abs(p.box[2] + p.box[3]) < 0.06;
+      if (ud.forePost) { const [y, z, rx] = ud.forePost, c = new V3(0, y, z), fr = { o: c, ...upright(rx) }; return { ...solve(HOLDS.upright, new Shape(fr, measure(o.gun, left, fr, -0.1, 0.008, 12, [-0.035, 0.035, -0.04, 0.04], skip)), c, new M4().makeBasis(fr.u, fr.a, fr.v)), elbow: ELBOW.gun[1] }; }
       const k0 = col.findIndex(post); let k1 = k0; while (k1 >= 0 && k1 < n && post(col[k1])) k1++;
       if (k0 >= 0 && k1 < n && k1 - k0 >= 4 && col[k1]) {
         const z = (k) => (col[k].box[2] + col[k].box[3]) / 2, c = pos.clone().add(new V3(0, -0.085 + 0.01 * k1, z(k1 - 2))), rx = Math.atan2(z(k0) - z(k1 - 1), 0.01 * (k1 - 1 - k0)), fr = { o: c, ...upright(-rx) };
         const cut = measure(o.gun, left, fr, -0.1, 0.008, 12, [-0.035, 0.035, -0.04, 0.04], skip);
-        return { ...solve(HOLDS.post, new Shape(fr, cut), c, new M4().makeBasis(fr.u, fr.a, fr.v)), elbow: ELBOW.gun[1] };   // (behind it: the wrist stays straighter)
+        return { ...solve(HOLDS.upright, new Shape(fr, cut), c, new M4().makeBasis(fr.u, fr.a, fr.v)), elbow: ELBOW.gun[1] };   // (behind it: the wrist stays straighter)
       }
       // a deep grip hanging under a wider block (MAG-7 pump): only the grip counts, the thumb lies along its side, not on the block's
-      const wide = (p) => p ? p.box[1] - p.box[0] : 0; let H = isLong(o.id) ? HOLDS.long : HOLDS.fore, top = 0.05, b = col.findIndex(Boolean); const w0 = b < 0 ? 0 : wide(col[b]), b0 = b; while (b > 0 && b < n && wide(col[b]) < w0 * 1.3) b++;
+      const wide = (p) => p ? p.box[1] - p.box[0] : 0; let H = HOLDS.long, top = 0.05, b = col.findIndex(Boolean); const w0 = b < 0 ? 0 : wide(col[b]), b0 = b; while (b > 0 && b < n && wide(col[b]) < w0 * 1.3) b++;
       if (b > 0 && b < n && w0 < 0.045 && b - b0 >= 4 && wide(col[b]) > w0 * 1.5) { top = -0.085 + 0.01 * b - 0.006; H = { ...H, thumb: { ...H.thumb, to: [w0 / 2, top - 0.012, -0.03] } }; }
       const cut = measure(o.gun, left, f, -0.06, 0.01, 13, [-0.05, 0.05, -0.08, top], skip);
       if (!cut.polys[6]) cut.polys.fill(oval(0.025, 0.025));
