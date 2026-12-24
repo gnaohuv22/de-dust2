@@ -98,6 +98,10 @@ const DRAW_LEAN = {
   rear: [-0.05, 0.02, 0.03, 0.2, 0.12, 0.15], hk: [-0.04, 0.03, 0, 0.08, 0.1, -0.3], bolt: [-0.05, 0.03, 0.01, 0.06, 0.08, 0.35],
   slide: [-0.05, 0.06, 0, 0.1, 0.16, 0.3], knob: [-0.05, 0.06, 0, 0.1, 0.16, -0.2], r8: [-0.05, 0.065, 0, 0.12, 0.18, -0.35], pump: [0, 0.015, 0, 0.06, 0.04, 0.12],
 };
+// s from the start of a handling sound to its main hit (a slide, then the stop): the cue starts that much before the part gets there
+const CUE_LEAD = { boltback: 0.057, chback: 0.055, slideback: 0.045, boltpull: 0.07, boltpush: 0.068, pumpback: 0.057, pumpfwd: 0.052, magin: 0.044, shell: 0.049, hkslap: 0.014 };
+// working the action after a shot: [s after it, sound]
+const BOLT_CYCLE = [[0.35, 'boltlift'], [0.44, 'boltpull'], [0.65, 'boltpush'], [0.86, 'boltlock']], PUMP_CYCLE = [[0.31, 'pumpback'], [0.51, 'pumpfwd']];
 const DRAW_CUT = 0.13;   // s (long enough for the hand to let go of a rear handle ~0.4 m from its home)
 const TAU = Math.PI * 2;
 const DKEYS = ['bolt', 'boltRot', 'slide', 'pump', 'cyl', 'ham', 'jolt', 'dual', 'nadeY', 'nadeRx', 'nadeRy', 'nadeRz', 'flipX', 'spinZ', 'bladeY', 'lhRot'];
@@ -495,7 +499,7 @@ export class ViewModel {
     else if (!(C.lhOn && w > 0)) C.lhOn = false;
     this.cutT = 0; this.dk = 1;
   }
-  dcross(at, name) { if (this.lastDk < at && this.dk >= at) this.sound(name); }
+  dcross(at, name) { at -= (0.01 + (CUE_LEAD[name] || 0)) / this.drawDur; if (this.lastDk < at && this.dk >= at) this.sound(name); }
   // support hand during a draw: home -> grab point (a small arc over the gun) -> riding the handle (hz back, hy up,
   // hx sideways) -> home again
   handPath(k, B, hz, hy, hx, ax, ay) {
@@ -529,7 +533,7 @@ export class ViewModel {
         D.jolt = 0.35 * jolt(T.b1, 0.1 * sec, k) + 0.8 * jolt(T.b2, 0.12 * sec, k);
       }
       this.handPath(k, B, tr * pull, hy, 0, ds === 'side' && B.x < 0 ? -0.03 : 0, 0.03);
-      this.dcross(T.b0, 'grab'); this.dcross(T.b1 - 0.02 * sec, 'chback'); this.dcross(T.b2 - 0.01 * sec, ds === 'hk' ? 'hkslap' : 'chfwd');
+      this.dcross(T.b0, 'grab'); this.dcross(T.b1, 'chback'); this.dcross(T.b2, ds === 'hk' ? 'hkslap' : 'chfwd');
     } else if (ds === 'slide' || ds === 'knob') {
       // over the top, pinch the rear of the slide (TEC-9: the knob), rack it while the gun punches forward, let go
       const pull = ei(T._b1, T.b1, k), z = this.dTravel * (pull - ei(T._b2, T.b2, k));
@@ -538,15 +542,15 @@ export class ViewModel {
       D.jolt = 0.3 * jolt(T.b1, 0.1 * sec, k) + 0.7 * jolt(T.b2, 0.12 * sec, k);
       this.handPath(k, B, this.dTravel * pull, 0, 0, -0.045, ds === 'slide' ? 0.03 : 0.0);
       D.lhRot = (ds === 'slide' ? 0.6 : 0.2) * sm(T._b0, T.b0, k) * (1 - sm(T._e, T.e, k));
-      this.dcross(T.b0, 'grab'); this.dcross(T.b1 - 0.01 * sec, 'slideback'); this.dcross(T.b2 - 0.005 * sec, 'slidefwd');
+      this.dcross(T.b0, 'grab'); this.dcross(T.b1, 'slideback'); this.dcross(T.b2, 'slidefwd');
     } else if (ds === 'bolt') {
       // bolt action: lift, pull back, shove home, lock down, the hand riding the handle
       const lift = ei(T._u, T.u, k) - ei(T._b2, T.b2, k), back = ei(T._b1, T.b1, k) - ei(T._f, T.f, k);
       D.boltRot = lift; D.bolt = 0.08 * back;
       D.jolt = 0.3 * jolt(T.u, 0.1 * sec, k) + 0.5 * jolt(T.b1, 0.12 * sec, k) + 0.6 * jolt(T.f, 0.12 * sec, k) + 0.5 * jolt(T.b2, 0.12 * sec, k);
       this.handPath(k, B, D.bolt, 0.035 * lift, -0.02 * lift, 0.02, 0.04);
-      this.dcross(T.b0, 'grab'); this.dcross(T.u - 0.01 * sec, 'boltlift'); this.dcross(T.b1 - 0.02 * sec, 'boltpull');
-      this.dcross(T.f - 0.02 * sec, 'boltpush'); this.dcross(T.b2 - 0.01 * sec, 'boltlock');
+      this.dcross(T.b0, 'grab'); this.dcross(T.u, 'boltlift'); this.dcross(T.b1, 'boltpull');
+      this.dcross(T.f, 'boltpush'); this.dcross(T.b2, 'boltlock');
     } else if (ds === 'r8') {
       // R8: the thumb rolls the cylinder three clicks, then touches the hammer back
       const n = 3, u = clamp01((k - T._b1) / (T.b1 - T._b1)), i = Math.min(n - 1, Math.floor(u * n)), f = u * n - i;
@@ -556,14 +560,14 @@ export class ViewModel {
       if (k >= T._b1 && k < T.b1) D.lh.y -= 0.008 * Math.sin(f * Math.PI);   // thumb strokes
       this.dcross(T.b0, 'grab');
       for (let j = 0; j < n; j++) this.dcross(T._b1 + (j + 0.55) / n * (T.b1 - T._b1), 'cylclick');
-      this.dcross(T.b2 - 0.02 * sec, 'hammertouch');
+      this.dcross(T.b2, 'hammertouch');
     } else if (ds === 'pump') {
       // pump racked hard, the support hand riding it; the gun rocks back with the pull
       D.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k));
       D.jolt = 0.5 * jolt(T.b1, 0.1 * sec, k) + 0.7 * jolt(T.b2, 0.12 * sec, k);
       D.pos[2] += 0.17 * D.pump; D.pos[3] += 0.6 * D.pump;
       D.lhOn = true; D.lh.copy(this.foreHome); D.lh.z += D.pump;
-      this.dcross(T.b1 - 0.02 * sec, 'pumpback'); this.dcross(T.b2 - 0.02 * sec, 'pumpfwd');
+      this.dcross(T.b1, 'pumpback'); this.dcross(T.b2, 'pumpfwd');
     } else if (ds === 'dual') {
       // both pistols tilt inward to a look at the slides and back
       const mid = (T._b1 + T.b1) / 2;
@@ -580,25 +584,25 @@ export class ViewModel {
       D.nadeRz = 0.15 * jolt(T.c, 0.22 * sec, k);
       D.jolt = 0.8 * jolt(T.c, 0.14 * sec, k);
       D.pos[3] = 0.1 * pulse(k - (T._t - 0.08 * sec), 0.12 * sec);
-      this.dcross(T._t, 'nadetoss'); this.dcross(T.c - 0.005 * sec, this.id === 'molotov' ? 'nadecatchglass' : 'nadecatch');
+      this.dcross(T._t, 'nadetoss'); this.dcross(T.c, this.id === 'molotov' ? 'nadecatchglass' : 'nadecatch');
     } else if (ds === 'knife') {
       const u = clamp01((k - T._f) / (T.f - T._f)), e = sm(0, 1, u), s = Math.sin(Math.PI * u), A = D.arm, v = this.knifeVar;
       if (v === 0) {
         // tossed end over end out of the fist, caught by the handle
         D.flipX = TAU * e; D.pz = -0.05; D.bladeY = 0.045 * J * s; A[3] = 0.14 * J * s; A[1] = 0.01 * s;
         D.jolt = 0.6 * jolt(T.f, 0.14 * sec, k);
-        this.dcross(T._f, 'knifeflip'); this.dcross(T.f - 0.01 * sec, 'knifecatch');
+        this.dcross(T._f, 'knifeflip'); this.dcross(T.f, 'knifecatch');
       } else if (v === 1) {
         // twirled about the handle while the wrist turns over and back
         D.spinZ = -TAU * e * this.drawSign; A[5] = 0.55 * J * s * this.drawSign; A[4] = -0.22 * s; A[3] = 0.08 * s;
         D.jolt = 0.3 * jolt(T.f, 0.12 * sec, k);
-        this.dcross(T._f + 0.02 * sec, 'knifeflip'); this.dcross(T.f - 0.01 * sec, 'knifecatch');
+        this.dcross(T._f + 0.02 * sec, 'knifeflip'); this.dcross(T.f, 'knifecatch');
       } else {
         // out of the sheath low on the left in a reverse grip; the wrist turns it over into a forward grip
         const rev = 1 - e, low = 1 - eo(0, T.r, k);
         D.flipX = Math.PI * rev; D.pz = 0.035; A[5] = -0.5 * J * rev; A[3] = 0.2 * s; A[0] = -0.05 * low; A[1] = -0.04 * low;
         D.jolt = 0.5 * jolt(T.f, 0.12 * sec, k);
-        this.dcross(0.02, 'knifedraw'); this.dcross(T._f + 0.1 * (T.f - T._f), 'knifeflip'); this.dcross(T.f - 0.01 * sec, 'knifecatch');
+        this.dcross(0.02, 'knifedraw'); this.dcross(T._f + 0.1 * (T.f - T._f), 'knifeflip'); this.dcross(T.f, 'knifecatch');
       }
     }
   }
@@ -795,6 +799,12 @@ export class ViewModel {
   }
 
   sound(name) { if (this.onSound) this.onSound(name, this.id); }
+  // the sounds of working the action by hand after a shot (s: time since it), each once
+  cycleSounds(s, list) {
+    if (s > 1.2) { this.cycleShot = this.shotStamp; this.cycleAt = list.length; return; }
+    if (this.cycleShot !== this.shotStamp) { this.cycleShot = this.shotStamp; this.cycleAt = s < list[0][0] ? 0 : list.length; }
+    while (this.cycleAt < list.length && s >= list[this.cycleAt][0]) this.sound(list[this.cycleAt++][1]);
+  }
 
   // left-hand target & part offsets for a reload at progress k (0..1). Writes this.P (no allocation).
   // Timing: T[key] = the moment an action ends, T['_' + key] = its start (see RELOAD_TPL in models.js); every
@@ -844,13 +854,13 @@ export class ViewModel {
         const dip = f < 0.4 ? i ? eio(0, 0.4, f) : 1 : 1 - eio(0.4, 0.74, f), push = f < 0.74 ? 0 : eo(0.74, 0.84, f) * (1 - eio(0.9, 1, f));
         L.copy(port).lerp(belt, dip); L.y += 0.012 * push - 0.012; L.z -= 0.022 * push; P.shell = f > 0.36 && f < 0.82;
         P.jolt += 0.4 * jolt(a + seg * (i + 0.8), 0.1 * sec, k);
-        this.cross(k, a + seg * (i + 0.79), 'shell');
+        this.cross(k, a + seg * (i + 0.84), 'shell');
       }
       P.lhRot = 0.4 * sm(a - 0.08 * sec, a, k) * (1 - sm(b, b + 0.1 * sec, k));
       if (!closing) { if (k >= b) L.copy(port).lerp(fh, eio(T._e, T.e, k)); }
       else if (ud.pump) {
         // back on the pump, then rack it with the hand riding along: a hard pull, a hard shove
-        P.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k)); P.jolt += 0.5 * jolt(T.b1, 0.1 * sec, k) + 0.6 * jolt(T.b2, 0.12 * sec, k); this.cross(k, T._b1, 'pump');
+        P.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k)); P.jolt += 0.5 * jolt(T.b1, 0.1 * sec, k) + 0.6 * jolt(T.b2, 0.12 * sec, k); this.cross(k, T.b1, 'pumpback'); this.cross(k, T.b2, 'pumpfwd');
         if (k >= b) { L.copy(port).lerp(fh, eio(T._b0, T.b0, k)); L.z += P.pump; }
       } else {
         // XM1014: the bolt is locked open; up to the charging handle, slap it, back to the fore-end
@@ -899,9 +909,9 @@ export class ViewModel {
         else L.copy(B).lerp(fh, eio(T._e, T.e, k));
       }
       P.lh = L;
-      this.cross(k, T.c1 - 0.02 * sec, 'boltback'); this.cross(k, T._out1 + 0.05 * sec, 'magout'); this.cross(k, T.out1, 'dropmag');
-      this.cross(k, T.seat - 0.02 * sec, 'magin'); this.cross(k, T.belt, 'shell'); this.cross(k, T.s1 - 0.01 * sec, 'boltfwd');
-      this.cross(k, T.b1 - 0.01 * sec, 'boltback'); this.cross(k, T.b2 - 0.01 * sec, 'boltfwd');
+      this.cross(k, T.c1, 'boltback'); this.cross(k, T._out1 + 0.05 * sec, 'magout'); this.cross(k, T.out1, 'dropmag');
+      this.cross(k, T.seat, 'magin'); this.cross(k, T.belt, 'shell'); this.cross(k, T.s1, 'boltfwd');
+      this.cross(k, T.b1, 'boltback'); this.cross(k, T.b2, 'boltfwd');
     }
     return P;
   }
@@ -987,7 +997,7 @@ export class ViewModel {
       else if (k < T._e) L.copy(B);
       else L.copy(B).lerp(fh, eio(T._e, T.e, k));
       if (R.lock || hk) this.cross(k, T.b1, 'boltrelease');
-      else { this.cross(k, T.b1 - 0.02 * sec, 'boltback'); this.cross(k, T.b2 - 0.02 * sec, 'boltfwd'); }
+      else { this.cross(k, T.b1, 'boltback'); this.cross(k, T.b2, 'boltfwd'); }
     } else if (rel === 'bolt') {
       // bolt action: lift the handle, pull the bolt back, shove it home, lock it down — four snaps with a
       // beat between them; the hand rides the handle
@@ -1000,19 +1010,19 @@ export class ViewModel {
       if (k < T.b0) L.copy(H).lerp(B, eio(T._b0, T.b0, k));
       else if (k < T._e) { L.copy(B); L.z += P.bolt; L.y += 0.035 * lift2; L.x -= 0.02 * lift2; }
       else L.copy(B).lerp(fh, eio(T._e, T.e, k));
-      this.cross(k, T.b1 - 0.02 * sec, 'boltback'); this.cross(k, T.f - 0.02 * sec, 'boltfwd');
+      this.cross(k, T.b1, 'boltback'); this.cross(k, T.f, 'boltfwd');
     } else if (rel === 'pump') {
       // MAG-7: back on the pump, rack it hard
       P.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k)); P.jolt += 0.5 * jolt(T.b1, 0.1 * sec, k) + 0.6 * jolt(T.b2, 0.12 * sec, k);
       if (k < T.b0) L.copy(H).lerp(fh, eio(T._b0, T.b0, k)); else { L.copy(fh); L.z += P.pump; }
-      this.cross(k, T._b1, 'pump');
+      this.cross(k, T.b1, 'pumpback'); this.cross(k, T.b2, 'pumpfwd');
     }
     P.lh = L;
     // the mag hand turns to present the fresh mag to the well (a wrist twist on the rock-in mags)
     P.lhRot = 0.25 * sm(T._n, T.n, k) * (1 - sm(T._s, T.s, k)) + (R.rock ? 1.2 * P.magRock : 0);
-    if (hk) this.cross(k, T.l1 - 0.01 * sec, 'boltback');
+    if (hk) this.cross(k, T.l1, 'boltback');
     this.cross(k, T.g, 'magrelease'); this.cross(k, T.o - 0.05 * sec, 'magout'); this.cross(k, T.o, 'dropmag');
-    this.cross(k, T.s - 0.02 * sec, 'magin'); if (rel === 'none') this.cross(k, T.s + 0.1 * sec, 'magtap');
+    this.cross(k, T.s, 'magin'); if (rel === 'none') this.cross(k, T.s + 0.1 * sec, 'magtap');
   }
   // Dual Berettas reload, per gun (i = 0 right, 1 left, which lags a little), kept on screen: both roll inward and
   // the empties slide out and fall (held long enough to see them go), the guns dip to the belt for the fresh mags
@@ -1037,9 +1047,10 @@ export class ViewModel {
     return D;
   }
   cross(k, at, name, gun) {
+    if (name !== 'dropmag' && name !== 'dump') at -= (0.01 + (CUE_LEAD[name] || 0)) * this.sec;
     if (!(this.lastRk < at && k >= at)) return;
     if (name === 'dropmag') this.dropMag(gun);
-    else if (name === 'dump') { this.dumpShells(); this.sound('shell'); }
+    else if (name === 'dump') { this.dumpShells(); this.sound('case'); }
     else this.sound(name);
   }
 
@@ -1234,7 +1245,8 @@ export class ViewModel {
         if (kind === 'sniper' && !ud.semi) {
           // post-shot bolt cycle (the shell comes out half way)
           const c0 = 0.28, rot = sm(c0, c0 + 0.1, s) - sm(c0 + 0.5, c0 + 0.6, s), pull = sm(c0 + 0.12, c0 + 0.25, s) - sm(c0 + 0.32, c0 + 0.45, s);
-          if (this.shotT < 0.99 && this.lastShotEject !== this.shotStamp && s > c0 + 0.24) { this.lastShotEject = this.shotStamp; this.ejectShell('rifle'); this.sound('boltback'); }
+          if (this.shotT < 0.99 && this.lastShotEject !== this.shotStamp && s > c0 + 0.24) { this.lastShotEject = this.shotStamp; this.ejectShell('rifle'); }
+          this.cycleSounds(s, BOLT_CYCLE);
           ud.bolt.rotation.z = 1.1 * Math.max(rot, P ? P.boltRot : 0, Q.boltRot);
           ud.bolt.position.z += 0.08 * pull + (P ? P.bolt : 0) + Q.bolt;
         } else {
@@ -1252,7 +1264,8 @@ export class ViewModel {
       }
       if (ud.pump) {
         const pp = 0.08 * (sm(0.25, 0.38, s) - sm(0.42, 0.58, s));
-        if (this.shotStamp !== this.lastPumpEject && s > 0.36 && s < 1) { this.lastPumpEject = this.shotStamp; this.ejectShell('shell'); this.sound('pump'); }
+        if (this.shotStamp !== this.lastPumpEject && s > 0.36 && s < 1) { this.lastPumpEject = this.shotStamp; this.ejectShell('shell'); }
+        this.cycleSounds(s, PUMP_CYCLE);
         ud.pump.position.copy(ud.pump.userData.home); ud.pump.position.z += Math.max(pp, P ? P.pump : 0, Q.pump);
       }
       if (ud.cover) ud.cover.rotation.x = P ? -1.15 * P.cover : Math.min(0, ud.cover.rotation.x + dt * 9);   // (a reload that was cut: it falls shut)
@@ -1336,7 +1349,7 @@ export class ViewModel {
       if (k >= 0) {
         const T = this.rkEmpty ? this.TE : this.TT, sec = this.sec, off = i * 0.12 * sec;
         this.cross(k, T.g + off, 'magrelease'); this.cross(k, T.o - 0.05 * sec + off, 'magout'); this.cross(k, T.o + off, 'dropmag', g);
-        this.cross(k, T.s - 0.02 * sec + off, 'magin'); if (this.rkEmpty) this.cross(k, T.b1 + off, 'sliderelease');
+        this.cross(k, T.s + off, 'magin'); if (this.rkEmpty) this.cross(k, T.b1 + off, 'sliderelease');
       }
       g.position.copy(this.gunHome[i]);
       g.position.z += kk * 0.05; g.position.y += kk * 0.01 + D.y + 0.02 * tw; g.position.x += D.x;

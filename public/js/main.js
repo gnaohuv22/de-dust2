@@ -1,6 +1,7 @@
 // Menu wiring: offline (in-tab simulation) or LAN (server.js) games.
 import { Game, settings, saveSettings, QUALITY, WARM_GUNS } from './game.js';
 import { warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
+import { loadSounds } from './audio.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
 import { openLocal, WsConnection } from './net.js';
 import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
@@ -9,6 +10,7 @@ import { SIZE } from '../shared/map.js';
 
 const $ = (id) => document.getElementById(id);
 let game = null, leaveTimer = 0;
+loadSounds();
 
 // every asset is in (the imports above waited for the map, its textures and the knife model): drop the boot screen
 { const b = $('boot'); if (b) { b.classList.add('gone'); setTimeout(() => b.remove(), 400); } }

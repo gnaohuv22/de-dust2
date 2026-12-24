@@ -1,0 +1,7 @@
+Knife draw and knife-on-wall sounds (public/assets/audio/knife.ogg), cut and mixed from:
+
+"Micro Pack - Kitchen Knives", from the collection CC0-Public-Domain-Sounds
+Source: https://github.com/lavenderdotpet/CC0-Public-Domain-Sounds
+License: CC0 1.0 (public domain), https://creativecommons.org/publicdomain/zero/1.0/
+
+All other sounds of the game are synthesised by its own code (public/js/synth).

@@ -57,7 +57,7 @@ if (STATS) {
   }, 5000).unref();
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon',
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.ogg': 'audio/ogg', '.json': 'application/json', '.ico': 'image/x-icon',
   '.glb': 'model/gltf-binary', '.obj': 'text/plain; charset=utf-8', '.mtl': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.txt': 'text/plain; charset=utf-8' };
 // Static files are kept in memory with an ETag (and a gzipped copy of the text formats), so a reload re-downloads nothing that
 // did not change: the browser asks "If-None-Match" and gets an empty 304. The map, textures, models and three.js (assets/, vendor/)

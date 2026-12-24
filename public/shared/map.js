@@ -53,14 +53,17 @@ export function standHeight(x, z, refY) {
 }
 
 // Footstep surface under (x, z) at about height y: the walkable face closest to y, by its texture
-// ('tile' = the paved floors, 'wood' = crates / planks / doors, else 'sand').
-const WOOD_MATS = new Set([2, 9, 12, 17, 20, 21, 26, 29, 31, 40, 41]);   // (40, 41: barrels and cars, props.js)
+// ('tile' = the paved floors, 'wood' = crates / planks / doors, 'metal' = the army crates, barrels and cars, else 'sand').
+const WOOD_MATS = new Set([2, 7, 9, 12, 17, 23, 26, 28, 29, 30]), METAL_MATS = new Set([20, 21, 31, 40, 41]);   // (40, 41: barrels and cars, props.js)
+const SAND_MATS = new Set([6, 22, 42]);
+// what a wall face sounds like when something hits it
+export const wallSurface = (material) => METAL_MATS.has(material) ? 'metal' : WOOD_MATS.has(material) ? 'wood' : SAND_MATS.has(material) ? 'sand' : 'stone';
 export function floorSurfaceAt(x, z, y) {
   if (!inBounds(x, z)) return 'sand';
   let best = null, gap = 0.8;
   for (const level of floorLevels(x, z)) { const d = Math.abs(level.y - y); if (d < gap) { gap = d; best = level; } }
   if (!best) return 'sand';
-  return floorPalette.has(best.material) ? 'tile' : WOOD_MATS.has(best.material) ? 'wood' : 'sand';
+  return floorPalette.has(best.material) ? 'tile' : METAL_MATS.has(best.material) ? 'metal' : WOOD_MATS.has(best.material) ? 'wood' : 'sand';
 }
 
 export const raycast = meshRaycast;

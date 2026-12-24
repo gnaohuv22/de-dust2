@@ -14,7 +14,7 @@ import { Inspector } from './inspector.js';
 import { TouchControls } from './touch.js';
 import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, viewJolt } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
-import { raycast, siteAt, inBuyZone, floorSurfaceAt } from '../shared/map.js';
+import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
 import { BODY, MOVE } from '../shared/body.js';
 import { PICKUP_RADIUS } from '../shared/sim.js';
@@ -113,7 +113,7 @@ export class Game {
     this.sfx = new Sfx(); this.sfx.setVolume(settings.vol);
     this.sfx.occluder = (pos) => soundOcclusion(this.sfx.listenerPos, pos);
     this.sfx.roomAt = roomReverb;
-    this.vm.onSound = (name) => this.sfx.reloadPart(name);
+    this.vm.onSound = (name, id) => this.sfx.reloadPart(name, null, 0, id);
     this.hud = new Hud(); this.hud.setCrosshair(settings.xh);
     this.models = new Map(); this.dropMeshes = new Map(); this.nadeMeshes = new Map(); this.bombMesh = null;
     this.nadeSel = null; this.altHeld = false; this.nextCrackle = 0; this.as = 0;
@@ -973,7 +973,7 @@ export class Game {
     this.fx.syncSmokes(s.smokes || [], dt);
     this.fx.syncFires(s.fires || [], dt);
     if (s.fires && s.fires.length && this.time > this.nextCrackle) {
-      this.nextCrackle = this.time + 0.37 + Math.random() * 0.16;
+      this.nextCrackle = this.time + 0.8 + Math.random() * 0.15;
       let f = null, nearest = 44;
       for (const item of s.fires) {
         const c = this.camera.position, d = Math.hypot(item.x - c.x, item.y - c.y, item.z - c.z);
@@ -1283,7 +1283,7 @@ export class Game {
         if (mine) {
           this.addJolt(e.w, !W.auto || t - this.lastShotT > W.rof + 0.12, this.scopeLevel > 0);
           this.punchP = e.rp[0]; this.punchY = e.rp[1]; this.lastShotT = t;
-          this.vm.fire(e); this.sfx.gun(e.w, null);
+          this.vm.fire(e); this.sfx.gun(e.w, null, e.id);
           // the sim sends its inaccuracy after the shot (burst / fan / Negev settle all change it)
           this.shotInacc = e.si ?? Math.min(this.shotInacc + W.inacc.fire, W.inacc.fireMax);
           // bolt-action snipers unscope after a shot and re-zoom; auto snipers and sights stay zoomed
@@ -1304,8 +1304,9 @@ export class Game {
             from = m ? m.muzzleWorld(new THREE.Vector3(), e.lh) : new THREE.Vector3(...e.o);
             this.fx.muzzle(from);
           }
-          this.sfx.gun(e.w, e.o);
+          this.sfx.gun(e.w, e.id === this.specViewId && this.specVM ? null : e.o, e.id);
         }
+        this.bulletSounds(e, mine || e.id === this.specViewId);
         // clear tracers: each of your bullets gets a tracer, a fading trail and an impact marker, and
         // enemy fire is traced more often; otherwise CS-like random tracers
         const clear = settings.clearTracers;
@@ -1345,7 +1346,7 @@ export class Game {
         else if (e.v === this.myId && e.a && e.a !== this.myId) acc(this.dmgTaken, e.a);
         if (e.v === this.myId) {
           hud.damageFlash(e.d, e.k === 'fire' ? 'fire' : 'hit');
-          if (e.k === 'fall') { this.sfx.grunt(e.d >= 30); this.landDip = Math.max(this.landDip, Math.min(0.45, 0.12 + e.d / 120)); }   // hard landing: grunt, the view dips
+          if (e.k === 'fall') { this.landDip = Math.max(this.landDip, Math.min(0.45, 0.12 + e.d / 120)); }   // hard landing: the view dips
           else if (e.k !== 'fire') this.sfx.hitFlesh(null);   // fire ticks 5x a second: the crackle is enough
           const a = this.players.get(e.a);
           if (a && me && e.dir && e.a !== this.myId) { const rel = wrapAngle(Math.atan2(-(a.x - this.body.x), -(a.z - this.body.z)) - this.yaw); hud.damageDir(-rel); }
@@ -1377,7 +1378,7 @@ export class Game {
         if (mine) { this.scopeLevel = 0; this.rezoom = 0; break; }
         if (e.id === this.specViewId) break;   // the view model plays the reload sounds
         const W = WEAPONS[e.w], pos = this.posOf(e.id);
-        this.sfx.reload(pos, W.reload, e.empty !== false);
+        this.sfx.reload(pos, W.reload, e.empty !== false, e.w);
         if (pos && W.mag) setTimeout(() => this.fx.dropMag(new THREE.Vector3(pos[0], pos[1] - 0.4, pos[2])), W.reload * 200);
         break;
       }
@@ -1506,7 +1507,22 @@ export class Game {
     this.dmgOn.delete(e.v);
     if (e.k && e.k !== e.v && team(e.k) !== vt) this.roundKills.set(e.k, (this.roundKills.get(e.k) || 0) + 1);
   }
-  // CS-style MVP: the planter of a bomb that exploded, the defuser, else the winner with the most kills
+  // a shot at my end: the bullet passing my head, and the wall or floor it hits near me; for my own gun also the empty case
+  bulletSounds(e, own) {
+    const c = this.camera.position, W = WEAPONS[e.w], o = e.o;
+    for (let i = 0; i < Math.min(2, e.ends.length); i++) {   // (two pellets are enough)
+      const p = e.ends[i], dx = p[0] - o[0], dy = p[1] - o[1], dz = p[2] - o[2], L = Math.hypot(dx, dy, dz) || 1;
+      const t = ((c.x - o[0]) * dx + (c.y - o[1]) * dy + (c.z - o[2]) * dz) / L;
+      if (!own && i === 0 && t > 4 && t < L + 0.5) {
+        const q = [o[0] + dx / L * t, o[1] + dy / L * t, o[2] + dz / L * t];
+        if (Math.hypot(q[0] - c.x, q[1] - c.y, q[2] - c.z) < 2.6) this.sfx.whiz(q);
+      }
+      if (p[6] !== 0 || Math.hypot(p[0] - c.x, p[1] - c.y, p[2] - c.z) > 26) continue;
+      const wall = raycast(p[0] + p[3] * 0.1, p[1] + p[4] * 0.1, p[2] + p[5] * 0.1, -p[3], -p[4], -p[5], 0.3);
+      if (wall) this.sfx.impact([p[0], p[1], p[2]], wallSurface(wall.material));
+    }
+    if (own && W.type !== 'sniper' && !W.revolver && Math.random() < (W.auto ? 0.5 : 0.8)) this.sfx.casing(W.type, floorSurfaceAt(c.x, c.z, c.y - PHYS.eyeStand), 0.42 + Math.random() * 0.2);
+  }
   // "last one alive" cue: the kill that leaves me alone on my team against living enemies (once per round)
   lastAliveCue(e) {
     const me = this.me, s = this.snap;
@@ -1518,9 +1534,8 @@ export class Game {
     if (mates > 0 || foes === 0) return;
     this.lastAliveRound = s.round;
     this.hud.notice(`You are the last one alive — 1 v ${foes}`, this.time, 3);
-    const o = this.sfx.out(null, 0.3);
-    this.sfx.tone(o, { dur: 0.3, f: 220, vol: 0.5, type: 'triangle' }); this.sfx.tone(o, { t: 0.18, dur: 0.45, f: 165, vol: 0.5, type: 'triangle' });
   }
+  // CS-style MVP: the planter of a bomb that exploded, the defuser, else the winner with the most kills
   roundMvp(e) {
     // the sim names the MVP (planter / defuser / most round kills on the winning team); older servers don't, so count it here
     let id = e.mvp !== undefined ? e.mvp : e.reason === 'bomb' ? this.planter : e.reason === 'defuse' ? this.defuser : 0;
