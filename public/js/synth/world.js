@@ -97,17 +97,14 @@ function flesh(s) {   // the old band at 700 Hz, now on top of a padded thud and
   s.noise('tail', { t: w, dur: 0.10, f: s.vary(1000, 0.2), f2: s.vary(2200, 0.2), q: 2, vol: 0.85, attack: 0.006, linger: 0.1 });
   dust(s, 'tail', { t: w, dur: 0.14, n: 60, f: 1900, q: 2, vol: 2.6, rise: 0.1, decay: 3, pow: 3 });
 }
-// helmet: the two old pitches, 2600 and 3900 Hz (now 3780: no clean fifth), among uneven neighbours; close pairs make it rough instead of sweet
-const HELMET = [[1190, 0.06, 0.4], [1830, 0.09, 0.5], [2180, 0.09, 0.5], [2600, 0.21, 0.9], [2715, 0.19, 0.8], [3180, 0.17, 0.7], [3780, 0.20, 0.8], [3990, 0.17, 0.8], [4870, 0.14, 0.8], [5930, 0.12, 0.8], [7400, 0.09, 0.8], [9300, 0.07, 0.8], [11600, 0.05, 0.7]];
+// a bullet into a head: a short, rather low "thup" with a faint dull ring behind it (nothing above 1 kHz rings, so it never jingles)
+const SKULL = [[318, 0.12, 1], [447, 0.105, 0.8], [596, 0.08, 0.5], [835, 0.055, 0.3]];
 function dink(s) {
-  const r = s.vary(1, 0.03);
-  modes(s, 'crack', { parts: HELMET, vol: 0.34, rate: r, spread: 0.012, hit: 0.005, ms: 0.05, pulse: 1.1, rough: 0.7 });
-  modes(s, 'crack', { parts: crowd(s, 26, 1500, 9500, 0.27, 1), vol: 0.34, rate: r, spread: 0, hit: 0.004, ms: 0.06, pulse: 0.8 });
-  s.noise('crack', { dur: 0.022, f: 4200, q: 0.4, vol: 0.6, attack: 0.0003 });
-  modes(s, 'low', { parts: [[215, 0.05, 0.9], [330, 0.05, 1]], vol: 0.62, hit: 0.006, spread: 0.06, lp: 2000, ms: 0.45, pulse: 1.2, rough: 0.5 });
-  s.noise('body', { dur: 0.09, f: 1400, f2: 700, q: 0.7, vol: 1.5, linger: 0.14 });
-  dust(s, 'body', { t: 0.002, dur: 0.07, n: 60, f: 1500, q: 0.7, vol: 11, decay: 2.6 });   // crunch
-  const t = s.rnd(0.03, 0.045); modes(s, 'mech', { t, parts: HELMET.slice(2, 10), vol: 0.07, rate: r * 0.985, hit: 0.003, ms: 0.05 }); dust(s, 'tail', { t: 0.02, dur: 0.14, n: 24, f: 5200, q: 0.8, vol: 6, decay: 2 });
+  const r = s.vary(1, 0.04);
+  modes(s, 'low', { parts: [[112, 0.06, 0.7], [168, 0.055, 1], [246, 0.045, 0.8]], rate: r, vol: 0.55, hit: 0.008, spread: 0.05, lp: 1100, ms: 0.7, pulse: 1.3, rough: 0.4 });
+  s.noise('crack', { dur: 0.045, f: 2500, f2: 800, q: 0.6, vol: 1.25, attack: 0.0012, linger: 0.12 });   // the "s"
+  s.noise('body', { dur: 0.10, f: 780, f2: 360, q: 0.8, vol: 0.95, attack: 0.001, linger: 0.12 });   // the "up": it closes downwards
+  modes(s, 'tail', { t: 0.002, parts: SKULL, rate: r, vol: 0.24, hit: 0.006, spread: 0.02, lp: 1600, ms: 0.5 });
 }
 function stone(s) {
   s.blast('crack', { ms: 0.07, vol: 0.25 }); s.noise('crack', { dur: 0.022, f: 4400, q: 0.6, vol: 0.95, attack: 0.0002 });
@@ -189,7 +186,7 @@ const D = {}, add = (name, n, len, loud, hp, g, make, drive = 1.4) => { D[name] 
 for (const [g, l, big] of [['sand', -9.9, -9], ['tile', -9.9, -9], ['wood', -9.5, -8.5], ['metal', -9.5, -8.5]]) {
   add('step.' + g, 6, { sand: 0.24, tile: 0.18, wood: 0.19, metal: 0.33 }[g], l, 60, { sand: 0.9, tile: 0.76, wood: 0.5, metal: 0.58 }[g], (s) => step(s, g)); add('land.' + g, 3, 0.26, big, 50, g === 'wood' ? 0.52 : 0.6, (s) => land(s, g));
 }
-add('flesh', 4, 0.18, -9, 90, 0.66, flesh); add('dink', 3, 0.26, -6, 120, 0.29, dink);
+add('flesh', 4, 0.18, -9, 90, 0.66, flesh); add('dink', 4, 0.24, -7, 70, 0.6, dink);
 add('impact.stone', 5, 0.40, -7.5, 120, 0.7, stone); add('impact.sand', 4, 0.27, -9, 90, 0.72, sandHit); add('impact.wood', 4, 0.25, -7.5, 110, 0.7, woodHit); add('impact.metal', 5, 0.45, -7.5, 120, 0.43, metalHit);
 add('whiz', 5, 0.23, -7, 250, 0.8, whiz); add('bounce', 4, 0.17, -10, 120, 0.42, bounce); add('bounce.glass', 3, 0.27, -10, 150, 0.55, glass);
 export default D;

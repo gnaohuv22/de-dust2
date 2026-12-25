@@ -1354,10 +1354,10 @@ const ei = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * t
 // pushed home; b2 released / locked / shoved forward (R8: hammer touched); e hand back home. Dual Berettas:
 // b1 the twirl. Grenades: t tossed up, c caught. Knife: f the flourish (flip / twirl / reverse-grip turn).
 export const DRAW_TPL = {
-  rack: [['r', 0.28, 0.5], ['b0', 0.16, 0.2], ['b1', 0.085, 0.5], ['b2', 0.05, 0.7], ['e', 0.2, 1]],
-  rear: [['r', 0.26, 0.4], ['b0', 0.23, 0.2], ['b1', 0.085, 0.5], ['b2', 0.05, 0.7], ['e', 0.24, 1]],   // AR T-handle: a longer reach back over the receiver
-  hk: [['r', 0.28, 0.5], ['b0', 0.15, 0.1], ['b1', 0.09, 0.8], ['b2', 0.05, 0.6], ['e', 0.2, 1]],
-  pistol: [['r', 0.19, 0.4], ['b0', 0.11, 0.1], ['b1', 0.065, 0.3], ['b2', 0.045, 0.6], ['e', 0.15, 1]],
+  rack: [['r', 0.24, 0.3], ['b0', 0.05, 0.2], ['b1', 0.15, 0.2], ['b2', 0.05, 0.3], ['e', 0.3, 1]],   // (the hand comes up on the handle)
+  rear: [['r', 0.24, 0.3], ['b0', 0.06, 0.2], ['b1', 0.17, 0.2], ['b2', 0.05, 0.3], ['e', 0.32, 1]],   // AR T-handle
+  hk: [['r', 0.25, 0.3], ['b0', 0.05, 0.1], ['b1', 0.12, 0.6], ['b2', 0.05, 0.4], ['e', 0.24, 1]],
+  pistol: [['r', 0.17, 0.2], ['b0', 0.04, 0.1], ['b1', 0.09, 0.2], ['b2', 0.04, 0.3], ['e', 0.18, 1]],
   r8: [['r', 0.2, 0.3], ['b0', 0.12, 0.1], ['b1', 0.22, 0.2], ['b2', 0.08, 0.4], ['e', 0.15, 1]],
   dual: [['r', 0.24, 0.3], ['b1', 0.2, 0.3], ['e', 0.14, 1]],
   bolt: [['r', 0.27, 0.4], ['b0', 0.22, 0.1], ['u', 0.07, 0.1], ['b1', 0.1, 0.25], ['f', 0.09, 0.1], ['b2', 0.07, 0.4], ['e', 0.24, 1]],
@@ -1620,13 +1620,13 @@ export class PlayerModel {
       else if (k < RL._s) magOut = 0.2 - 0.175 * eo(RL._n, RL.n, k);
       else magOut = 0.025 * (1 - ei(RL._s, RL.s, k));
       if (closing) {
-        if (this.rel === 'slide') lock = this.rlEmpty ? 1 - eo(RL.b1, RL.b1 + 0.04 * sec, k) : ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k);
-        else if (this.rel === 'rack') boltZ = 0.06 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k));
+        if (this.rel === 'slide') { const o = this.rlEmpty ? 1 : 0; lock = o + (1.5 - o) * ei(RL._b1, RL.b1, k) - 1.5 * ei(RL._b2, RL.b2, k); }   // (pulled back by hand, from where it stands)
+        else if (this.rel === 'rack') boltZ = 0.1 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k));
         else if (this.rel === 'pump') pumpZ = 0.07 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k));
-        else if (this.rel === 'bolt') { boltRot = Math.max(boltRot, ei(RL._u, RL.u, k) - ei(RL._b2, RL.b2, k)); boltZ += 0.08 * (ei(RL._b1, RL.b1, k) - ei(RL._f, RL.f, k)); }   // lift, pull, push, lock
+        else if (this.rel === 'bolt') { boltRot = Math.max(boltRot, ei(RL._u, RL.u, k) - ei(RL._b2, RL.b2, k)); boltZ += 0.1 * (ei(RL._b1, RL.b1, k) - ei(RL._f, RL.f, k)); }   // lift, pull, push, lock
       }
     } else if (k >= 0 && this.tube && closing && this.pump) pumpZ = Math.max(pumpZ, 0.07 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k)));
-    else if (k >= 0 && this.tube && this.rel === 'rack') boltZ = Math.max(boltZ, 0.05 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k)));
+    else if (k >= 0 && this.tube && this.rel === 'rack') boltZ = Math.max(boltZ, 0.1 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k)));
     else if (this.rel === 'slide' && st.empty && s > 0.1) lock = 1;   // slide locked back on an empty mag
     if (this.mag) { this.mag.position.copy(this.mag.userData.home).addScaledVector(this.magDir, magOut); this.mag.visible = magVis; }
     if (this.bolt) { this.bolt.position.copy(this.bolt.userData.home); this.bolt.position.z += boltZ; if (this.boltAction) this.bolt.rotation.z = 1.1 * boltRot; }
@@ -1674,7 +1674,7 @@ export class PlayerModel {
         else if (!closing) L.copy(mw).lerp(home, eio(RL._e, RL.e, k));
         else {
           let R;
-          if (this.rel === 'slide') { const sl = this.slide.userData.home; R = this.mountPt(sl.x - 0.025, sl.y - 0.01, sl.z + 0.06, _a); }
+          if (this.rel === 'slide') { const sl = this.slide.userData.home; R = this.mountPt(sl.x, sl.y + 0.03, sl.z + 0.06 + 0.03 * lock, _a); }
           else if (this.rel === 'pump') { R = this.mountPt(f ? f.x : 0, f ? f.y : 0, (f ? f.z : -0.3) + pumpZ, _a); }
           else { const bh = this.bolt.userData.home; R = this.mountPt(bh.x + (this.rel === 'bolt' ? 0.06 : bh.x < 0 ? -0.02 : 0.02), bh.y + 0.03 * boltRot, bh.z + 0.02 + boltZ, _a); }
           if (k < RL.b0) L.copy(mw).lerp(R, eio(RL._b0, RL.b0, k));

@@ -1484,13 +1484,14 @@ export class Game {
         if (e.v === this.myId) {
           hud.damageFlash(e.d, e.k === 'fire' ? 'fire' : 'hit');
           if (e.k === 'fall') { this.landDip = Math.max(this.landDip, Math.min(0.45, 0.12 + e.d / 120)); }   // hard landing: the view dips
+          else if (e.part === 'head') this.sfx.headshot(null);
           else if (e.k !== 'fire') this.sfx.hitFlesh(null);   // fire ticks 5x a second: the crackle is enough
           const a = this.players.get(e.a);
           if (a && me && e.dir && e.a !== this.myId) { const rel = wrapAngle(Math.atan2(-(a.x - this.body.x), -(a.z - this.body.z)) - this.yaw); hud.damageDir(-rel); }
           // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
           if (e.ap) { this.hitP = Math.min(HIT_PUNCH.sum, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
           if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
-        } else if (e.a !== this.myId && e.part === 'head') this.sfx.headshot(this.posOf(e.v));   // (no hit marker on my own hits)
+        } else if (e.part === 'head') this.sfx.headshot(this.posOf(e.v));
         break;
       }
       case 'kill': {
