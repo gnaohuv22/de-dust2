@@ -1,4 +1,4 @@
-// The finger-spin inspects of the Desert Eagle and the karambit, after CS2's own, frame by frame. What is keyed is the HAND (where its
+// The finger-spin inspects of the Desert Eagle, the karambit and the Dual Berettas, after CS2's own, frame by frame. What is keyed is the HAND (where its
 // knuckles are in view, which way it points and turns): the weapon goes with it, held in the fist or, with the index finger through the
 // trigger guard / finger ring, swinging round that finger. So hand and wrist lead and the weapon follows, as in the video.
 import * as THREE from 'three';
@@ -58,6 +58,56 @@ export const SPIN = {
     grip: [[0.14, 0], [0.28, 1], [0.62, 1], [0.76, 0], [3.6, 0], [3.74, 1], [4.06, 1], [4.22, 0]],
     turn: [[0.16, 0], [0.3, -0.12], [0.42, -0.45], [0.55, -0.6], [0.64, -0.88], [0.74, -1], [3.68, -1], [3.8, -0.88], [3.92, -0.55], [4.02, -0.32], [4.1, -0.12], [4.22, 0]],
     left: [[0, 0]] },
+  // a pistol in each hand (hand and h: as below): both stood up side by side, backs of the hands to the eye; turned over to show their
+  // inner sides, the fingers loose; the muzzles tap together; both dip and are thrown once round the finger, the left one just
+  // after the right one; caught, back into the aim. The left one's keys are those of a right hand (x mirrored).
+  // m, u: the way the gun points and its top; h: the hand opened behind the gun, the index finger hooked through the guard;
+  // open: how far the fingers are loose on the grip
+  elite: { two: true, pivot: [0, -0.008, -0.066], dur: 4.6, up: 0.3, back: 0.4,
+    R: { hand: [
+      [0, { at: [0.15, -0.15, -0.42], m: [-0.12, 0.35, -0.93], u: [-0.1, 0.95, 0.3], e: [0.45, -0.6, 0.65] }],
+      [0.25, { at: [0.135, -0.125, -0.41], m: [-0.02, 0.92, -0.38], u: [-0.5, 0.3, 0.8], e: [0.45, -0.68, 0.55] }],
+      [0.45, { at: [0.135, -0.122, -0.41], m: [0.08, 0.94, -0.34], u: [-0.5, 0.3, 0.8], e: [0.45, -0.68, 0.55] }],
+      [0.68, { at: [0.135, -0.125, -0.41], m: [0.04, 0.92, -0.38], u: [-0.5, 0.35, 0.8], e: [0.45, -0.68, 0.55] }],
+      [0.88, { at: [0.15, -0.155, -0.4], m: [-0.45, 0.62, -0.62], u: [0.1, 0.8, 0.6], e: [0.48, -0.65, 0.55] }],
+      [1.12, { at: [0.186, -0.115, -0.37], m: [-0.88, 0.26, -0.34], u: [0.2, 0.96, 0.05], e: [0.5, -0.65, 0.5] }],
+      [1.3, { at: [0.19, -0.108, -0.365], m: [-0.9, 0.24, -0.32], u: [0.2, 0.97, 0.05], e: [0.5, -0.65, 0.5] }],
+      [2.5, { at: [0.192, -0.112, -0.368], m: [-0.89, 0.26, -0.33], u: [0.2, 0.96, 0.05], e: [0.5, -0.65, 0.5] }],
+      [2.82, { at: [0.205, -0.135, -0.4], m: [-0.76, 0.4, -0.5], u: [0.3, 0.9, 0.15], e: [0.5, -0.65, 0.5] }],
+      [3.1, { at: [0.158, -0.165, -0.41], m: [-0.84, 0.24, -0.46], u: [0.2, 0.96, 0.1], e: [0.5, -0.65, 0.5] }],
+      [3.32, { at: [0.182, -0.165, -0.41], m: [-0.74, 0.35, -0.56], u: [0.2, 0.93, 0.2], e: [0.5, -0.65, 0.5] }],
+      [3.58, { at: [0.208, -0.215, -0.41], m: [-0.72, 0, -0.68], u: [0, 1, 0], e: [0.5, -0.6, 0.55] }],
+      [3.7, { at: [0.215, -0.235, -0.41], m: [-0.76, -0.22, -0.6], u: [-0.2, 0.97, 0], e: [0.5, -0.6, 0.55] }],
+      [3.82, { at: [0.2, -0.13, -0.41], m: [-0.84, 0.1, -0.5], u: [0.05, 1, 0], e: [0.5, -0.65, 0.5], h: 1 }],
+      [3.92, { at: [0.2, -0.13, -0.41], m: [-0.84, 0.08, -0.5], u: [0.05, 1, 0], e: [0.5, -0.65, 0.5], h: 1 }],
+      [4.02, { at: [0.195, -0.17, -0.42], m: [-0.75, 0.05, -0.66], u: [0, 1, 0], e: [0.5, -0.62, 0.55], h: 1 }],
+      [4.12, { at: [0.185, -0.2, -0.42], m: [-0.62, 0.15, -0.76], u: [0.05, 0.98, 0.15], e: [0.48, -0.6, 0.6] }],
+      [4.6, { at: [0.15, -0.15, -0.42], m: [-0.15, 0.3, -0.94], u: [-0.05, 0.95, 0.3], e: [0.45, -0.6, 0.65] }],
+    ],
+    grip: [[3.7, 0], [3.8, 1], [3.96, 1], [4.08, 0]], turn: [[3.7, 0], [3.77, 0.09], [3.82, 0.27], [3.87, 0.5], [3.92, 0.73], [3.97, 0.9], [4.05, 1]],
+    open: [[0.95, 0], [1.2, 1], [2.52, 1], [2.75, 0]] },
+    L: { hand: [
+      [0, { at: [0.15, -0.15, -0.42], m: [-0.12, 0.35, -0.93], u: [-0.1, 0.95, 0.3], e: [0.45, -0.6, 0.65] }],
+      [0.24, { at: [0.145, -0.128, -0.41], m: [-0.12, 0.93, -0.35], u: [-0.5, 0.25, 0.82], e: [0.5, -0.65, 0.55] }],
+      [0.45, { at: [0.145, -0.125, -0.41], m: [-0.04, 0.95, -0.32], u: [-0.42, 0.25, 0.86], e: [0.5, -0.65, 0.55] }],
+      [0.68, { at: [0.145, -0.128, -0.41], m: [-0.1, 0.93, -0.35], u: [-0.45, 0.3, 0.84], e: [0.5, -0.65, 0.55] }],
+      [0.85, { at: [0.15, -0.155, -0.41], m: [-0.4, 0.72, -0.56], u: [0.05, 0.7, 0.7], e: [0.48, -0.65, 0.55] }],
+      [1.1, { at: [0.184, -0.18, -0.39], m: [-0.8, 0.45, -0.38], u: [0.4, 0.9, 0.05], e: [0.5, -0.65, 0.5] }],
+      [1.3, { at: [0.188, -0.178, -0.385], m: [-0.82, 0.43, -0.36], u: [0.4, 0.9, 0.05], e: [0.5, -0.65, 0.5] }],
+      [2.5, { at: [0.19, -0.182, -0.388], m: [-0.81, 0.45, -0.37], u: [0.4, 0.9, 0.05], e: [0.5, -0.65, 0.5] }],
+      [2.82, { at: [0.186, -0.185, -0.4], m: [-0.7, 0.58, -0.42], u: [0.5, 0.8, 0.2], e: [0.5, -0.65, 0.5] }],
+      [3.1, { at: [0.137, -0.18, -0.41], m: [-0.75, 0.45, -0.48], u: [0.35, 0.88, 0.2], e: [0.5, -0.65, 0.5] }],
+      [3.32, { at: [0.168, -0.175, -0.41], m: [-0.65, 0.5, -0.56], u: [0.3, 0.85, 0.3], e: [0.5, -0.65, 0.5] }],
+      [3.6, { at: [0.185, -0.21, -0.41], m: [-0.7, 0.22, -0.66], u: [0.1, 0.97, 0.1], e: [0.5, -0.6, 0.55] }],
+      [3.75, { at: [0.19, -0.24, -0.41], m: [-0.75, 0, -0.64], u: [0, 1, 0], e: [0.5, -0.6, 0.55] }],
+      [3.87, { at: [0.18, -0.12, -0.41], m: [-0.8, 0.12, -0.55], u: [0.05, 1, 0], e: [0.5, -0.65, 0.5], h: 1 }],
+      [3.98, { at: [0.175, -0.115, -0.41], m: [-0.78, 0.15, -0.56], u: [0.05, 1, 0], e: [0.5, -0.65, 0.5], h: 1 }],
+      [4.07, { at: [0.155, -0.14, -0.41], m: [-0.65, 0.38, -0.65], u: [0.2, 0.92, 0.2], e: [0.48, -0.65, 0.55], h: 1 }],
+      [4.18, { at: [0.15, -0.175, -0.42], m: [-0.58, 0.45, -0.68], u: [0.2, 0.88, 0.35], e: [0.48, -0.62, 0.6] }],
+      [4.6, { at: [0.15, -0.15, -0.42], m: [-0.15, 0.3, -0.94], u: [-0.05, 0.95, 0.3], e: [0.45, -0.6, 0.65] }],
+    ],
+    grip: [[3.75, 0], [3.85, 1], [4.01, 1], [4.13, 0]], turn: [[3.75, 0], [3.82, 0.1], [3.87, 0.32], [3.92, 0.56], [3.97, 0.77], [4.02, 0.92], [4.1, 1]],
+    open: [[0.95, 0], [1.2, 1], [2.52, 1], [2.75, 0]] } },
 };
 // The R8's draw: it comes up grip first, swung round the trigger finger into the fist, a look along its side, then spun once more, muzzle over the top, and caught level (CS:GO's own)
 const DRAW = {
@@ -91,6 +141,7 @@ function along(K, t) {
 // once a frame, before the pose is built: vm.tw = { w: how far into the hand's own moves, g: how far open, l: the support hand away,
 // a: the spin angle, t: the time in the tracks }. A cut-short spin (a shot, a reload) goes back fast, on round to the nearest whole turn
 export function spinStep(vm, dt) {
+  if (SPIN[vm.id]?.two) { twoStep(vm, SPIN[vm.id], dt); return vm.tw ||= { w: 0, g: 0, l: 0, a: 0, t: 0 }; }
   const S = SPIN[vm.id], D = vm.drawLive && DRAW[vm.id], tw = vm.tw ||= { w: 0, g: 0, l: 0, a: 0, t: 0, r: 0, rw: 0, rg: 0, rl: 0 };
   if (D) {
     const t = tw.t = vm.dk * D.dur; tw.w = ease(-0.01, D.up, t) * (1 - ease(D.dur - D.back, D.dur, t)); tw.g = along(D.grip, t); tw.l = along(D.left, t); tw.a = TAU * along(D.turn, t);
@@ -115,6 +166,11 @@ export function spinStep(vm, dt) {
 const V3 = THREE.Vector3, Q4 = THREE.Quaternion, X = new V3(1, 0, 0), M = new THREE.Matrix4(), P = new V3(), A = new V3(), Q = new Q4(), H = new Q4(), G = new Q4(), HP = new V3(), GP = new V3();
 // a shot: the pistol is back in the aim at once (the flash and the tracer start at its muzzle before the next frame)
 export function spinDrop(vm) {
+  if (vm.tws) {
+    if (!vm.tws.some(o => o.on)) return;
+    const v = vm.cPose.v; vm.holder.position.set(v[0], v[1], v[2]); vm.holder.rotation.set(v[3], v[4], v[5]);
+    vm.tws.forEach((o, i) => { twoRest(vm, o, i); const g = i ? vm.gun2 : vm.gun; g.position.copy(vm.gunHome[i]); g.rotation.set(0, i ? -0.05 : 0.05, 0); }); return;
+  }
   const tw = vm.tw; if (!tw || !(tw.w || tw.a || tw.g || tw.l) || vm.kind(WEAPONS[vm.id]) !== 'pistol' || !vm.gun) return;
   tw.w = tw.g = tw.l = tw.a = 0; const v = vm.cPose.v, h = vm.rhHome;
   vm.holder.position.set(v[0], v[1], v[2]); vm.holder.rotation.set(v[3], v[4], v[5]); vm.gun.position.set(0, 0, 0); vm.gun.quaternion.identity();
@@ -144,6 +200,7 @@ const XYZ = ['x', 'y', 'z'], XYZW = ['x', 'y', 'z', 'w'], AWAY = new V3(-0.3, -0
 // once a frame, after the pose is built and before the arms are aimed: the holder goes where the hand's own moves take it, the pistol
 // turns about the guard (the knife's blade group is turned by viewmodel.js)
 export function spinPose(vm, kind) {
+  if (vm.tws) return twoPose(vm);
   const S = spinFor(vm.id), tw = vm.tw, gun = vm.gun, arm = vm.rh?.userData.arm; if (!S || !gun) return;
   const knife = kind === 'knife', home = vm.rhHome, spin = arm?.name.spin;
   if (spin !== undefined && home && (tw.w || tw.g)) {
@@ -167,4 +224,59 @@ export function spinPose(vm, kind) {
   gun.quaternion.setFromAxisAngle(X, tw.a);
   gun.position.fromArray(S.pivot); gun.position.sub(P.copy(gun.position).applyQuaternion(gun.quaternion));
   if (home && vm.rh) { vm.rh.position.copy(home.pos).sub(gun.position).applyAxisAngle(X, -tw.a); vm.rh.rotation.x = home.rx - tw.a; }
+}
+
+// ---- a pistol in each hand (SPIN.elite). Everything is worked out for a right hand; the left one's gun and hand are mirrored (x) on the
+// way in and out. vm.tws: per hand what vm.tw is for one, o: how far the fingers are loose, on: something of it still shows
+const flip = (q, left) => { if (left) { q.y = -q.y; q.z = -q.z; } return q; }, flipX = (p, left) => { if (left) p.x = -p.x; return p; };
+const twoArm = (vm, i) => (i ? vm.lh2 : vm.rh)?.userData.arm;
+function twoStep(vm, S, dt) {
+  const tws = vm.tws ||= [0, 1].map(() => ({ w: 0, g: 0, a: 0, o: 0, t: 0, r: 0, rw: 0, rg: 0, ro: 0, on: false })), live = vm.inspT >= 0, k = Math.exp(-dt * 22);
+  tws.forEach((tw, i) => {
+    if (live) {
+      const D = i ? S.L : S.R, t = tw.t = vm.inspT, a = TAU * along(D.turn, t);
+      if (vm.spinFresh) { tw.r = tw.a - TAU * Math.round(tw.a / TAU); tw.rw = tw.w; tw.rg = tw.g; tw.ro = tw.o; }   // (as in spinStep)
+      tw.r *= k; tw.rw *= k; tw.rg *= k; tw.ro *= k;
+      tw.w = Math.max(ease(0, S.up, t) * (1 - ease(S.dur - S.back, S.dur, t)), tw.rw); tw.g = Math.max(along(D.grip, t), tw.rg); tw.o = Math.max(along(D.open, t), tw.ro) * (1 - tw.g); tw.a = a + tw.r; tw.on = true;
+    } else if (tw.on) {
+      const whole = TAU * Math.round(tw.a / TAU);
+      tw.w *= k; tw.g *= k; tw.o *= k; tw.a = whole + (tw.a - whole) * k;
+      if (tw.w < 0.004 && tw.g < 0.004) twoRest(vm, tw, i);
+    }
+  });
+  if (live) vm.spinFresh = false;
+}
+// this hand is closed round its gun again, where it belongs
+function twoRest(vm, tw, i) {
+  tw.w = tw.g = tw.o = tw.a = 0; tw.on = false; const g = i ? vm.lh2 : vm.rh, arm = twoArm(vm, i), h = vm.twoHome?.[i];
+  if (g && h) { g.position.copy(h.pos); g.rotation.x = h.rx; }
+  if (arm?.name.spin !== undefined) { arm.w.fill(0); arm.w[0] = 1; arm.apply(); arm.aimed = false; }
+}
+function twoPose(vm) {
+  const S = SPIN[vm.id], o = vm.holder, s = o.scale.x;
+  vm.tws.forEach((tw, i) => {
+    const left = !!i, gun = left ? vm.gun2 : vm.gun, g = left ? vm.lh2 : vm.rh, arm = twoArm(vm, i); if (!tw.on || !gun || arm?.name.spin === undefined) return;
+    const home = (vm.twoHome ||= [vm.rh, vm.lh2].map(h => ({ pos: h.position.clone(), rx: h.rotation.x })))[i], at0 = flipX(home.pos.clone(), left), tilt = new Q4().setFromAxisAngle(X, home.rx), [fist] = arm.poses, hook = arm.poses[arm.name.spin];
+    let C = (vm.twoKeys ||= [])[i];
+    if (C?.arm !== arm) {
+      const kn = arm.knuckles(), v = (a) => new V3(...a), on = (p) => tilt.clone().multiply(flip(p.q.clone(), left));
+      const K = (left ? S.L : S.R).hand.map(([t, h]) => ({ t, at: v(h.at), e: v(h.e).normalize(), q: turnTo(new V3(0, 0, -1), new V3(0, 1, 0), v(h.m), v(h.u)).multiply(on(h.h ? hook : fist)) }));
+      for (let j = 1; j < K.length; j++) if (K[j].q.dot(K[j - 1].q) < 0) K[j].q.set(-K[j].q.x, -K[j].q.y, -K[j].q.z, -K[j].q.w);
+      C = vm.twoKeys[i] = { arm, at: flipX(kn.at, left), K };
+    }
+    // the gun and the hand on it as the pose built so far has them (view space), the hand as keyed
+    G.copy(o.quaternion).multiply(gun.quaternion); GP.copy(gun.position).multiplyScalar(s).applyQuaternion(o.quaternion).add(o.position); flip(G, left); flipX(GP, left);
+    hq.copy(G).multiply(tilt).multiply(flip(Q.copy(fist.q), left));
+    HP.copy(flipX(P.copy(fist.p), left)).applyQuaternion(tilt).add(at0).multiplyScalar(s).applyQuaternion(G).add(GP).add(P.copy(C.at).multiplyScalar(s).applyQuaternion(hq));
+    keyed(C.K, tw.t, 'q', XYZW, H).normalize(); keyed(C.K, tw.t, 'at', XYZ, A); hq.slerp(H, tw.w); HP.lerp(A, tw.w);
+    flipX(keyed(C.K, tw.t, 'e', XYZ, tw.elbow ||= new V3()).normalize(), left);
+    // the gun in it, held or on the finger, turned about the guard; the hand on it turns back by the same
+    arm.w.fill(0); arm.w[arm.name.spin] = tw.g; arm.w[arm.name.open] = tw.o; arm.w[0] = 1 - tw.g - tw.o; arm.apply();
+    Q.copy(tilt).multiply(flip(H.copy(arm.hand.quaternion), left)); GP.copy(flipX(P.copy(arm.hand.position), left)).applyQuaternion(tilt).add(at0).add(P.copy(C.at).applyQuaternion(Q));
+    G.copy(hq).multiply(Q.invert()); GP.multiplyScalar(-s).applyQuaternion(G).add(HP);
+    Q.setFromAxisAngle(X, tw.a); A.fromArray(S.pivot).sub(P.fromArray(S.pivot).applyQuaternion(Q));   // (gun space)
+    GP.add(P.copy(A).multiplyScalar(s).applyQuaternion(G)); G.multiply(Q);
+    g.position.copy(flipX(P.copy(at0).sub(A).applyQuaternion(Q.invert()), left)); g.rotation.x = home.rx - tw.a;
+    gun.quaternion.copy(o.quaternion).invert().multiply(flip(G, left)); gun.position.copy(flipX(GP, left)).sub(o.position).divideScalar(s).applyQuaternion(Q.copy(o.quaternion).invert());
+  });
 }

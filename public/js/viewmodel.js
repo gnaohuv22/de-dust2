@@ -416,7 +416,7 @@ export class ViewModel {
     const rp = this.rightHand(k, gun.userData);
     this.rh = makeArm(team, Object.assign(rp.o, { hold: k === 'knife' || k === 'grenade' || k === 'c4' ? k : 'gun', gun, id, pos: rp.pos, rx: rp.rx }));
     this.rh.position.copy(rp.pos); this.rh.rotation.x = rp.rx || 0;
-    this.rhHome = { pos: rp.pos.clone(), rx: rp.rx || 0 }; this.tw = null; this.ks = null;
+    this.rhHome = { pos: rp.pos.clone(), rx: rp.rx || 0 }; this.tw = null; this.tws = null; this.twoHome = null; this.ks = null;
     gun.add(this.rh);
     this.foreHome.copy(gun.userData.fore);
     // knife: slashes / stabs / inspect turn the arm about the elbow, so the forearm stays planted at
@@ -737,10 +737,12 @@ export class ViewModel {
     this.melee = swing(this, name);
   }
   knifeImpact() { this.kickV += 0.6 * this.feel.w * 1.6; this.kickRoll = (Math.random() - 0.5); }
+  // a finger-spin inspect (twirl.js); a pair of pistols has it only with the real hands, not with the plain fallback ones
+  spins() { return !!SPIN[this.id] && !(this.dual && !this.rh.userData.arm); }
   inspect() {
     if (this.drawT < 1 || this.dk < 1 || this.rk >= 0 || this.melee) return;
     if (SPIN[this.id] && this.inspT >= 0) return;   // a finger spin runs to its end (the key held keeps it going)
-    this.inspT = 0; this.inspDur = SPIN[this.id] ? spinTime(this.id) : 2.2; this.spinFresh = true;
+    this.inspT = 0; this.inspDur = this.spins() ? spinTime(this.id) : 2.2; this.spinFresh = true;
   }
 
   // scope: 'in' = the gun is hidden behind a scope / sight: a point just below the lens, so that a tracer comes in from its edge;
@@ -1134,7 +1136,7 @@ export class ViewModel {
       else {
         this.inspT += dt;
         const u = Math.min(1, this.inspT / this.inspDur);
-        const o = SPIN[this.id] ? Z : track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
+        const o = this.spins() ? Z : track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
         for (let i = 0; i < 6; i++) dlt[i] += o[i];
         if (kind === 'knife' && !SPIN[this.id]) {
           if (this.view.inspectSpin) { const sp = this.view.inspectSpin(u, sm); spinX += sp[0]; spin += sp[1]; }   // the module's own twirl (karambit: about the ring)

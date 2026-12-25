@@ -113,11 +113,11 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
   addPolygon(corners.map(([x, y]) => ({ point: toWorld([x, y, z]), uv: [x / 1024, y / 768] })), true);
 }
 
-// One more crate, 40 units, on top of the 64-unit one of the jump boxes at the CT passage's mouth (its north-west corner):
+// One more crate, 40 units, on top of the 64-unit one of the jump boxes at the CT passage's mouth, against the wall to its west:
 // the step from those boxes (4.27 m) over the A site's parapet (6.50 m). Solid and drawn with the map's own crate textures.
 {
   groupId = -1;
-  const [x0, y0, z0] = toWorld([576, 2400, 40]), [x1, y1, z1] = toWorld([616, 2360, 80]);
+  const [x0, y0, z0] = toWorld([544, 2400, 40]), [x1, y1, z1] = toWorld([584, 2360, 80]);
   const side = [[0, -1], [1, -1], [1, 0], [0, 0]], lid = [[0, 0], [1, 0], [1, 1], [0, 1]];
   const face = (id, uv, corners) => {
     material = id; group = geometryGroups.get(id);
@@ -128,6 +128,27 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
   face(2, side, [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]);
   face(2, side, [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]);
   face(9, lid, [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]);
+  // most of it stands clear of the crate below: on a wall bracket (only drawn)
+  face(9, lid, [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]);
+  material = 9; group = geometryGroups.get(material); groupId = 4;
+  for (const z of [z0 + 0.12, z1 - 0.12]) {
+    beam([x0, y0 - 0.04, z], [x0 + 0.8, y0 - 0.04, z], 0.08, 0.08, [0, 0, 1], 0);
+    beam([x0 + 0.04, y0 - 0.08, z], [x0 + 0.04, y0 - 0.8, z], 0.08, 0.08, [0, 0, 1], 1);
+    beam([x0 + 0.06, y0 - 0.7, z], [x0 + 0.66, y0 - 0.07, z], 0.07, 0.07, [0, 0, 1], 0);
+  }
+}
+
+// The step in Mid: a panel of three thick boards, one above the other, against the south side of the big crate, just deep enough to stand on.
+// 52 units up: one jump from the street onto it, one onto the crate (96 units), a crouch-jump from there over the parapet of Catwalk (160)
+{
+  const X0 = 71.21, X1 = 73.61, Z = 65.5, HIGH = 1.32, DEEP = 0.22, GAP = 0.025, board = HIGH / 3;
+  material = 9; group = geometryGroups.get(material); groupId = 4;   // (the boards are only drawn)
+  for (let i = 0; i < 3; i++) {
+    const y = board * (i + 0.5), z = Z + 0.005 + DEEP / 2;
+    beam([X0 + [0, 0.03, 0.01][i], y, z], [X1 - [0.02, 0, 0.04][i], y, z], board - (i < 2 ? 0.01 : 0), DEEP, [0, 1, 0], [2, 0, 1][i]);
+  }
+  // solid: one block, clear of the crate by more than the 2 cm a bullet goes on past a hole (sim.js trace), or it would start again inside the crate
+  groupId = -1; const z = Z + (GAP + 0.005 + DEEP) / 2; beam([X0, HIGH / 2, z], [X1, HIGH / 2, z], HIGH, DEEP + 0.005 - GAP, [0, 1, 0], 0, 0.85);
 }
 
 // The props' solids: collision only, props.js draws the models
@@ -135,6 +156,18 @@ groupId = -1;
 for (const prop of PROPS) {
   material = PROP_MATERIAL[prop.kind];
   for (const face of propFaces(prop)) addPolygon(face.map(point => ({ point })), false, propDensity[prop.kind]);
+}
+
+// A wooden beam or board from a to b (its two ends, [x, y, z]), w across and h thick; across: the direction of w; board: which one of the
+// plank texture (0 to 2), its grain along the beam
+function beam(a, b, w, h, across, board, solid = 0) {
+  const [u0, u1] = [[0.07, 0.18], [0.295, 0.385], [0.497, 0.617]][board], v0 = 0.02, v1 = 0.49;
+  const d = b.map((v, i) => v - a[i]), l = Math.hypot(...d), n = d.map(v => v / l);
+  const up = [n[1] * across[2] - n[2] * across[1], n[2] * across[0] - n[0] * across[2], n[0] * across[1] - n[1] * across[0]];
+  const at = (e, i, j) => e.map((v, k) => v + across[k] * i * w / 2 + up[k] * j * h / 2), end = v0 + (v1 - v0) * Math.min(1, l / 1.7), thin = u0 + (u1 - u0) * Math.min(1, h / w);
+  const face = (corners, u, v = end) => addPolygon(corners.map((point, i) => ({ point, uv: [[u0, v], [u, v], [u, v0], [u0, v0]][i] })), false, solid);
+  for (const [i, j, k, m, u] of [[-1, 1, 1, 1, u1], [1, -1, -1, -1, u1], [1, 1, 1, -1, thin], [-1, -1, -1, 1, thin]]) face([at(b, i, j), at(b, k, m), at(a, k, m), at(a, i, j)], u);
+  for (const [e, s] of [[a, 1], [b, -1]]) face([at(e, -s, 1), at(e, s, 1), at(e, s, -1), at(e, -s, -1)], u1, v0 + 0.02);
 }
 
 function addPolygon(corners, doubleSided, solid = 0) {
