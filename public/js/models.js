@@ -1547,7 +1547,7 @@ export class PlayerModel {
     if (this.dead) this.revive();
     this.t += dt;
     const sp = Math.min(1, st.speed / (5.5 * MOVE));
-    this.phase += dt * (st.speed * 1.9 / BODY + 0.01);
+    this.phase += dt * (st.speed * 1.9 / BODY * (1 + 0.5 * this.cr) + 0.01);   // (shorter, quicker steps in a crouch)
     const ph = this.phase, sph = Math.sin(ph), cph = Math.cos(ph);
     this.cr += ((st.crouch ? 1 : 0) - this.cr) * Math.min(1, dt * 12);
     const cr = this.cr;
@@ -1559,16 +1559,19 @@ export class PlayerModel {
     const br = Math.sin(this.t * 1.7) * (1 - sp);   // breathing, idle only
 
     // legs: thigh swing + knee that lifts on the forward swing, deep knee bend when crouched
-    const sw = sph * 0.55 * sp * (1 - 0.5 * cr);
+    const gait = Math.min(1, st.speed / (5.5 * MOVE * (1 - 0.48 * cr)));   // (1 = the top speed of the stance: a crouch-walk strides too)
+    const sw = sph * 0.55 * gait * (1 - 0.25 * cr);
+    const raise = 0.25 * gait * cr;   // (on the move the thighs are carried higher, so the knees clear the floor)
     // (standing still in a crouch the left knee is up and the right one near the floor; on the move the legs even out)
-    const kneel = KNEEL * cr * Math.max(0, 1 - sp * 2.5), lift = sp * (1 - 0.6 * cr);
-    const hipY = STAND_HIP + (CROUCH_HIP - STAND_HIP) * cr, thL = CROUCH_TH * cr + kneel, thR = CROUCH_TH * cr - kneel;
-    const knL = kneeBend(thL, hipY) + lift * (0.15 + 0.95 * Math.max(0, cph)), knR = kneeBend(thR, hipY) + lift * (0.15 + 0.95 * Math.max(0, -cph));
+    const kneel = KNEEL * cr * Math.max(0, 1 - sp * 2.5), lift = sp * (1 - cr) + 0.5 * gait * cr;
+    const hipY = STAND_HIP + (CROUCH_HIP - STAND_HIP) * cr, thL = CROUCH_TH * cr + raise + kneel, thR = CROUCH_TH * cr + raise - kneel;
+    const knL = kneeBend(thL + sw * cr, hipY) + lift * (0.15 + 0.95 * Math.max(0, cph)), knR = kneeBend(thR - sw * cr, hipY) + lift * (0.15 + 0.95 * Math.max(0, -cph));
     this.legL.rotation.set(thL + sw, 0, -SPLAY); this.legR.rotation.set(thR - sw, 0, SPLAY);
     this.shinL.rotation.x = -knL; this.shinR.rotation.x = -knR;
     // the feet stay level under a bent leg and roll with the step on the run
-    this.footL.rotation.x = (knL - thL - sw) * (1 - 0.45 * sp); this.footR.rotation.x = (knR - thR + sw) * (1 - 0.45 * sp);
-    this.hips.position.y = this.torso.position.y = hipY - 0.04 * sp * Math.abs(sph);
+    const heel = 1 - 0.45 * sp * (1 - cr);   // (a crouch-walk keeps them flat: rolled, the deep knee drove the toes into the floor)
+    this.footL.rotation.x = (knL - thL - sw) * heel; this.footR.rotation.x = (knR - thR + sw) * heel;
+    this.hips.position.y = this.torso.position.y = hipY - 0.04 * sp * (1 - cr) * Math.abs(sph);
     this.hips.position.z = this.torso.position.z = hipBack(cr);
     this.hips.rotation.y = -0.1 * sph * sp;
 

@@ -5084,6 +5084,10 @@ export class Bot {
   // -------------------------------------------------------------- main
   think(dt) {
     const wish = this.thinkFrame(dt), p = this.p, sim = this.sim;
+    // a crouch held for a spot does not travel with the bot: once another move has carried it 1.5 m off, it stands up
+    if (!this.crouchHold) this.crouchFrom = null;
+    else if (!this.crouchFrom) this.crouchFrom = [p.pos.x, p.pos.z];
+    else if (dist2(p.pos.x, p.pos.z, this.crouchFrom[0], this.crouchFrom[1]) > 1.5) { this.crouchHold = false; this.crouchFrom = null; p.crouch = false; }
     // Brake before the door even when combat movement, a flash peek, or
     // momentum would carry the bot past a blocked navigation waypoint.
     if (p.team === 'CT' && this.sk.tac >= 1 && sim.phase === 'live' && !sim.bomb && !this.saving &&

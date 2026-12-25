@@ -13,7 +13,7 @@ import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { TouchControls } from './touch.js';
 import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, viewJolt } from '../shared/weapons.js';
-import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
+import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, tucked, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt } from '../shared/physics.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
 import { BODY, MOVE } from '../shared/body.js';
@@ -756,7 +756,7 @@ export class Game {
       Object.assign(this.body, { x: me.x, y: me.y, z: me.z, vx: 0, vy: 0, vz: 0, onGround: true });
       this.viewY = me.y;
       this.yaw = me.yaw; this.pitch = 0; this.punchP = 0; this.punchY = 0; this.shotInacc = 0; this.recP = this.recY = 0; this.jolt.fill(0);
-      this.slot = me.slot; this.scopeLevel = 0; this.rezoom = 0; this.specId = 0; this.killerId = 0; this.vm.id = null;   // fresh view model on every spawn
+      this.slot = me.slot; this.scopeLevel = 0; this.rezoom = 0; this.specId = 0; this.killerId = 0; this.vm.id = null; this.vm.fullDraw = true;   // fresh view model on every spawn: the whole draw
       this.hitP = this.hitY = 0; this.tagUntil = 0; this.body.stam = 0;   // like the sim's spawn()
     }
     if (this.slot === 4 && !this.ownedNades().includes(this.nadeSel)) this.nadeSel = this.ownedNades().includes(me.ng) ? me.ng : this.ownedNades()[0];
@@ -827,8 +827,11 @@ export class Game {
       const hs = Math.hypot(b.vx, b.vz);
       if (b.onGround && hs > 3.4 * MOVE && !crouch) { this.stepAcc += hs * dt; if (this.stepAcc > STRIDE) { this.stepAcc %= STRIDE; this.sfx.step(null, 0.18, floorSurfaceAt(b.x, b.z, b.y)); } }
     }
+    // the stance seen and hit: a crouch begun in the air keeps it standing (this.crouch / b.crouch stay the physical one)
+    this.low = crouch && !tucked(b);
     // eye height & step smoothing
-    this.eye += (eyeHeight(crouch) - this.eye) * Math.min(1, dt * 12);
+    this.eye += (eyeHeight(this.low) - this.eye) * Math.min(1, dt * 12);
+    if (!b.onGround) this.eye = Math.min(this.eye, Math.max(PHYS.eyeCrouch, ceilingAt(b.x, b.z, b.y) - b.y - 0.15));   // never through a lintel / roof
     if (this.landDip) { this.landDip *= Math.exp(-dt * 6); if (this.landDip < 0.002) this.landDip = 0; }
     // (the view only: a step up eases in, and so does a grounded step down of at most stepH, e.g. the risers of the Lower Tunnels
     // stairs; a drop off a ledge (airborne) still follows the body at once)
@@ -879,7 +882,7 @@ export class Game {
     const b = this.body;
     this.conn.send({
       t: 'in', p: [r2(b.x), r2(b.y), r2(b.z)], v: [r2(b.vx), r2(b.vy), r2(b.vz)], g: b.onGround,
-      yaw: r3(this.yaw), pitch: r3(this.pitch), c: this.crouch, w: this.walk,
+      yaw: r3(this.yaw), pitch: r3(this.pitch), c: this.low, w: this.walk,
       f: this.fireHeld && !this.ui, a: this.altHeld && !this.ui, nt: this.nadeSel, fs: this.fs, as: this.as, rs: this.rs, sl: this.slot, sc: this.scopeLevel > 0,
       u: this.useHeld && !this.ui, ds: this.ds, us: this.us, ss: this.ss,
       ct: Math.round(performance.now()),   // when this position was sampled (LAN: lets the others interpolate it on time)
@@ -1157,7 +1160,7 @@ export class Game {
       const primed = W.type === 'grenade' && !this.ui && !this.defuseLocked() && (me.pr || ((this.fireHeld || this.altHeld) && !this.fGuard));
       this.vm.update(dt, {
         moveSpeed: Math.hypot(this.body.vx, this.body.vz), mouseDX: this.mouseDX, mouseDY: this.mouseDY,
-        reload: me.w === wid ? me.rl : -1, empty: (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null)?.[1] <= 0, planting, crouch: this.crouch, aspect: cam.aspect, onGround: this.body.onGround, primed, hammer: me.hm,
+        reload: me.w === wid ? me.rl : -1, empty: (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null)?.[1] <= 0, planting, crouch: this.low, aspect: cam.aspect, onGround: this.body.onGround, primed, hammer: me.hm,
       });
       cam.rotation.x += this.vm.camPitch; cam.rotation.z += this.vm.camRoll;   // subtle dip / roll from reloads and landings
     } else if (fp) {
@@ -1195,7 +1198,7 @@ export class Game {
     const focal = (window.innerHeight / 2) / Math.tan(this.camera.fov / 2 * DEG);
     let spreadPx = 0;
     if (W.inacc) {
-      const sp = computeSpread(W, { crouch: this.crouch, scoped, speed: Math.hypot(this.body.vx, this.body.vz), onGround: this.body.onGround, shotInacc: this.shotInacc, mode: burst ? 'burst' : null });
+      const sp = computeSpread(W, { crouch: this.low, scoped, speed: Math.hypot(this.body.vx, this.body.vz), onGround: this.body.onGround, shotInacc: this.shotInacc, mode: burst ? 'burst' : null });
       // (the standing, still, unfired spread depends only on the weapon and the zoom: computed once)
       const bk = wid + (scoped ? '+' : '');
       let base = this.spreadBase.get(bk);

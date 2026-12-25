@@ -16,6 +16,7 @@ export const PHYS = {
   // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
   // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops
   stamT: 0.3, stamSlow: 0.45, stamJump: 0.25,
+  duckT: 0.15,   // crouched this long on the ground = ducked: a jump out of it keeps the low view (tucked, below)
 };
 
 // Tagging: a bullet hit slows the victim for TAG.time seconds (speed cap TAG.min of normal, recovering
@@ -95,6 +96,7 @@ function aShortClimb(b, wish) {
 export function moveBody(b, wish, dt) {
   const P = PHYS;
   b.landed = 0; b.bonk = false;
+  if (!b.crouch) b.duck = 0;
   const head = b.crouch ? P.headCrouch : P.headStand;
   const stam = b.stam > 0 ? (b.stam = Math.max(0, b.stam - dt)) / P.stamT : 0;   // 1 right after landing -> 0
   if (b.onGround) {
@@ -114,7 +116,7 @@ export function moveBody(b, wish, dt) {
       const fatigue = stam && aShortClimb(b, wish) ? 0 : P.stamJump * stam;
       b.vy = P.jumpV * (1 - fatigue);
       b.onGround = false;
-    }
+    } else if (b.crouch) b.duck = (b.duck || 0) + dt;
   } else {
     if (wish.speed > 0) accelerate(b, wish.x, wish.z, wish.speed, P.airAccel, dt, P.airCap);
     b.vy -= P.gravity * dt;
@@ -152,6 +154,10 @@ export function moveBody(b, wish, dt) {
     if (b.y <= g) { b.landed = -b.vy; b.y = g; b.vy = 0; b.onGround = true; if (b.landed > 4) b.stam = P.stamT; }   // a jump or a real drop (> 0.4 m), not a step down
   }
 }
+
+// Crouch begun in (or just before) a jump: CS pulls the feet up and the view stays where it was. The collision body is
+// crouched (moveBody), but eye, hitbox and model stay standing while there is headroom for them.
+export const tucked = (b) => !!b.crouch && !b.onGround && (b.duck || 0) < PHYS.duckT && !blockedAt(b.x, b.z, b.y, PHYS.airStepCrouch);
 
 export const eyeHeight = (crouch) => crouch ? PHYS.eyeCrouch : PHYS.eyeStand;
 

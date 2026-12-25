@@ -113,6 +113,23 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
   addPolygon(corners.map(([x, y]) => ({ point: toWorld([x, y, z]), uv: [x / 1024, y / 768] })), true);
 }
 
+// One more crate, 40 units, on top of the 64-unit one of the jump boxes at the CT passage's mouth (its north-west corner):
+// the step from those boxes (4.27 m) over the A site's parapet (6.50 m). Solid and drawn with the map's own crate textures.
+{
+  groupId = -1;
+  const [x0, y0, z0] = toWorld([576, 2400, 40]), [x1, y1, z1] = toWorld([616, 2360, 80]);
+  const side = [[0, -1], [1, -1], [1, 0], [0, 0]], lid = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const face = (id, uv, corners) => {
+    material = id; group = geometryGroups.get(id);
+    addPolygon(corners.map((point, i) => ({ point, uv: uv[i] })), false);
+  };
+  face(2, side, [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]]);
+  face(2, side, [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]]);
+  face(2, side, [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]);
+  face(2, side, [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]);
+  face(9, lid, [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]);
+}
+
 // The props' solids: collision only, props.js draws the models
 groupId = -1;
 for (const prop of PROPS) {

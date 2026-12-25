@@ -355,8 +355,8 @@ export class ViewModel {
     if (!pickup && this.gun && this.id && this.holsterT < 0) { this.pending = { id, team }; this.holsterT = 0; return; }
     if (!pickup && this.holsterT >= 0 && this.holsterT < HOLSTER) { this.pending = { id, team }; return; }   // still lowering: retarget
     this.pending = null; this.holsterT = -1;
-    // a rebuild without a real switch (spawn, new spectate target: vm.id was cleared) only raises the weapon
-    const fresh = this.id == null;
+    // a rebuild without a real switch (new spectate target: vm.id was cleared) only raises the weapon; a spawn (fullDraw) draws it
+    const fresh = this.id == null && !this.fullDraw; this.fullDraw = false;
     this.id = id; this.team = team; this.cPose.on = this.cArm.on = false;
     // merged arm geometry is unique per build: free the old one (the gun's is shared with its cached template: kept)
     this.holder.traverse(o => { if (o.isMesh && o.geometry.userData.merged && !o.geometry.userData.cached) o.geometry.dispose(); });
@@ -480,7 +480,7 @@ export class ViewModel {
   }
   // start a draw: the raise always, the action (dk) only on a real switch
   beginDraw(full) {
-    this.drawT = 0; this.dk = this.lastDk = full ? 0 : 1; this.drawFull = !!full;
+    this.drawT = 0; this.dk = this.lastDk = full ? 0 : 1; this.drawFull = !!full; this.justBuilt = true;
     this.drawPickup = false;
     this.cutT = 9; this.drawLive = false;
     zeroDraw(this.DS);   // (a cut before the first drawPose must not freeze the previous draw's leftover pose)
@@ -641,6 +641,8 @@ export class ViewModel {
 
   // e (optional): the 'shot' event; e.lh picks the Dual Berettas hand, e.m === 'fan' for R8 fanning
   fire(e) {
+    // a late event of the gun already switched away from (LAN / a slow sim) must not cut the new gun's draw
+    if (e && e.w && e.w !== (this.pending ? this.pending.id : this.id)) return;
     this.flushSwitch();
     this.cutDraw();   // fired before the draw finished (CS: the shot cuts the rack short)
     const W = WEAPONS[this.id], k = this.kind(W);
@@ -717,6 +719,7 @@ export class ViewModel {
     }
   }
   knife(heavy, combo) {
+    if ((this.pending ? this.pending.id : this.id) !== 'knife') return;   // (late, see fire)
     this.flushSwitch();
     this.inspT = -1; this.cutDraw();
     // light attacks alternate forehand (right to left) / backhand (left to right) for a karambit (view.altSlash);
@@ -1071,16 +1074,17 @@ export class ViewModel {
       else hol = eo(0, HOLSTER, this.holsterT);
     }
     const W = WEAPONS[this.id] || {}, kind = this.kind(WEAPONS[this.id]), ud = this.gun ? this.gun.userData : {}, F = this.feel, wt = F.wt;
-    this.drawT = Math.min(1, this.drawT + dt / this.raiseSec);
+    const ddt = this.justBuilt ? 0 : dt; this.justBuilt = false;   // (the frame that built the gun does not count: a slow frame would skip the raise)
+    this.drawT = Math.min(1, this.drawT + ddt / this.raiseSec);
     // draw: the action clock runs on unless something takes over the gun (then the pose blends out, see cutDraw)
     this.drawLive = false;
     if (this.dk < 1) {
       // the action stayed locked open on an empty mag (pistols, TEC-9, XM1014, SCAR-20): nothing to rack. The empty flag
       // may arrive late (snapshot latency), so it is watched until the rack starts, then the draw ends (blending out)
       if (st.empty && this.R.lock && !this.drawPickup && this.dk < this.DT.b0) this.cutDraw();
-      if (this.dk < 1 && ((st.reload >= 0 && W.reload) || this.melee || this.holsterT >= 0 || st.planting || st.hammer || (kind === 'grenade' && st.primed))) this.cutDraw();
+      if (this.dk < 1 && ((st.reload >= 0 && W.reload) || this.melee || this.holsterT >= 0 || st.planting || st.hammer)) this.cutDraw();
       if (this.dk < 1) {
-        this.lastDk = this.dk; this.dk = Math.min(1, this.dk + dt / this.drawDur);
+        this.lastDk = this.dk; this.dk = Math.min(1, this.dk + ddt / this.drawDur);
         this.drawPose(this.dk); this.drawLive = true;
       }
     }
@@ -1285,7 +1289,7 @@ export class ViewModel {
     if (st.planting) { y -= 0.06; rx -= 0.4 + Math.sin(performance.now() / 70) * 0.05; }
     // grenades: cock back while the pin is out, swing forward on release, then redraw
     if (kind === 'grenade') {
-      this.primed = !!st.primed && this.throwT > 0.5;
+      this.primed = !!st.primed && this.throwT > 0.5 && this.dk >= 1;
       if (ud.pin) ud.pin.visible = !this.primed;
       if (this.primed) { y += 0.035; z += 0.03; rx += 0.35; x += 0.02; }
       if (this.throwT >= 0.5 && this.throwT - dt < 0.5) { this.holder.visible = false; this.beginDraw(true); }   // just over: the next grenade comes up (and is tossed into the hand)
