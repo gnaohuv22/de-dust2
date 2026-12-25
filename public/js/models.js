@@ -1358,8 +1358,8 @@ export const DRAW_TPL = {
   rear: [['r', 0.24, 0.3], ['b0', 0.06, 0.2], ['b1', 0.17, 0.2], ['b2', 0.05, 0.3], ['e', 0.32, 1]],   // AR T-handle
   hk: [['r', 0.25, 0.3], ['b0', 0.05, 0.1], ['b1', 0.12, 0.6], ['b2', 0.05, 0.4], ['e', 0.24, 1]],
   pistol: [['r', 0.17, 0.2], ['b0', 0.04, 0.1], ['b1', 0.09, 0.2], ['b2', 0.04, 0.3], ['e', 0.18, 1]],
-  r8: [['r', 0.2, 0.3], ['b0', 0.12, 0.1], ['b1', 0.22, 0.2], ['b2', 0.08, 0.4], ['e', 0.15, 1]],
-  dual: [['r', 0.24, 0.3], ['b1', 0.2, 0.3], ['e', 0.14, 1]],
+  r8: [['r', 0.26, 0.5], ['e', 0.5, 0]],   // (its own times: twirl.js)
+  dual: [['r', 0.13, 0], ['c', 0.13, 0], ['a', 0.14, 0.2], ['t', 0.14, 0.2], ['e', 0.2, 0]],
   bolt: [['r', 0.27, 0.4], ['b0', 0.22, 0.1], ['u', 0.07, 0.1], ['b1', 0.1, 0.25], ['f', 0.09, 0.1], ['b2', 0.07, 0.4], ['e', 0.24, 1]],
   pump: [['r', 0.28, 0.6], ['b1', 0.1, 0.3], ['b2', 0.09, 0.6], ['e', 0.12, 1]],
   nade: [['r', 0.18, 0.2], ['t', 0.13, 0], ['c', 0.11, 0.3], ['e', 0.11, 1]],
@@ -1392,9 +1392,10 @@ export class PlayerModel {
   }
   // the reload's phase table, shared with the first-person view: the same rhythm (n: the shells to load, one by one)
   setTable(id, n) {
-    const { T, dur } = reloadTable(id, n); this.sec = 1 / dur; this.shells = n;
+    const { T, dur } = reloadTable(id, n); this.leftIn = T.s; this.sec = 1 / dur; this.shells = n;
     // (this figure knows one way to change a magazine: a machine gun's box and the R8's loader go by the same keys)
     this.RL = T.seat !== undefined ? { ...T, _g: T._out0, g: T.out0, _o: T._out1, o: T.out1, _a: T.out1, a: (T.out1 + T._new0) / 2 + (T.new0 - T._new0) / 2, _n: (T._new0 + T.new0) / 2, n: T.new0, _s: T._seat, s: T.seat }
+      : T.r1 !== undefined ? { ...T, _a: T._r1, a: T.r1, _n: T._r2, n: T.r2, _s: T._m, s: T.m }   // (the right gun; the left one goes down after it: update)
       : T.i !== undefined ? { ...T, _g: 0, g: T.l, _s: T._i, s: T.i } : T;
   }
   // what is heard and dropped as the reload gets to it (game.js: this.cue)
@@ -1402,7 +1403,7 @@ export class PlayerModel {
     const RL = this.RL, was = this.cueK ?? -1, at = (t, name) => { if (was < t && k >= t) this.cue(name); }; this.cueK = k;
     if (!this.cue || k < 0 || was < 0 || k < was) return;   // (not the stages passed before it was seen)
     if (this.tube) for (let i = 0; i < this.shells; i++) at(RL.a + (RL.b - RL.a) * (i + SHELL_IN) / this.shells, 'shell');
-    else { at(RL.g, 'magrelease'); at(RL._o ?? RL._d, 'magout'); if (this.mag) at(RL.o, 'dropmag'); at(RL.s, 'magin'); }
+    else { at(RL.g, 'magrelease'); at(RL._o ?? RL._d, 'magout'); if (this.mag) at(RL.o, 'dropmag'); at(RL.s, 'magin'); if (RL.l2 !== undefined) at(this.leftIn, 'magin'); }
     if (this.pump) { at(RL.b1, 'pumpback'); at(RL.b2, 'pumpfwd'); }
     else if (RL.b1 !== undefined || RL.x !== undefined) at(RL.b2 ?? RL.b1 ?? RL.x, this.slide ? 'slidefwd' : 'boltfwd');
   }
@@ -1639,18 +1640,22 @@ export class PlayerModel {
       gm.position.set(h[0], h[1] - 0.06 * rk - 0.12 * dr - 0.004 * jl, h[2] + 0.04 * dr + 0.012 * jl);
       gm.rotation.set(-0.6 * rk - (mg ? 0.06 : 0) - 1.0 * dr + 0.05 * jl, h[3], roll + 0.3 * dr);
     }
+    if (this.gun2) {   // one pistol after the other goes down for its magazine
+      const dip = (a0, a1, b0, b1) => k < 0 ? 0 : eio(a0, a1, k) * (1 - eio(b0, b1, k));
+      this.gun.position.y = -0.22 * dip(RL._r1, RL.r1, RL._r2, RL.r2); this.gun2.position.y = -0.22 * dip(RL._l1, RL.l1, RL._l2, RL.l2);
+    }
     arms.updateMatrix(); gm.updateMatrix();
 
     // hands: right on the grip; left on the fore-end / second pistol, else swinging. Reload: the left hand
     // grabs the mag, pulls it, reaches to the belt pouch, brings the fresh one up and seats it, then (empty)
     // racks the handle / releases the slide / cycles the bolt / pumps; shotguns feed shells through the port
-    const rt = this.mountPt(0, this.gripY, this.gripZ, _a);
+    const rt = this.mountPt(0, this.gripY + (this.gun2 ? this.gun.position.y : 0), this.gripZ, _a);
     const rx = rt.x, ry = rt.y, rz = rt.z;
     const home = _c.set(-0.31, 0.03 + 0.03 * Math.abs(sph) * sp, -0.06 + 0.22 * sph * sp);   // free-swinging arm
     const L = _d;
     if (this.gun2) {
       const g2 = this.gun2.position;
-      this.mountPt(g2.x, this.gripY, g2.z + this.gripZ, L);
+      this.mountPt(g2.x, this.gripY + g2.y, g2.z + this.gripZ, L);
     } else if (this.gun) {
       const f = this.fore;
       if (this.twoHand && f) this.mountPt(f.x, f.y, f.z + (this.pump ? pumpZ : 0), home);   // on the fore-end (rides the pump)

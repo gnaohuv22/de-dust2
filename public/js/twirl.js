@@ -2,6 +2,7 @@
 // knuckles are in view, which way it points and turns): the weapon goes with it, held in the fist or, with the index finger through the
 // trigger guard / finger ring, swinging round that finger. So hand and wrist lead and the weapon follows, as in the video.
 import * as THREE from 'three';
+import { WEAPONS } from '../shared/weapons.js';
 
 // Times in seconds. pivot: the middle of the guard (gun space; the knife: userData.pivot).
 // hand: [t, { at: the knuckles, camera space; z: from the knuckles to the wrist, k: from the little finger to the index finger (or for a
@@ -58,6 +59,23 @@ export const SPIN = {
     turn: [[0.16, 0], [0.3, -0.12], [0.42, -0.45], [0.55, -0.6], [0.64, -0.88], [0.74, -1], [3.68, -1], [3.8, -0.88], [3.92, -0.55], [4.02, -0.32], [4.1, -0.12], [4.22, 0]],
     left: [[0, 0]] },
 };
+// The R8's draw: it comes up grip first, swung round the trigger finger into the fist, a look along its side, then spun once more, muzzle over the top, and caught level (CS:GO's own)
+const DRAW = {
+  revolver: { pivot: [0, -0.006, -0.028], dur: 0.9, up: 0.02, back: 0.2, bob: 0.004,
+    hand: [
+      [0, { at: [0.1, -0.36, -0.42], z: [0.75, -0.3, 0.55], k: [0.1, 0.95, 0.1], e: [0.5, -0.65, 0.6] }],
+      [0.1, { at: [0.13, -0.19, -0.42], z: [0.78, -0.3, 0.55], k: [0.1, 0.95, 0.1], e: [0.5, -0.65, 0.6] }],
+      [0.25, { at: [0.16, -0.105, -0.41], m: [-0.72, 0.42, -0.55], u: [0.45, 0.88, 0.05], e: [0.45, -0.72, 0.52] }],
+      [0.44, { at: [0.175, -0.135, -0.41], m: [-0.6, 0.62, -0.5], u: [0.6, 0.76, 0.15], e: [0.45, -0.72, 0.52] }],
+      [0.6, { at: [0.175, -0.125, -0.42], z: [0.7, -0.32, 0.64], k: [0.1, 0.95, 0.1], e: [0.48, -0.66, 0.6] }],
+      [0.74, { at: [0.17, -0.145, -0.42], z: [0.5, -0.35, 0.8], k: [0, 0.95, 0.3], e: [0.45, -0.6, 0.65] }],
+      [0.9, { at: [0.17, -0.15, -0.42], z: [0.4, -0.35, 0.85], k: [0, 0.95, 0.35], e: [0.42, -0.6, 0.68] }],
+    ],
+    grip: [[0, 1], [0.14, 1], [0.24, 0], [0.43, 0], [0.53, 1], [0.66, 1], [0.8, 0]],
+    turn: [[0, -0.62], [0.1, -0.32], [0.22, 0], [0.45, 0], [0.56, 0.36], [0.66, 0.78], [0.76, 1]],
+    left: [[0, 1], [0.56, 1], [0.82, 0]] },
+};
+export const drawSpin = (id) => DRAW[id].dur, spinFor = (id) => SPIN[id] || DRAW[id];
 export const spinTime = (id) => SPIN[id].dur;
 
 const TAU = 2 * Math.PI, clamp01 = (x) => x < 0 ? 0 : x > 1 ? 1 : x, ease = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
@@ -73,8 +91,10 @@ function along(K, t) {
 // once a frame, before the pose is built: vm.tw = { w: how far into the hand's own moves, g: how far open, l: the support hand away,
 // a: the spin angle, t: the time in the tracks }. A cut-short spin (a shot, a reload) goes back fast, on round to the nearest whole turn
 export function spinStep(vm, dt) {
-  const S = SPIN[vm.id], tw = vm.tw ||= { w: 0, g: 0, l: 0, a: 0, t: 0, r: 0, rw: 0, rg: 0, rl: 0 };
-  if (S && vm.inspT >= 0) {
+  const S = SPIN[vm.id], D = vm.drawLive && DRAW[vm.id], tw = vm.tw ||= { w: 0, g: 0, l: 0, a: 0, t: 0, r: 0, rw: 0, rg: 0, rl: 0 };
+  if (D) {
+    const t = tw.t = vm.dk * D.dur; tw.w = ease(-0.01, D.up, t) * (1 - ease(D.dur - D.back, D.dur, t)); tw.g = along(D.grip, t); tw.l = along(D.left, t); tw.a = TAU * along(D.turn, t);
+  } else if (S && vm.inspT >= 0) {
     if (vm.inspectHeld) {
       if (S.stay !== undefined && vm.inspT > S.stay && vm.inspT - dt <= S.stay + 1e-6) vm.inspT = S.stay;
       if (S.loop) { const [a, b] = S.loop; if (vm.inspT > b && vm.inspT - dt <= b + 1e-6) { const one = (b - a) / (along(S.turn, b) - along(S.turn, a)); while (vm.inspT - one > a) vm.inspT -= one; } }
@@ -95,7 +115,7 @@ export function spinStep(vm, dt) {
 const V3 = THREE.Vector3, Q4 = THREE.Quaternion, X = new V3(1, 0, 0), M = new THREE.Matrix4(), P = new V3(), A = new V3(), Q = new Q4(), H = new Q4(), G = new Q4(), HP = new V3(), GP = new V3();
 // a shot: the pistol is back in the aim at once (the flash and the tracer start at its muzzle before the next frame)
 export function spinDrop(vm) {
-  const tw = vm.tw; if (!tw || !(tw.w || tw.a || tw.g || tw.l) || vm.id !== 'deagle' || !vm.gun) return;
+  const tw = vm.tw; if (!tw || !(tw.w || tw.a || tw.g || tw.l) || vm.kind(WEAPONS[vm.id]) !== 'pistol' || !vm.gun) return;
   tw.w = tw.g = tw.l = tw.a = 0; const v = vm.cPose.v, h = vm.rhHome;
   vm.holder.position.set(v[0], v[1], v[2]); vm.holder.rotation.set(v[3], v[4], v[5]); vm.gun.position.set(0, 0, 0); vm.gun.quaternion.identity();
   if (h && vm.rh) { vm.rh.position.copy(h.pos); vm.rh.rotation.x = h.rx; }
@@ -124,7 +144,7 @@ const XYZ = ['x', 'y', 'z'], XYZW = ['x', 'y', 'z', 'w'], AWAY = new V3(-0.3, -0
 // once a frame, after the pose is built and before the arms are aimed: the holder goes where the hand's own moves take it, the pistol
 // turns about the guard (the knife's blade group is turned by viewmodel.js)
 export function spinPose(vm, kind) {
-  const S = SPIN[vm.id], tw = vm.tw, gun = vm.gun, arm = vm.rh?.userData.arm; if (!S || !gun) return;
+  const S = spinFor(vm.id), tw = vm.tw, gun = vm.gun, arm = vm.rh?.userData.arm; if (!S || !gun) return;
   const knife = kind === 'knife', home = vm.rhHome, spin = arm?.name.spin;
   if (spin !== undefined && home && (tw.w || tw.g)) {
     const C = vm.spinKeys?.arm === arm ? vm.spinKeys : vm.spinKeys = keysOf(vm, S, arm), o = vm.holder, s = o.scale.x, fist = arm.poses[0], q = Q.setFromAxisAngle(X, home.rx);

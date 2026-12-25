@@ -183,7 +183,9 @@ export class Sfx {
   step(pos, vol = 0.35, surf = 'sand', ally = false) { this.play('step.' + surf, pos, vol * (!pos ? 1.07 : ally ? 0.9 : 2), { room: true, vary: 0.05 }); }
   land(pos, surf = 'sand') { this.play('land.' + surf, pos, 1, { room: true, vary: 0.05 }); }
   hitFlesh(pos) { this.play('flesh', pos, 1, { vary: 0.06 }); }
-  headshot(pos) { this.play('dink', pos, 1, { far: true }); }
+  headshot(pos) { this.play('dink', pos, 0.5, { far: true }); }
+  // my own bullet into somebody's head: at any distance, right at the ear and just after the report, which would cover it
+  myHeadshot() { const now = this.ctx.currentTime; if (now - (this.headAt ?? -1) < 0.05) return; this.headAt = now; this.play('dink', null, 1, { t: 0.04, vary: 0.02 }); }   // (once for all the pellets of a shot)
   killDing() { this.play('killding', null, 1, { vary: 0 }); }
   pickup(pos) { this.play('pickup', pos); }
   beep(pos, hi = false) { this.play(hi ? 'beephi' : 'beep', pos, 1, { far: true, vary: 0 }); }

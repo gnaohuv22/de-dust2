@@ -12,7 +12,7 @@
 // Spaces: everything is solved for a RIGHT hand; the left one is the same in a mirrored gun (x negated). Hand space: wrist at the
 // origin, fingers -Z, index side +Y, back of the hand +X. Bones: Z back along the bone, +X rotation closes the finger, +Y palm side.
 import * as THREE from 'three';
-import { SPIN } from './twirl.js';
+import { spinFor } from './twirl.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { runIdleWarm } from './idlewarm.js';
@@ -326,7 +326,7 @@ HOLDS.loader = {
   f: { index: { fixed: [52, 42, 22] }, middle: { fixed: [84, 80, 40] }, ring: { fixed: [90, 86, 45] }, pinky: { fixed: [90, 88, 48] } },   // (these out of the way of the other hand's thumb)
   thumb: { fixed: [30, -8, 5, 15, 20] },
 };
-// a revolver's cylinder, swung out (the hand carries it) or closed (the thumb turns it over in the draw): from below, the thumb up its near side
+// a revolver's cylinder, swung out (the hand carries it): from below, the thumb up its near side
 HOLDS.cyl = { ...HOLDS.fore, thumb: { to: [0.022, 0.006, 0.0], n: [-1, 0, 0], start: [32, -16, 10, 10, 10] } };
 // a knife turned about its finger ring (draw, inspect): the hand stays, the fingers let the handle go, the index finger is through the ring
 HOLDS.twirl = {
@@ -574,7 +574,7 @@ function holdsOf(o, ud) {
   if (o.hold === 'c4') return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => { const f = { o: new V3(0, 0, 0.03), u: X_, v: Y_, a: Z_ }; return solve(HOLDS.c4, new Shape(f, measure(o.gun, left, f, -0.1, 0.02, 10, [-0.095, 0.095, -0.06, 0.05], MOVING(ud))), f.o, I); } }];
   const rx = o.tilt || 0, fr = { o: pos, ...upright(rx) }, basis = new M4().makeBasis(fr.u, fr.a, fr.v);
   const gr = ud.grip;
-  const spin = !left && SPIN[o.id] && (o.hold === 'gun' || o.hold === 'knife') ? [{ key: 'spin', solve: () => ({ ...solve({ ...HOLDS.spin, thread: o.hold === 'knife' ? ud.pivot : new V3(...SPIN[o.id].pivot) }, null, new V3(), I) }) }] : [];
+  const spin = !left && spinFor(o.id) && (o.hold === 'gun' || o.hold === 'knife') ? [{ key: 'spin', solve: () => ({ ...solve({ ...HOLDS.spin, thread: o.hold === 'knife' ? ud.pivot : new V3(...spinFor(o.id).pivot) }, null, new V3(), I) }) }] : [];
   return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => {
     let H = HOLDS[o.hold === 'gun' && ud.dual ? 'lone' : o.hold] || HOLDS.post, cut;
     if (gr) {
@@ -650,8 +650,6 @@ export function armHolds(vm, k) {
   if (ud.crane) {
     add('cyl', new V3(), HOLDS.cyl, (H) => solve(H, new Shape({ o: new V3(), u: X_, v: Y_, a: Z_ }, same(oval(0.021, 0.021), -0.05, 0.05, 3)), new V3(), I));
     add('shell', new V3(), HOLDS.loader, (H) => pinch(solve(H, null, new V3(), I), new V3(0, 0, 0.021)));
-    // the draw turns the closed cylinder: the hand under the frame, the thumb up its near side on the cylinder
-    add('roll', vm.dGrab.clone(), HOLDS.cyl, (H) => { fresh(gun); const o = mirror(new V3().setFromMatrixPosition(ud.cyl.matrixWorld).applyMatrix4(new M4().copy(gun.matrixWorld).invert()), true).add(new V3(0, 0, -0.03)), f = { o, u: X_, v: Y_, a: Z_ }; return solve(H, new Shape(f, measure(gun, true, f, -0.05, 0.01, 11, [-0.05, 0.05, -0.05, 0.04], MOVING(ud))), o, I); });
   }
   else if (k === 'shotgun' && !ud.mag) add('shell', new V3(), HOLDS.shell, (H) => pinch(solve(H, null, new V3(), I), new V3()));
   const ds = vm.drawStyle, G = vm.dGrab.clone(), bolt = ud.bolt;
@@ -707,7 +705,7 @@ function movesOf(vm, kind) {
     E = T = [...(rel === 'hk' && ud.bolt ? [['l0', 'rack']] : []), ['g', 'mag'], ...b0, home];
   }
   const up = vm.racks || vm.drawStyle === 'hk';   // (these come up with the hand on the handle)
-  return { E, T, up: up ? 'rack' : 'fore', D: up ? [home] : vm.DT._b0 !== undefined && !vm.boltHand ? [['b0', ud.crane ? 'roll' : 'rack'], home] : [] };
+  return { E, T, up: up ? 'rack' : 'fore', D: up ? [home] : vm.DT._b0 !== undefined && !vm.boltHand ? [['b0', 'rack'], home] : [] };
 }
 // The hold it is in or on its way to. From one side of the gun to the other it goes round it: half closed, out on the near side ('way')
 export const WAY = { lead: 0.05, till: 0.45, rate: 14, turn: 22, up: 0.03, down: 0.02 };
@@ -766,14 +764,14 @@ export function liveArms(vm, kind, dt) {
   if (r) {
     if (tk) vm.rh.updateWorldMatrix(true, false);
     const far = tk && vm.tw.elbow ? vm.rh.localToWorld(_v2.copy(r.hand.position)).addScaledVector(vm.tw.elbow, 0.3) : null;   // the elbow of a finger spin
-    if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk ? WRIST : undefined);
+    if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk || vm.dual || k >= 0 && ud?.crane ? WRIST : undefined);
     else if (vm.ks) {   // the way the forearm goes is part of the pose, in gun space (no lag: a slash is over in a tenth of a second)
       const a = _p.copy(vm.ks.cur.a);
       vm.rh.updateWorldMatrix(true, false); a.transformDirection(vm.gun.matrixWorld); if (tk) a.lerp(vm.tw.elbow, tk).normalize();
       r.aimed = false; r.aim(vm.rh.localToWorld(_v.copy(r.hand.position)).addScaledVector(a, 0.2), SHOULDER[0], 0, 0.61);   // (0.61: a wrist's limit, 35 deg)
     }
   }
-  if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18, kind === 'pistol' && !vm.dual ? WRIST : (k >= 0 || vm.drawLive) && !vm.dual ? k >= 0 && vm.magDirV.y > 0.3 || vm.rackHigh && !(k <= vm.TE._b0 && k >= 0) ? 0.95 : 0.7 : vm.inspT >= 0 && !vm.dual ? 0.6 : undefined);   // (0.7: 40 deg, with a magazine in it too; more over a magazine on top, or the arm fills the screen)
+  if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18, kind === 'pistol' ? WRIST : (k >= 0 || vm.drawLive) && !vm.dual ? k >= 0 && vm.magDirV.y > 0.3 || vm.rackHigh && !(k <= vm.TE._b0 && k >= 0) ? 0.95 : 0.7 : vm.inspT >= 0 && !vm.dual ? 0.6 : undefined);   // (0.7: 40 deg, with a magazine in it too; more over a magazine on top, or the arm fills the screen)
 }
 // bolt action: the shooting hand works it (after a shot, on the draw, at the end of a reload), the support hand (p) stays on
 function boltHand(vm, B, r, p, dt) {

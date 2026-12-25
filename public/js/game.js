@@ -1491,7 +1491,7 @@ export class Game {
           // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
           if (e.ap) { this.hitP = Math.min(HIT_PUNCH.sum, this.hitP + e.ap[0]); this.hitY += e.ap[1]; }
           if (e.tg) { this.tagUntil = t + TAG.time; this.body.vx *= TAG.cut; this.body.vz *= TAG.cut; }
-        } else if (e.part === 'head') this.sfx.headshot(this.posOf(e.v));
+        } else if (e.part === 'head') { if (e.a === this.myId) this.sfx.myHeadshot(); else this.sfx.headshot(this.posOf(e.v)); }
         break;
       }
       case 'kill': {

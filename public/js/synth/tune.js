@@ -1,4 +1,4 @@
-// Fine tuning of single sounds, made by ear: name -> { low, body, crack, mech, tail: dB per role, len: factor on the decays, loud: dB }.
+// Fine tuning of single sounds, made by ear: name -> { low, body, crack, mech, tail: dB per role, len: factor on the decays, loud: dB; dink: pitch, a factor too }.
 export const TUNE = {
   'gun.glock': { low: -2, body: -3, crack: 7, tail: -14, len: 0.707, loud: -3 },
   'gun.usp': { low: 8, crack: 2, tail: -6, len: 0.749, loud: -4 },
@@ -31,6 +31,7 @@ export const TUNE = {
   'knife.flesh': { low: 3, body: 6, crack: -6, mech: -3, tail: -6 },
   knifeflip: { low: -3, body: 6, mech: 3, len: 1.414 },
   knifecatch: { low: -8, body: 3, crack: 7, mech: 10, tail: 2, len: 0.841, loud: -4 },
+  dink: { pitch: 0.74, len: 1.46, low: 5, body: 2, crack: -7, tail: 3, loud: -3.5 },
   bounce: { tail: -2 },
   fizzle: { crack: 3, tail: 5, len: 1.682 },
 };
