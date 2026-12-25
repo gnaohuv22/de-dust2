@@ -388,7 +388,7 @@ export class Game {
       case 'Digit5': this.setSlot(5); break;
       case 'KeyQ': this.setSlot(this.hasSlot(this.lastSlot) ? this.lastSlot : 3); break;
       case 'KeyR': if (!this.defuseLocked()) this.rs++; break;   // (no reload is started while the defuse is held)
-      case 'KeyG': this.ds++; break;
+      case 'KeyG': if (this.dm()) this.hud.notice('No weapon drops in Deathmatch', this.time); else this.ds++; break;
       case 'KeyE': this.useHeld = true; this.us++; break;
       case 'KeyY': case 'Enter': this.openChat(); break;
       case 'KeyJ': this.requestDrop(); break;
@@ -475,6 +475,7 @@ export class Game {
   requestDrop() {
     const me = this.me;
     if (!me || !me.alive) return;
+    if (this.dm()) { this.hud.notice('No weapon drops in Deathmatch', this.time); return; }
     if (me.i1) { this.hud.notice('You already have a primary', this.time); return; }
     this.conn.send({ t: 'dropreq', w: this.prefPrimary || undefined });
   }
@@ -925,7 +926,7 @@ export class Game {
       // when the hitbox switches: the visible head is off the hittable one for ~15 ms (one frame) instead of ~70 ms
       const ca = iv ? this.conn.view.crouchAt(p.id, 0.008) : null;
       if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
-      m.setWeapon(p.w);
+      m.setWeapon(p.w); m.setSafe(p.alive && p.im > 0);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, primed: p.pr, hp: p.hp });
       if (m.label && p.team === me.team && !this.dm()) m.setInfo(gearText(p), p.alive ? p.hp : 0);
       if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
@@ -1224,6 +1225,7 @@ export class Game {
     const site = this.inSite();
     const dm = this.dm(), buyLeft = dm ? (me.bl || 0) : s.buyLeft;   // (Deathmatch: own timer from the spawn, anywhere on the map)
     const canBuy = me.alive && buyLeft > 0 && (dm || s.phase === 'freeze' || inBuyZone(me.team, this.body.x, this.body.z));
+    hud.protect(me.alive ? me.im || 0 : 0, me.ie);
     let hint = '';
     // once per plant, when the fuse hits 10 s: a short red banner for everyone (the clock keeps pulsing after it)
     if (s.phase === 'live' && s.bomb && s.bomb.st === 'planted' && s.bomb.left <= 10 && !this.c4Warned) {
@@ -1243,7 +1245,7 @@ export class Game {
       }
     }
     if (s.phase === 'freeze' && me.alive) hint = 'Press B to buy';
-    if (canBuy && me.alive && !me.i1 && me.money < 2700) hint += ' · J to ask for a drop';
+    if (canBuy && !dm && me.alive && !me.i1 && me.money < 2700) hint += ' · J to ask for a drop';
     if (document.pointerLockElement !== this.canvas && !this.ui && !this.touch.active) hint = 'Click to play';
     hud.hint(this.touch.hint(hint));
     if (me.pl >= 0) hud.progress('Planting the bomb…', me.pl);

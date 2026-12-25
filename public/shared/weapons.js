@@ -350,7 +350,7 @@ export function moveSpeed(W, scoped) {
 }
 
 // Deathmatch phases: the match clock is split into four equal parts, each unlocking more guns (everything is free in a
-// Deathmatch). Grenades and gear are always on. dmAllowed(id, phase): may this gun be bought in that phase?
+// Deathmatch). Guns only: no grenades. dmAllowed(id, phase): may this weapon be bought in that phase?
 export const DM_PHASES = [
   { name: 'Pistols', note: 'pistols only' },
   { name: 'Light guns', note: 'SMGs and the R8 Revolver' },
@@ -360,7 +360,8 @@ export const DM_PHASES = [
 const DM_MEDIUM = new Set(['ssg08', 'galil', 'famas']);
 export function dmAllowed(id, phase) {
   const W = WEAPONS[id];
-  if (!W || W.type === 'grenade' || W.melee) return true;   // (grenades, the knife; gear is not in WEAPONS)
+  if (!W || W.melee) return true;   // (the knife; gear is not in WEAPONS)
+  if (W.type === 'grenade') return false;
   if (phase >= 3) return true;
   if (W.type === 'pistol') return id !== 'revolver' || phase >= 1;
   if (W.type === 'smg') return phase >= 1;

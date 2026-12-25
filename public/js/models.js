@@ -1177,6 +1177,9 @@ function bodyMaterial(rim) {
   return m;
 }
 const bodyMats = { T: bodyMaterial('#ffb066'), CT: bodyMaterial('#8fc4ff') };
+// the same, glowing: a player under spawn protection (emissive is only a uniform, no second shader to compile)
+const safeMats = { T: bodyMaterial('#ffb066'), CT: bodyMaterial('#8fc4ff') };
+for (const k in safeMats) safeMats[k].emissive.set('#5f8f9c');
 const partCache = new Map();
 const _pm = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _pe = new THREE.Euler(), _pp = new THREE.Vector3(), _p1 = new THREE.Vector3(1, 1, 1), _pc = new THREE.Color();
 // a closed, smooth-shaded skin over horizontal rings [y, half-width, half-depth, z of the centre = 0], bottom to top;
@@ -1410,8 +1413,9 @@ export class PlayerModel {
     if (showName) this.setInfo('', 100);
   }
   build(team) {
+    this.skin = []; this.safe = false;
     const part = (geo, parent, x = 0, y = 0, z = 0) => {
-      const m = new THREE.Mesh(geo, bodyMats[team]);
+      const m = new THREE.Mesh(geo, bodyMats[team]); this.skin.push(m);
       m.position.set(x, y, z); m.castShadow = true; parent.add(m);
       return m;
     };
@@ -1448,6 +1452,11 @@ export class PlayerModel {
       this.torso.add(c);
     }
     if (this.c4back) this.c4back.visible = show;
+  }
+  setSafe(on) {   // spawn protection
+    if (on === this.safe) return;
+    this.safe = on;
+    for (const m of this.skin) m.material = (on ? safeMats : bodyMats)[this.team];
   }
   // teammate label: name, what they bought (gun / armour / kit) and a health bar
   setInfo(gear, hp) {

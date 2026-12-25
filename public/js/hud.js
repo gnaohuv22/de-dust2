@@ -107,7 +107,7 @@ export class Hud {
     if (now > this.moneyDeltaUntil && this.moneyDeltaUntil !== -1) { $('moneyDelta').textContent = ''; this.moneyDeltaUntil = -1; }
     this.lastMoney = me.money;
     setText('money', me.money);
-    this.ammo(me, cur);
+    this.ammo(me, cur, !!snap.cfg && snap.cfg.mode === 'dm');
     const ic = [];
     if (me.c4) ic.push('<span class="c4">C4</span>');
     if (me.defuser) ic.push('<span class="kit">DEFUSE KIT</span>');
@@ -147,12 +147,12 @@ export class Hud {
   }
 
   // ammo panel: big mag count, reserve, a row of rounds and a reload bar
-  ammo(me, cur) {
+  ammo(me, cur, endless = false) {   // endless: the spare ammo never runs out (Deathmatch)
     const W = WEAPONS[cur.wid] || {};
     const mag = me.w === cur.wid ? me.mag : (cur.slot === 1 && me.i1 ? me.i1[1] : cur.slot === 2 && me.i2 ? me.i2[1] : 0);
     const res = me.w === cur.wid ? me.res : (cur.slot === 1 && me.i1 ? me.i1[2] : cur.slot === 2 && me.i2 ? me.i2[2] : 0);
     const reloading = me.rl >= 0 && me.w === cur.wid;
-    const key = [cur.wid, mag, res, reloading, cur.slot === 4 && me.g ? me.g[cur.wid] : 0, cur.burst].join('|');
+    const key = [cur.wid, mag, res, reloading, cur.slot === 4 && me.g ? me.g[cur.wid] : 0, cur.burst, endless].join('|');
     setWidth('reloadBar', reloading ? Math.min(100, me.rl * 100).toFixed(1) + '%' : '0%');
     $('ammoBox').classList.toggle('reloading', reloading);
     if (key === this.ammoKey) return;
@@ -164,7 +164,7 @@ export class Hud {
     fm.className = label ? (W.burst ? 'sw' : '') + (cur.burst ? ' burst' : '') : 'hidden';
     fm.title = W.burst ? 'RMB: switch fire mode' : '';
     if (W.mag) {
-      $('ammo').innerHTML = `<span class="${mag <= W.mag * 0.25 ? 'lowammo' : ''}">${mag}</span><small> / ${spareAmmo(W, res)}${W.shells ? '' : ' mag'}</small>`;
+      $('ammo').innerHTML = `<span class="${mag <= W.mag * 0.25 ? 'lowammo' : ''}">${mag}</span><small> / ${endless ? '∞' : spareAmmo(W, res) + (W.shells ? '' : ' mag')}</small>`;
       const n = Math.min(W.mag, 40), filled = Math.round(mag / W.mag * n);
       let h = '';
       for (let i = 0; i < n; i++) h += `<i class="${i < filled ? '' : 'e'}"></i>`;
@@ -183,6 +183,13 @@ export class Hud {
   tick(now) {
     if (this.centerOn && now > this.centerUntil) { $('center').innerHTML = ''; this.centerOn = false; }
     if (this.noticeUntil && now > this.noticeUntil) { $('notice').style.opacity = 0; this.noticeUntil = 0; }
+  }
+  // spawn protection: s = seconds left (0 = none), ending = the player has moved, turned or shot
+  protect(s, ending) {
+    setClass('prot', 'hidden', !(s > 0));
+    if (!(s > 0)) return;
+    setClass('prot', 'ending', !!ending);
+    setText('protT', s > 1 ? Math.ceil(s) : s.toFixed(1));
   }
   hint(text) { if (shown.get('hint') !== text) { shown.set('hint', text); $('hint').textContent = text; } }
   progress(label, frac) {
@@ -557,7 +564,9 @@ export class Hud {
     grid.innerHTML = '';
     const nadeTotal = me.g ? Object.values(me.g).reduce((a, b) => a + b, 0) : 0;
     this.buyLists = [];
-    BUY_MENU.forEach((cat, ci) => {
+    const menu = dmPh < 0 ? BUY_MENU : BUY_MENU.filter(c => c.cat !== 'Grenades');   // (Deathmatch: guns only)
+    grid.style.gridTemplateColumns = `repeat(${menu.length}, minmax(0, 1fr))`;
+    menu.forEach((cat, ci) => {
       const col = document.createElement('div'); col.className = 'buyCat' + (this.buyCat === ci ? ' sel' : '');
       col.innerHTML = `<h3><b>${ci + 1}</b>${cat.cat}</h3>`;
       const list = [];

@@ -3,7 +3,7 @@
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
-import { PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { wrapAngle, PHYS, TAG, tagMul, moveBody, canStand, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels } from './map-mesh.js';
 import { PROPS } from './props.js';
@@ -21,8 +21,11 @@ export const DEFAULTS = {
   penetration: true,             // bullets go through thin cover (wallbangs); false = every obstacle stops them
   // mode 'dm' = Deathmatch, free-for-all: 5 CT + 5 T but everyone shoots everyone (each side still buys its own gear, all of
   // it free; the clock is split in four phases that unlock more guns: pistols, light, medium, heavy: DM_PHASES), no bomb and no rounds: a dead player respawns after dmRespawn s at a spawn
-  // point away from the others, may buy for dmBuyTime s after each spawn (anywhere), and the match runs dmTime s: most kills wins
+  // point away from the others, may buy for dmBuyTime s after each spawn (anywhere), and the match runs dmTime s: most kills wins.
+  // Guns only: no grenades, and no gun ever lies on the floor (none dropped on death, by G or when another one is bought);
+  // the spare ammo never runs out, but guns still have to be reloaded
   mode: 'classic', dmTime: 600, dmRespawn: 2, dmBuyTime: 15, dmFreeze: 5,
+  dmProtect: 10, dmProtectEnd: 0.5,   // spawn protection: no damage for up to dmProtect s; it ends dmProtectEnd s after the player moves, turns or shoots
 };
 export const MODES = ['classic', 'dm'];
 
@@ -218,6 +221,7 @@ export class Sim {
     }
     p.alive = true; p.hp = 100; p.c4 = false; p.bought = [];   // purchase log: what can still be refunded
     p.spawnT = this.time; p.respawnAt = 0;
+    p.prot = this.dm() ? { until: this.time + this.cfg.dmProtect, ends: false, base: null } : null;
     if (this.dm()) { p.armor = 100; p.helmet = true; this.dmGiveKit(p); }   // (Deathmatch: every spawn comes with kevlar + helmet and the last chosen loadout)
     const [x, z] = spot;
     p.pos = { x, y: groundAt(x, z, PHYS.radius, heightAt(x, z)), z };
@@ -399,6 +403,7 @@ export class Sim {
 
   applyInput(p, m) {
     const num = (v, d = 0) => (typeof v === 'number' && isFinite(v) ? v : d);
+    p.ackSeq = m.ss;   // (the life this input belongs to)
     if (m.ss === p.spawnSeq && p.alive && this.phase !== 'freeze' && Array.isArray(m.p)) {
       p.pos.x = num(m.p[0], p.pos.x); p.pos.y = num(m.p[1], p.pos.y); p.pos.z = num(m.p[2], p.pos.z);
       if (Array.isArray(m.v)) { p.vel.x = num(m.v[0]); p.vel.y = num(m.v[1]); p.vel.z = num(m.v[2]); }
@@ -440,6 +445,19 @@ export class Sim {
   // are a and b enemies? (Deathmatch: anyone else is)
   foe(a, b) { return a !== b && (a.team !== b.team || this.cfg.mode === 'dm'); }
 
+  // Deathmatch spawn protection (p.prot: until = when it runs out, ends = the player has acted, base = how it stood at first)
+  immune(p) { return !!p.prot && this.time < p.prot.until; }
+  updateProtect(p) {
+    const S = p.prot, c = p.ctl;
+    if (!S) return;
+    if (this.time >= S.until) { p.prot = null; return; }
+    if (S.ends || this.phase !== 'live' || (!p.brain && p.ackSeq !== p.spawnSeq)) return;   // (a human: only from the first input of this life on, the ones before still carry the old view)
+    const B = S.base || (S.base = { yaw: p.yaw, pitch: p.pitch, fs: c.fs, as: c.as }), W = WEAPONS[this.curWeaponId(p)];
+    const turned = Math.hypot(wrapAngle(p.yaw - B.yaw), p.pitch - B.pitch) > 0.05;   // (3 degrees: a nudge of the mouse does not count)
+    const shot = c.fire || c.fs !== B.fs || ((W.melee || W.revolver) && (c.alt || c.as !== B.as));
+    if (turned || shot || Math.hypot(p.vel.x, p.vel.z) > 0.5 || p.vel.y > 1) { S.ends = true; S.until = Math.min(S.until, this.time + this.cfg.dmProtectEnd); }
+  }
+
   canBuy(p) {
     if (!p.alive) return false;
     if (this.dm()) return (this.phase === 'freeze' || this.phase === 'live') && this.time - (p.spawnT || 0) <= this.cfg.dmBuyTime;   // (anywhere, for a while after each spawn)
@@ -451,28 +469,28 @@ export class Sim {
   buy(p, item) {
     if (!this.canBuy(p)) return false;
     const W = Object.hasOwn(WEAPONS, item) ? WEAPONS[item] : null, E = Object.hasOwn(EQUIPMENT, item) ? EQUIPMENT[item] : null;   // own keys only: 'toString' etc. must not be buyable
+    if (W && this.dm() && !dmAllowed(item, this.dmPhase())) return false;   // (Deathmatch: not unlocked yet, or a grenade)
     if (W && W.type === 'grenade') {
       if (W.team && W.team !== p.team) return false;
       const have = p.nades[item] || 0;
-      const cost = this.dm() ? 0 : W.price;   // (Deathmatch: free)
+      const cost = W.price;
       if (p.money < cost || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
       if (W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)) return false;
       p.nades[item] = have + 1;
       p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost });
       if (!p.nadeSel) p.nadeSel = item;
       this.emit({ type: 'buy', id: p.id, item, slot: 0 });
-      this.dmKeepKit(p);
       return true;
     }
     if (W && W.price) {
       if (W.team && W.team !== p.team) return false;
-      if (this.dm() && !dmAllowed(item, this.dmPhase())) return false;   // (Deathmatch: not unlocked yet)
       const cost = this.dm() ? 0 : W.price;
       if (p.money < cost) return false;
       const cur = p.inv[W.slot];
       if (cur && cur.id === item) return false;
       let prevDrop = null;
-      if (cur) { this.dropItem(p, W.slot, 0.6); prevDrop = this.drops.find(d => d.ws === cur) || null; }
+      if (cur && this.dm()) { if (p.slot === W.slot) p.slot = 3; }   // (the old gun is gone, not on the floor; slot 3: so that switchTo draws the new one)
+      else if (cur) { this.dropItem(p, W.slot, 0.6); prevDrop = this.drops.find(d => d.ws === cur) || null; }
       const ws = p.inv[W.slot] = newWeapon(item);
       p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, ws, prev: cur || null, prevDrop });
       this.switchTo(p, W.slot);
@@ -498,16 +516,12 @@ export class Sim {
   dmKeepKit(p) {
     if (!this.dm()) return;
     const T = p.team, i2 = p.inv[2] && p.inv[2].id;
-    p.dmKit = { 1: p.inv[1] ? p.inv[1].id : null, 2: i2 && i2 !== defaultPistol(T) ? i2 : null, nades: { ...p.nades }, team: T };
+    p.dmKit = { 1: p.inv[1] ? p.inv[1].id : null, 2: i2 && i2 !== defaultPistol(T) ? i2 : null, team: T };
   }
   dmGiveKit(p) {
     const K = p.dmKit, ph = this.dmPhase();
     if (!K || K.team !== p.team) return;   // (a side switch: the old side's guns are not ours)
     for (const s of [1, 2]) if (K[s] && dmAllowed(K[s], ph)) p.inv[s] = newWeapon(K[s]);
-    p.nades = {};
-    let n = 0;
-    for (const [id, c] of Object.entries(K.nades)) { const k = Math.min(c, MAX_GRENADES - n); if (k > 0) { p.nades[id] = k; n += k; } }
-    p.nadeSel = this.pickNade(p);
     p.slot = p.inv[1] ? 1 : 2;
   }
 
@@ -524,10 +538,10 @@ export class Sim {
       if (!(p.nades[p.nadeSel] > 0)) p.nadeSel = this.pickNade(p);
     } else if (W) {
       // only the very gun that was bought, unused (a fired or reloaded gun can't be cashed in for fresh ammo), and
-      // only if the gun it replaced is still on the floor to take back (no duplicating the default pistol)
+      // only if the gun it replaced is still on the floor to take back (no duplicating the default pistol; Deathmatch: it just comes back)
       const cur = p.inv[W.slot];
       if (!cur || cur !== b.ws || cur.mag !== (W.mag ?? 0) || cur.reserve !== (W.reserve ?? 0)) return false;
-      if (b.prev) {
+      if (b.prev && !this.dm()) {
         const di = this.drops.indexOf(b.prevDrop);
         if (di < 0) return false;
         this.drops.splice(di, 1);
@@ -571,7 +585,7 @@ export class Sim {
   // and afford the gun (w = the requester's preferred primary, else the team's rifle) buys it and drops it at the
   // requester's feet (reserved for them, buyDrop). Team-only chat lines say who asked and who answered.
   requestDrop(p, w) {
-    if (!p.alive || p.inv[1] || !this.canBuy(p)) return;
+    if (this.dm() || !p.alive || p.inv[1] || !this.canBuy(p)) return;
     if (this.time < (p.dropReqUntil || 0)) return;
     p.dropReqUntil = this.time + 3;
     const W0 = Object.hasOwn(WEAPONS, w || '') ? WEAPONS[w] : null;
@@ -654,6 +668,7 @@ export class Sim {
 
     if (p.reloadEnd && t >= p.reloadEnd) {
       [ws.mag, ws.reserve] = reloaded(W, ws); p.reloadEnd = 0;
+      if (this.dm()) ws.reserve = W.reserve;   // (Deathmatch: the spare ammo never runs out)
     }
     if (c.rs !== p.done.rs) { p.done.rs = c.rs; if (!dlock) this.startReload(p); }
     if (c.ds !== p.done.ds) {
@@ -1061,7 +1076,7 @@ export class Sim {
   // kind: undefined = bullet, 'wb' (bullet through a wall), 'knife', 'he', 'fire'. Bullets, knives and HE blasts tag
   // (slow) and aim-punch the victim, armour halves the punch; fire ticks only burn.
   damage(v, a, dmg, part, W, dir, kind, sm = false) {
-    if (!v || !v.alive) return;
+    if (!v || !v.alive || this.immune(v)) return;
     // (bullets: raw damage per hit part, a shotgun's pellets can land on several; armour covers each part on its own)
     const parts = typeof dmg === 'object' ? dmg : { [part]: dmg };
     let d = 0, soak = 0, armored = false;
@@ -1118,6 +1133,7 @@ export class Sim {
   }
 
   dropItem(p, slot, throwDist) {
+    if (this.dm()) return;   // (Deathmatch: nothing is ever dropped)
     let x = p.pos.x, z = p.pos.z;
     if (throwDist > 0) {
       const f = dirFromAngles(p.yaw, 0);
@@ -1339,6 +1355,7 @@ export class Sim {
         p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam;
       }
       if (p.pos.y < -20) { this.kill(p, null, 'world', false); continue; }
+      this.updateProtect(p);
       this.updateFall(p);
       if (!p.alive) continue;
       const wasPlanting = p.planting;
@@ -1359,7 +1376,7 @@ export class Sim {
     if (p.wasAir) {
       p.wasAir = false;
       const dmg = fallDamage(fallSpeed(p.airTop - p.pos.y));
-      if (dmg > 0) {
+      if (dmg > 0 && !this.immune(p)) {
         const lost = Math.min(dmg, p.hp);
         p.hp -= dmg;
         this.emit({ type: 'hit', a: 0, v: p.id, d: dmg, ad: lost, part: 'legs', hp: Math.max(0, p.hp), dir: null, k: 'fall' });
@@ -1380,6 +1397,7 @@ export class Sim {
         dr: p.dmgRound, adr: Math.round(p.dmgTotal / Math.max(1, p.rounds)), hk: p.hsKills,
         defuser: p.defuser, money: p.money, kills: p.kills, deaths: p.deaths, ss: p.spawnSeq,
         ...(this.dm() && p.alive ? { bl: r2(Math.max(0, (p.spawnT || 0) + this.cfg.dmBuyTime - t)) } : {}),   // (Deathmatch: own buy time left after the spawn)
+        ...(this.dm() ? { im: p.alive && this.immune(p) ? r2(p.prot.until - t) : 0, ie: p.prot && p.prot.ends ? 1 : 0 } : {}),   // (spawn protection: seconds left; ie = running out, the player has acted. Always sent: a delta snapshot cannot take a field away)
         x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), vx: r2(p.vel.x), vz: r2(p.vel.z),
         yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p),
         mag: ws ? ws.mag : 0, res: ws ? ws.reserve : 0,

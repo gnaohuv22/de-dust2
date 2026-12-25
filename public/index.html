@@ -125,6 +125,11 @@
   .kf .sm { color: #b8c4cc; font-style: normal; margin-right: 5px; }   /* kill through a smoke */
   #center { position: absolute; top: 24%; left: 50%; transform: translateX(-50%); font-size: 30px; font-weight: 800; text-align: center; letter-spacing: 1px; }
   #center small { display: block; font-size: 16px; font-weight: 500; color: #ddd; }
+  #prot { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 51; pointer-events: none; white-space: nowrap; text-align: center; padding: 5px 14px; border-radius: 4px; background: rgba(20,44,52,0.85); border: 1px solid #7fc4d6; color: #d9f4fb; font-size: 14px; font-weight: 700; letter-spacing: 0.5px; }
+  #prot small { display: block; font-size: 12px; font-weight: 500; letter-spacing: 0; color: #a9cdd6; }
+  #prot.hidden { display: none; }
+  #prot.ending { border-color: #ff8a5a; color: #ffd0bb; background: rgba(58,26,16,0.85); }
+  #prot.ending small { display: none; }
   #hint { position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); font-size: 16px; color: #ffd27a; }
   #progress { position: absolute; top: 62%; left: 50%; transform: translateX(-50%); width: 300px; height: 14px; background: rgba(0,0,0,0.6); border: 1px solid #aaa; }
   #progress > div { height: 100%; background: #e9b44c; width: 0%; }
@@ -692,6 +697,7 @@
 </div>
 
 <!-- Buy menu -->
+<div id="prot" class="hidden">SPAWN PROTECTION <span id="protT"></span><small>ends when you move, turn or shoot</small></div>
 <div id="buyMenu" class="overlay hidden">
   <div class="panel">
     <div class="row" style="justify-content:space-between"><h1 style="font-size:26px">BUY MENU</h1><div style="display:flex;align-items:baseline;gap:22px"><div style="font-size:22px;color:#8ee07a;font-variant-numeric:tabular-nums">$<span id="buyMoney"></span></div><div id="buyTimerBox"><span id="buyTimer">-</span></div></div></div>

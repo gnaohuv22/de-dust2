@@ -7271,7 +7271,7 @@ export class Bot {
 
   // -------------------------------------------------------------- buying
   // ---- Deathmatch (sim.cfg.mode 'dm', free-for-all)
-  // own side's gear only, the normal prices: the best gun the money buys, then armour, then a grenade or two
+  // own side's gear only: a gun of the phase, a better pistol, armour (guns only: no grenades in this mode)
   dmBuy() {   // (everything is free; the phase decides what is unlocked: sim.dmPhase)
     const p = this.p, sim = this.sim, T = p.team === 'T', ph = sim.dmPhase();
     const pick = (a) => a[Math.floor(Math.random() * a.length)];
@@ -7284,9 +7284,8 @@ export class Bot {
     const pistol = ph >= 1 && Math.random() < 0.35 ? 'revolver' : pick(own(['deagle', 'deagle', 'p250', 'tec9', 'fiveseven', 'cz75']));
     if (!p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp')) sim.buy(p, pistol);
     sim.buy(p, 'helmet');
-    sim.buy(p, 'flashbang'); sim.buy(p, 'hegrenade');
   }
-  // hunt: the enemy last seen (a few s), a shot / grenade heard, a gun worth taking on the floor, else roam the map's lanes
+  // hunt: the enemy last seen (a few s), a shot heard, else roam the map's lanes
   dmGoal() {
     const p = this.p, sim = this.sim, t = sim.time;
     if (this.lastSeenPos && t - this.lastSeen < 4) {
@@ -7294,8 +7293,6 @@ export class Bot {
       if (Math.hypot(L.x - p.pos.x, L.z - p.pos.z) > 2) return { goal: [L.x, L.z], mode: 'move', tol: 1.5, look: [L.x, L.z] };
     }
     if (this.alert && t < this.alertUntil + 3 && Math.hypot(this.alert.x - p.pos.x, this.alert.z - p.pos.z) > 3) return { goal: [this.alert.x, this.alert.z], mode: 'move', tol: 2, look: [this.alert.x, this.alert.z] };
-    const pk = this.pickupGoal();
-    if (pk) return pk;
     let R = this.dmRoam;
     if (!R || R.seq !== p.spawnSeq || t > R.until || Math.hypot(R.pt[0] - p.pos.x, R.pt[1] - p.pos.z) < 3) {
       sim.dmSpot(p);   // (builds sim.dmSpots once)
@@ -7548,7 +7545,7 @@ export class Bot {
     let best = null, bestScore = Infinity;
     const nY = BOT_TUNING.legAim && BOT_TUNING.aimVisible && this.sk.tac >= 1 ? 4 : 3;   // (legAim: the feet count as a sighting too)
     for (const q of sim.players.values()) {
-      if (!q.alive || !sim.foe(p, q)) continue;   // (Deathmatch: everyone else)
+      if (!q.alive || !sim.foe(p, q) || (q.prot && !q.prot.ends && sim.immune(q))) continue;   // (Deathmatch: everyone else, but nobody still standing under spawn protection)
       const dx = q.pos.x - eye[0], dz = q.pos.z - eye[2], dist = Math.hypot(dx, dz);
       if (dist > 110 * MK) continue;
       const cosA = (dx * fwd[0] + dz * fwd[2]) / (dist + 1e-6);
