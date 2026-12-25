@@ -5,8 +5,10 @@ import { DM_PHASES, dmAllowed } from './weapons.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
-import { LEGACY_GROW, STEP_HEIGHT, floorLevels } from './map-mesh.js';
+import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
 import { PROPS } from './props.js';
+import { reloadTable, insertTime, shellsFor, SHELL, SHELL_IN } from './reload.js';
+import { LAB_MAX, LAB_DEFAULTS, LabBrain, labGuns, labEquip, labWhole, labPlace, labSpot, labHit, labSnap } from './lab.js';
 import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
 
 const DEG = Math.PI / 180;
@@ -27,7 +29,9 @@ export const DEFAULTS = {
   mode: 'classic', dmTime: 600, dmRespawn: 2, dmBuyTime: 15, dmFreeze: 5,
   dmProtect: 10, dmProtectEnd: 0.5,   // spawn protection: no damage for up to dmProtect s; it ends dmProtectEnd s after the player moves, turns or shoots
 };
-export const MODES = ['classic', 'dm'];
+// mode 'lab' = practice range: no rounds, no C4, everything is free anywhere and at any time (the grenade limits stay), the spare ammo never
+// runs out, whoever dies is back after dmRespawn s with their gear; bots and dummies come only by the player's command (lab.js)
+export const MODES = ['classic', 'dm', 'lab'];
 
 // Round money by match length (a half = maxRounds / 2). A lost round pays lossBase + lossStep x the team's loss count (at most
 // lossMax); the count starts each half at startLosses, goes up by one per loss and down by one per win.
@@ -64,16 +68,25 @@ function smokeDropAt(x, y, z) {
 const propCells = new Set(), nearProp = (x, z) => PROPS.some(p => Math.abs(p.x - x) < 3.2 && Math.abs(p.z - z) < 3.2);
 for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const x = Math.floor(p.x) + i, z = Math.floor(p.z) + k; if (floorLevels(x + 0.5, z + 0.5).some(l => l.material >= 40)) propCells.add(z * SIZE + x); }
 
+// a fresh drop flies from the hands to its resting spot (x, y, z are the resting spot from the start; nobody picks it up before it lands)
+const DROP_TOSS_VY = 3;
+const dropFlightTime = (h) => Math.min(1.2, (DROP_TOSS_VY + Math.sqrt(DROP_TOSS_VY * DROP_TOSS_VY + 2 * PHYS.gravity * Math.max(0, h))) / PHYS.gravity);
 const FIRE_RAYS = [0.35, STEP_HEIGHT + 0.05];   // heights at which flames spread (fireCells)
+
+const newRoundStats = () => ({ spent: 0, nades: 0, hs: 0, knife: 0, smoke: 0, wall: 0 });   // one player's round, for roundFact
 
 export class Sim {
   constructor(opts = {}) {
     this.cfg = { ...DEFAULTS, ...opts };
     if (!MODES.includes(this.cfg.mode)) this.cfg.mode = 'classic';
+    if (this.lab()) this.cfg.startMoney = this.cfg.maxMoney;
+    this.labCfg = { ...LAB_DEFAULTS };
     if (this.dm()) this.cfg.friendlyFire = true;   // (everyone is an enemy: bullets hit anyone)
     this.eco = economyFor(this.cfg.maxRounds);
     this.players = new Map();
     this.events = [];
+    this.lost = { T: 0, CT: 0 };   // players lost this round, by the team they died for
+    this.untold = null;   // the round_end event of this tick, its fact still open (update)
     this.time = 0;
     this.nextId = 1;
     this.phase = 'warmup';
@@ -95,7 +108,7 @@ export class Sim {
   drainEvents() { const e = this.events; this.events = []; return e; }
 
   // ------------------------------------------------------------- players
-  addPlayer({ name, team, bot = false }) {
+  addPlayer({ name, team, bot = false, lab = null }) {
     const id = this.nextId++;
     if (team !== 'T' && team !== 'CT') team = this.autoTeam();
     const p = {
@@ -105,20 +118,21 @@ export class Sim {
       yaw: 0, pitch: 0, crouch: false, walk: false,
       inv: { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') }, c4: false, slot: 2,
       nades: {}, nadeSel: null, primed: 0, primeMode: 0, flashUntil: 0,
-      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, shotInacc: 0, recoilIdx: 0, recoilN: [0, 0], punchP: 0, punchY: 0, lastShot: -9,
+      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, reloadIn: 0, reloadN: 0, reloadEmpty: false, cutReload: false, shotInacc: 0, recoilIdx: 0, recoilN: [0, 0], punchP: 0, punchY: 0, lastShot: -9,
       burstLeft: 0, hammerAt: 0, dualSide: 0,
       ctl: { fire: false, alt: false, fs: 0, as: 0, rs: 0, slot: 2, nt: null, scoped: false, use: false, ds: 0, us: 0 },
       done: { fs: 0, as: 0, rs: 0, ds: 0, us: 0 }, synced: false,
       planting: 0, defusing: 0, kills: 0, deaths: 0, spawnSeq: 0, lastAttacker: 0, deathPos: null,
-      dmgRound: 0, dmgTotal: 0, rounds: 0, knifeAt: 0, lastSlash: -9,
+      dmgRound: 0, dmgTotal: 0, rs: newRoundStats(), rounds: 0, knifeAt: 0, lastSlash: -9,
       // being hit: aim punch (degrees, decays on its own, added to the shot direction and the view) and tagging (slowed until)
       hitP: 0, hitY: 0, tagUntil: 0, hsKills: 0, killsRound: 0,
       airTop: 0, wasAir: false,   // fall damage: highest point since the feet left the ground
     };
-    if (bot) p.brain = new Bot(this, p, this.cfg.difficulty);
+    if (lab) { p.lab = lab; p.brain = new LabBrain(this, p); }
+    else if (bot) p.brain = new Bot(this, p, this.cfg.difficulty);
     this.players.set(id, p);
     this.emit({ type: 'join', id, name: p.name, team, bot });
-    if (this.phase === 'freeze') this.spawn(p, true);
+    if (this.phase === 'freeze' || lab) this.spawn(p, true);
     return p;
   }
 
@@ -146,10 +160,12 @@ export class Sim {
     p.inv = { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') };
     p.slot = 2; p.c4 = false; p.defuser = false; p.nades = {}; p.nadeSel = null;
     this.emit({ type: 'team', id: p.id, team });
+    if (this.lab()) { p.kept = false; for (const q of this.players.values()) if (q.lab) q.team = team === 'T' ? 'CT' : 'T'; return; }   // (still the other side)
     this.fillBots();
   }
 
   fillBots() {
+    if (this.lab()) return;
     for (const team of ['T', 'CT']) {
       const list = [...this.players.values()].filter(p => p.team === team);
       const humans = list.filter(p => !p.bot).length;
@@ -174,31 +190,42 @@ export class Sim {
     this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;
     for (const p of this.players.values()) {
       p.money = this.cfg.startMoney; p.kills = 0; p.deaths = 0; p.dmgTotal = 0; p.rounds = 0; p.hsKills = 0;
-      p.alive = false; p.armor = 0; p.helmet = false; p.defuser = false;
+      p.alive = false; p.armor = 0; p.helmet = false; p.defuser = false; p.kept = false;
     }
     this.emit({ type: 'match_start' });
     this.startRound();
   }
 
+  // One thing about the round for the win panel, picked at random from those worth telling: { k, n, id? } (null: nothing to tell)
+  roundFact(winner) {
+    const all = [...this.players.values()], out = [], won = all.filter(p => p.team === winner);
+    if (won.length > 1 && !this.lost[winner]) out.push({ k: 'flawless', n: won.length });
+    const top = (k, of, least) => { let b = null; for (const p of all) if (of(p) >= least && (!b || of(p) > of(b))) b = p; if (b) out.push({ k, n: of(b), id: b.id }); };
+    top('spent', p => p.rs.spent, 1000); top('nades', p => p.rs.nades, 2); top('hs', p => p.rs.hs, 2); top('dmg', p => p.dmgRound, 100);
+    top('knife', p => p.rs.knife, 1); top('smoke', p => p.rs.smoke, 1); top('wall', p => p.rs.wall, 1);
+    return out.length ? out[Math.floor(Math.random() * out.length)] : null;
+  }
+
   startRound() {
     this.roundNum++;
     this.bomb = null;
+    this.lost = { T: 0, CT: 0 };
     this.tDown = 0;   // Terrorists eliminated by the CTs this round (CT_KILL_BONUS)
     this.drops = [];
     this.nades = []; this.smokes = []; this.fires = [];
     this.phase = 'freeze';
-    this.phaseEnd = this.time + (this.dm() ? this.cfg.dmFreeze : this.cfg.freezeTime);
+    this.phaseEnd = this.time + (this.lab() ? 0 : this.dm() ? this.cfg.dmFreeze : this.cfg.freezeTime);
     this.plan = { site: Math.random() < 0.5 ? 'A' : 'B' };
     const used = { T: 0, CT: 0 };
     const order = { T: shuffle([...SPAWNS.T.keys()]), CT: shuffle([...SPAWNS.CT.keys()]) };
     for (const p of this.players.values()) {
-      p.dmgRound = 0; p.killsRound = 0;
+      p.dmgRound = 0; p.killsRound = 0; p.rs = newRoundStats();
       const k = order[p.team][used[p.team]++ % SPAWNS[p.team].length];
       if (this.dm()) { p.alive = false; p.respawnAt = 0; this.spawn(p, false, this.dmSpot(p)); }   // (a fresh start for everyone, spread over the map)
       else this.spawn(p, false, SPAWNS[p.team][k]);
     }
     const ts = [...this.players.values()].filter(p => p.team === 'T');
-    if (ts.length && !this.dm()) ts[Math.floor(Math.random() * ts.length)].c4 = true;
+    if (ts.length && !this.dm() && !this.lab()) ts[Math.floor(Math.random() * ts.length)].c4 = true;
     this.teamAtStart = { T: ts.length, CT: [...this.players.values()].filter(p => p.team === 'CT').length };
     let ctRole = 0;
     for (const p of this.players.values()) if (p.brain) p.brain.roundStart(p.team === 'CT' ? ctRole++ : 0);
@@ -207,7 +234,12 @@ export class Sim {
 
   spawn(p, late, spot) {
     if (!spot) spot = SPAWNS[p.team][Math.floor(Math.random() * SPAWNS[p.team].length)];
-    if (!p.alive) {
+    if (!p.alive && p.kept) {   // (practice range: back with what they had)
+      p.kept = false; p.primed = 0;
+      for (const s of [1, 2]) if (p.inv[s]) p.inv[s] = { ...newWeapon(p.inv[s].id), burst: p.inv[s].burst };
+      if (p.armor > 0 || p.helmet) p.armor = 100;
+      if (!this.hasSlot(p, p.slot)) p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3;
+    } else if (!p.alive) {
       p.inv = { 1: null, 2: newWeapon(defaultPistol(p.team)), 3: newWeapon('knife') };
       p.armor = 0; p.helmet = false; p.defuser = false; p.nades = {}; p.nadeSel = null;
       p.slot = 2;
@@ -231,7 +263,8 @@ export class Sim {
     p.reloadEnd = 0; p.planting = 0; p.defusing = 0; p.primed = 0; p.flashUntil = 0; p.knifeAt = 0; p.recoilIdx = 0; p.recoilN[0] = p.recoilN[1] = 0; p.punchP = 0; p.punchY = 0; p.shotInacc = 0;
     p.burstLeft = 0; p.hammerAt = 0; p.hitP = 0; p.hitY = 0; p.tagUntil = 0; p.airTop = p.pos.y; p.wasAir = false; p.fireGuard = false; p.dlk = 0;
     p.nextFire = this.time + 0.3;
-    p.pickupRackUntil = 0;
+    p.pickupRackUntil = 0; p.cutReload = false;
+    if (p.lab) { labEquip(this, p, newWeapon); labPlace(p); }
     p.spawnSeq++;
     p.ctl.slot = p.slot;
     if (late && p.brain) p.brain.roundStart(0);
@@ -245,6 +278,7 @@ export class Sim {
   // Money for a player with the reasons, like the CS chat lines ("+$300: Award for ..."): items = [[amount, text], ...].
   // Only humans get the chat event (bots have no chat feed to read)
   award(p, amt, why) {
+    if (this.lab()) return;
     p.money = Math.max(0, Math.min(this.cfg.maxMoney, p.money + amt));
     this.moneyNote(p, [[amt, why]]);
   }
@@ -290,7 +324,7 @@ export class Sim {
       for (const p of this.players.values()) if (p.team === winner && p.killsRound > best) { best = p.killsRound; mvp = p.id; }
     }
     const mp = this.players.get(mvp);
-    this.emit({ type: 'round_end', winner, reason, score: { ...this.score }, mvp, mvpKills: mp ? mp.killsRound : 0, pay });
+    this.emit(this.untold = { type: 'round_end', winner, reason, score: { ...this.score }, mvp, mvpKills: mp ? mp.killsRound : 0, pay, fact: null });
   }
 
   // Match format. Regulation: cfg.maxRounds rounds (MR12 = 24), sides swap at half, first past half wins. A draw goes
@@ -302,7 +336,7 @@ export class Sim {
   halfLen() { return Math.floor(this.periodLen() / 2); }
   roundInPeriod() { return this.roundNum - this.periodStart(); }
   periodWins(team) { return this.score[team] - this.otBase[team]; }
-  pistolRound() { return !this.ot && !this.dm() && (this.roundNum === 1 || this.roundNum === this.halfLen() + 1); }   // OT halves start with $10,000, not a pistol round
+  pistolRound() { return !this.ot && !this.dm() && !this.lab() && (this.roundNum === 1 || this.roundNum === this.halfLen() + 1); }   // OT halves start with $10,000, not a pistol round
   lastRoundOfHalf() { const r = this.roundInPeriod(); return r === this.halfLen() || r === this.periodLen(); }
   matchPoint(team) { return this.periodWins(team) === this.halfLen(); }   // one more round win takes the match
 
@@ -376,7 +410,7 @@ export class Sim {
   }
 
   checkRoundEnd() {
-    if (this.phase !== 'live' || this.dm()) return;   // (Deathmatch: no rounds, the clock ends the match)
+    if (this.phase !== 'live' || this.dm() || this.lab()) return;   // (Deathmatch: no rounds, the clock ends the match)
     const alive = { T: 0, CT: 0 };
     for (const p of this.players.values()) if (p.alive) alive[p.team]++;
     if (this.bomb) {
@@ -420,6 +454,8 @@ export class Sim {
   }
 
   command(p, m) {
+    if (m.c === 'lab') { this.labCommand(p, m); return; }
+    if (this.lab() && !['team', 'restart'].includes(m.c)) return;
     switch (m.c) {
       case 'team': this.setTeam(p, m.team); break;
       case 'quota': this.cfg.quota = Math.max(0, Math.min(10, m.v | 0)); this.fillBots(); break;
@@ -436,6 +472,39 @@ export class Sim {
     this.emit({ type: 'info', text: `${p.name}: ${m.c}${m.v !== undefined ? ' ' + m.v : ''}${m.team ? ' ' + m.team : ''}` });
   }
 
+  // practice range: op 'add' (kind 'bot' or 'dummy', where the player looks), 'del' (the one looked at), 'clear', 'cfg' (move, shoot, w, armor: for all bots)
+  labCommand(p, m) {
+    if (!this.lab() || p.bot) return;
+    const units = [...this.players.values()].filter(q => q.lab), tell = (text) => this.emit({ type: 'lab', id: p.id, text });
+    if (m.op === 'add') {
+      if (!p.alive) return;
+      if (units.length >= LAB_MAX) { tell(`At most ${LAB_MAX} bots and dummies`); return; }
+      const at = labSpot(this, p), dummy = m.kind === 'dummy';
+      if (!at) { tell('No room there'); return; }
+      const no = this.labNo = (this.labNo || 0) + 1;
+      this.addPlayer({ name: dummy ? 'Dummy ' + no : 'BOT ' + BOT_NAMES[this.botNameIdx++ % BOT_NAMES.length], team: p.team === 'T' ? 'CT' : 'T', bot: true, lab: { kind: dummy ? 'dummy' : 'bot', ...at, hit: null, total: 0, hits: 0, downs: 0 } });
+    } else if (m.op === 'del') {
+      const f = dirFromAngles(p.yaw, p.pitch); let best = null, least = 0.12;   // (rad off the crosshair)
+      for (const q of units) {
+        const dx = q.pos.x - p.pos.x, dy = q.pos.y + BODY - p.pos.y - eyeHeight(p.crouch), dz = q.pos.z - p.pos.z, d = Math.hypot(dx, dy, dz) || 1;
+        const off = Math.acos(Math.max(-1, Math.min(1, (dx * f[0] + dy * f[1] + dz * f[2]) / d))) - Math.atan2(0.5, d);
+        if (off < least) { least = off; best = q; }
+      }
+      if (best) this.removePlayer(best.id); else tell('Look at the one to remove');
+    } else if (m.op === 'clear') for (const q of units) this.removePlayer(q.id);
+    else if (m.op === 'reset') for (const q of units) { Object.assign(q.lab, { hit: null, total: 0, hits: 0, downs: 0 }); if (q.lab.kind === 'dummy') labWhole(q); }
+    else if (m.op === 'cfg') {
+      const C = this.labCfg, w = C.w, armor = C.armor;
+      if (['still', 'move'].includes(m.move)) C.move = m.move;
+      if (typeof m.shoot === 'boolean') C.shoot = m.shoot;
+      if (typeof m.armor === 'boolean') C.armor = m.armor;
+      if (labGuns().includes(m.w)) C.w = m.w;
+      if (C.w !== w || C.armor !== armor) for (const q of units) if (q.alive && (q.lab.kind === 'bot' || C.armor !== armor)) labEquip(this, q, newWeapon);
+    }
+  }
+
+  lab() { return this.cfg.mode === 'lab'; }
+  free() { return this.dm() || this.lab(); }   // nothing costs money, and the spare ammo never runs out
   dm() { return this.cfg.mode === 'dm'; }
   // Deathmatch phase 0-3 (pistols, light, medium, heavy): the live clock split in four equal parts
   dmPhase() {
@@ -460,6 +529,7 @@ export class Sim {
 
   canBuy(p) {
     if (!p.alive) return false;
+    if (this.lab()) return !p.lab;
     if (this.dm()) return (this.phase === 'freeze' || this.phase === 'live') && this.time - (p.spawnT || 0) <= this.cfg.dmBuyTime;   // (anywhere, for a while after each spawn)
     if (this.phase === 'freeze') return true;
     if (this.phase !== 'live' || this.time > this.liveStart + this.cfg.buyTime) return false;
@@ -471,20 +541,20 @@ export class Sim {
     const W = Object.hasOwn(WEAPONS, item) ? WEAPONS[item] : null, E = Object.hasOwn(EQUIPMENT, item) ? EQUIPMENT[item] : null;   // own keys only: 'toString' etc. must not be buyable
     if (W && this.dm() && !dmAllowed(item, this.dmPhase())) return false;   // (Deathmatch: not unlocked yet, or a grenade)
     if (W && W.type === 'grenade') {
-      if (W.team && W.team !== p.team) return false;
+      if (W.team && W.team !== p.team && !this.lab()) return false;
       const have = p.nades[item] || 0;
-      const cost = W.price;
+      const cost = this.free() ? 0 : W.price;
       if (p.money < cost || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
       if (W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)) return false;
       p.nades[item] = have + 1;
-      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost });
+      p.money -= cost; p.rs.spent += cost; (p.bought || (p.bought = [])).push({ item, cost });
       if (!p.nadeSel) p.nadeSel = item;
       this.emit({ type: 'buy', id: p.id, item, slot: 0 });
       return true;
     }
     if (W && W.price) {
-      if (W.team && W.team !== p.team) return false;
-      const cost = this.dm() ? 0 : W.price;
+      if (W.team && W.team !== p.team && !this.lab()) return false;
+      const cost = this.free() ? 0 : W.price;
       if (p.money < cost) return false;
       const cur = p.inv[W.slot];
       if (cur && cur.id === item) return false;
@@ -492,7 +562,7 @@ export class Sim {
       if (cur && this.dm()) { if (p.slot === W.slot) p.slot = 3; }   // (the old gun is gone, not on the floor; slot 3: so that switchTo draws the new one)
       else if (cur) { this.dropItem(p, W.slot, 0.6); prevDrop = this.drops.find(d => d.ws === cur) || null; }
       const ws = p.inv[W.slot] = newWeapon(item);
-      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, ws, prev: cur || null, prevDrop });
+      p.money -= cost; p.rs.spent += cost; (p.bought || (p.bought = [])).push({ item, cost, ws, prev: cur || null, prevDrop });
       this.switchTo(p, W.slot);
       p.ctl.slot = W.slot;
     } else if (E) {
@@ -500,9 +570,9 @@ export class Sim {
       if (item === 'kevlar') { if (p.armor >= 100) return false; }
       else if (item === 'helmet') { if (p.armor >= 100 && p.helmet) return false; if (p.armor >= 100) cost = 350; }
       else if (item === 'defuser') { if (p.team !== 'CT' || p.defuser) return false; }
-      if (this.dm()) cost = 0;
+      if (this.free()) cost = 0;
       if (p.money < cost) return false;
-      p.money -= cost; (p.bought || (p.bought = [])).push({ item, cost, armor: p.armor, helmet: p.helmet });
+      p.money -= cost; p.rs.spent += cost; (p.bought || (p.bought = [])).push({ item, cost, armor: p.armor, helmet: p.helmet });
       if (item === 'kevlar') p.armor = 100;
       if (item === 'helmet') { p.armor = 100; p.helmet = true; }
       if (item === 'defuser') p.defuser = true;
@@ -561,7 +631,7 @@ export class Sim {
       }
       else return false;
     }
-    p.money = Math.min(this.cfg.maxMoney, p.money + b.cost);
+    p.money = Math.min(this.cfg.maxMoney, p.money + b.cost);  p.rs.spent -= b.cost;
     p.bought.splice(k, 1);
     this.emit({ type: 'sell', id: p.id, item });
     this.dmKeepKit(p);
@@ -573,7 +643,7 @@ export class Sim {
     const W = WEAPONS[item];
     if (!W || !W.price || W.type === 'grenade' || !mate || mate.team !== p.team || !mate.alive) return false;
     if (!this.canBuy(p) || (W.team && W.team !== p.team) || p.money < W.price) return false;
-    p.money -= W.price;
+    p.money -= W.price; p.rs.spent += W.price;
     const d = { id: this.nextDropId++, kind: 'gun', w: item, ws: newWeapon(item), x: mate.pos.x, y: standHeight(mate.pos.x, mate.pos.z, mate.pos.y), z: mate.pos.z, noPick: p.id, noPickUntil: this.time + 5, forId: mate.id, forUntil: this.time + 4 };
     this.drops.push(d);
     if (this.drops.length > 40) this.drops.shift();
@@ -585,7 +655,7 @@ export class Sim {
   // and afford the gun (w = the requester's preferred primary, else the team's rifle) buys it and drops it at the
   // requester's feet (reserved for them, buyDrop). Team-only chat lines say who asked and who answered.
   requestDrop(p, w) {
-    if (this.dm() || !p.alive || p.inv[1] || !this.canBuy(p)) return;
+    if (this.free() || !p.alive || p.inv[1] || !this.canBuy(p)) return;
     if (this.time < (p.dropReqUntil || 0)) return;
     p.dropReqUntil = this.time + 3;
     const W0 = Object.hasOwn(WEAPONS, w || '') ? WEAPONS[w] : null;
@@ -615,7 +685,7 @@ export class Sim {
     if (slot === p.slot && !pickup) return;
     if (!this.hasSlot(p, slot)) return;
     p.slot = slot;
-    p.reloadEnd = 0; p.planting = 0; p.primed = 0; p.burstLeft = 0; p.hammerAt = 0;
+    p.cutReload = false; p.reloadEnd = 0; p.planting = 0; p.primed = 0; p.burstLeft = 0; p.hammerAt = 0;
     if (slot === 4) p.nadeSel = this.pickNade(p, p.ctl.nt || p.nadeSel);
     const id = this.curWeaponId(p);
     const ready = this.time + (WEAPONS[id].deploy || 0.5);
@@ -635,8 +705,10 @@ export class Sim {
     const W = WEAPONS[ws.id];
     if (ws.mag >= W.mag || ws.reserve <= 0) return;
     p.burstLeft = 0; p.hammerAt = 0;
-    p.reloadStart = this.time; p.reloadEnd = this.time + W.reload;
-    this.emit({ type: 'reload', id: p.id, w: ws.id, empty: ws.mag <= 0 });   // empty: the action is racked after the mag (tactical reloads skip it)
+    const n = p.reloadN = W.shells ? shellsFor(W, ws) : 0;   // shells to load, one by one
+    p.reloadStart = this.time; p.reloadEnd = this.time + reloadTable(ws.id, n).dur; p.reloadEmpty = ws.mag <= 0; p.cutReload = false;
+    p.reloadIn = this.time + (W.shells ? SHELL.open + SHELL.per * SHELL_IN : insertTime(ws.id));   // when the (next) rounds are in the gun
+    this.emit({ type: 'reload', id: p.id, w: ws.id, empty: p.reloadEmpty, n });   // empty: the action stands open, else it is pulled back by hand
   }
 
   updateWeapon(p, dt) {
@@ -666,10 +738,13 @@ export class Sim {
     if (p.hitP || p.hitY) { const k = Math.exp(-dt * (p.bot ? HIT_PUNCH_BOT : HIT_PUNCH).back); p.hitP *= k; p.hitY *= k; if (Math.abs(p.hitP) + Math.abs(p.hitY) < 0.05) p.hitP = p.hitY = 0; }
     if (wid !== 'c4') p.planting = 0;   // the C4 left the hands mid-plant (dropped with G): no stuck "planting" state
 
-    if (p.reloadEnd && t >= p.reloadEnd) {
-      [ws.mag, ws.reserve] = reloaded(W, ws); p.reloadEnd = 0;
-      if (this.dm()) ws.reserve = W.reserve;   // (Deathmatch: the spare ammo never runs out)
+    // the rounds count once they are in the gun (switching away after that keeps them); the action is still worked before it can fire
+    if (p.reloadEnd && p.reloadIn && t >= p.reloadIn) {
+      if (W.shells) { ws.mag++; ws.reserve--; p.reloadIn = ws.mag < W.mag && ws.reserve > 0 ? p.reloadIn + SHELL.per : 0; }
+      else { [ws.mag, ws.reserve] = reloaded(W, ws); p.reloadIn = 0; }
+      if (this.free()) ws.reserve = W.reserve;   // (the spare ammo never runs out)
     }
+    if (p.reloadEnd && t >= p.reloadEnd) p.reloadEnd = 0;
     if (c.rs !== p.done.rs) { p.done.rs = c.rs; if (!dlock) this.startReload(p); }
     if (c.ds !== p.done.ds) {
       p.done.ds = c.ds;
@@ -715,8 +790,13 @@ export class Sim {
       return;
     }
     const burst = !!(W.burst && ws.burst);
-    const want = W.auto && !burst ? (c.fire || newPress) : newPress;
+    // loaded shell by shell: a press breaks the reload off and fires at once (an empty gun: as soon as the first shell is in)
+    if (p.reloadEnd && W.shells && newPress) p.cutReload = true;
+    if (!W.shells) p.cutReload = false;
+    if (p.cutReload && ws.mag > 0) p.reloadEnd = 0;
+    const want = p.cutReload || (W.auto && !burst ? (c.fire || newPress) : newPress);
     if (!want || t < p.nextFire || p.reloadEnd) return;
+    p.cutReload = false;
     if (ws.mag <= 0) { this.dryFire(p, ws); return; }
     if (burst) p.burstLeft = W.burst.n;
     this.shoot(p, W, ws, burst ? 'burst' : null);
@@ -775,6 +855,7 @@ export class Sim {
       vx: v[0], vy: v[1], vz: v[2], born: t, at: t + W.fuse, rest: false,
     });
     p.nextFire = t + 0.45;
+    p.rs.nades++;
     this.emit({ type: 'throw', id: p.id, w: wid });
     if (!(p.nades[wid] > 0)) {
       const next = this.pickNade(p);
@@ -967,7 +1048,7 @@ export class Sim {
     p.shotInacc = Math.max(Math.min(p.shotInacc, W.inacc.fireMax), Math.min(p.shotInacc + fireAdd, W.inacc.fireMax * steady));
     if (W.settle && p.recoilIdx >= W.settle.after) p.shotInacc = Math.min(p.shotInacc, W.settle.inacc);   // Negev laser
     p.lastShot = t;
-    const ev = { type: 'shot', id: p.id, w: ws.id, o: eye.map(r2), ends, rp: [r2(p.punchP), r2(p.punchY)], si: r3(p.shotInacc) };
+    const ev = { type: 'shot', id: p.id, w: ws.id, o: eye.map(r2), ends, rp: [r2(p.punchP), r2(p.punchY)], si: r3(p.shotInacc), left: ws.mag };
     if (mode) ev.m = mode;
     if (W.dual) ev.lh = p.dualSide = p.dualSide ? 0 : 1;   // Dual Berettas alternate hands
     this.emit(ev);
@@ -1101,35 +1182,54 @@ export class Sim {
       ev.ap = [r2(kp), r2(ky)]; ev.tg = 1;
     }
     this.emit(ev);
+    if (v.lab && labHit(this, v, a, d, part, a ? dist3(a.pos, v.pos) : 0)) return;   // (a dummy never falls)
     if (v.brain && a) v.brain.damaged(a, dir, kind);   // (dir / kind: the bullet's direction and type, a real sensor for the bot)
-    else if (a && a.team !== v.team) teamIntel(this, v, 'hit', a, 1, kind);
-    if (v.hp <= 0) this.kill(v, a, W ? (W === WEAPONS.knife ? 'knife' : wid(W)) : 'world', part === 'head', kind === 'wb', sm);
+    else if (a && a.team !== v.team && !this.lab()) teamIntel(this, v, 'hit', a, 1, kind);
+    if (v.hp <= 0) this.kill(v, a, W ? (W === WEAPONS.knife ? 'knife' : wid(W)) : 'world', part === 'head', kind === 'wb', sm, kind !== 'he' && kind !== 'fire');
   }
 
-  // weapon: a WEAPONS id, 'knife', 'c4', 'fall' (fall damage), 'world' (out of the map), 'suicide'; wb = through a wall
-  kill(v, a, weapon, hs, wb = false, sm = false) {
+  // weapon: a WEAPONS id, 'knife', 'c4', 'fall' (fall damage), 'world' (out of the map), 'suicide'; wb = through a wall, own = by the killer's own shot or stab
+  kill(v, a, weapon, hs, wb = false, sm = false, own = false) {
     v.alive = false; v.hp = 0; v.deaths++;
     v.planting = 0; v.defusing = 0; v.reloadEnd = 0;
-    v.deathPos = { ...v.pos };
+    v.deathPos = { ...v.pos }; this.lost[v.team]++;
     if (a && a !== v) {
-      if (this.foe(a, v)) { a.kills++; a.killsRound++; if (v.team === 'T' && a.team === 'CT') this.tDown++; if (hs) a.hsKills++; if (!this.dm()) { const KW = WEAPONS[weapon]; this.award(a, KW?.reward ?? 300, 'Award for neutralizing an enemy with the ' + (KW?.name || weapon)); } if (this.dm()) this.score[a.team]++; }
+      if (this.foe(a, v)) { if (hs) a.rs.hs++; if (weapon === 'knife') a.rs.knife++; if (sm) a.rs.smoke++; if (wb) a.rs.wall++; a.kills++; a.killsRound++; if (v.team === 'T' && a.team === 'CT') this.tDown++; if (hs) a.hsKills++; if (!this.dm()) { const KW = WEAPONS[weapon]; this.award(a, KW?.reward ?? 300, 'Award for neutralizing an enemy with the ' + (KW?.name || weapon)); } if (this.dm()) this.score[a.team]++; }
       else { a.kills--; this.award(a, -300, 'Penalty for killing a teammate'); }
     }
-    if (this.dm()) v.respawnAt = this.time + this.cfg.dmRespawn;
+    if (this.lab()) v.kept = !v.lab;
+    if (this.free()) v.respawnAt = this.time + this.cfg.dmRespawn;
     if (this.bomb && this.bomb.defuser === v.id) { this.bomb.defuser = 0; }
     this.dropOnDeath(v);
     const ev = { type: 'kill', k: a ? a.id : 0, v: v.id, w: weapon, hs: !!hs };
     if (wb) ev.wb = true;
     if (sm) ev.sm = true;   // killed through a smoke
+    if (own && a && a !== v) {   // the killer was in the air (a real jump or drop, not a step down) / blind from a flash (however little of it is left)
+      if (!a.onGround && a.pos.y - groundAt(a.pos.x, a.pos.z, PHYS.radius, a.pos.y) > 0.2) ev.air = true;
+      if (a.flashUntil > this.time) ev.bl = true;
+    }
     this.emit(ev);
-    botKillHook(this, v, a, weapon, hs);
+    if (!this.lab()) botKillHook(this, v, a, weapon, hs);
     this.checkRoundEnd();
   }
 
   dropOnDeath(p) {
+    if (this.lab()) return;
     if (p.inv[1]) this.dropItem(p, 1, 0);
     else if (p.inv[2] && p.inv[2].id !== defaultPistol(p.team)) this.dropItem(p, 2, 0);
     if (p.c4) this.dropItem(p, 5, 0);
+    if (p.defuser) this.dropKit(p);
+  }
+
+  // a dead CT's defuse kit stays on the floor (kind 'kit'), a step to his side so that it does not lie inside the gun
+  dropKit(p) {
+    if (this.dm() || !p.defuser) return;
+    p.defuser = false;
+    const r = dirFromAngles(p.yaw - Math.PI / 2, 0), off = raycast(p.pos.x, p.pos.y + 0.3, p.pos.z, r[0], 0, r[2], 0.8) ? 0 : 0.45;
+    const x = p.pos.x + r[0] * off, z = p.pos.z + r[2] * off;
+    this.drops.push({ id: this.nextDropId++, kind: 'kit', w: 'defuser', x, y: standHeight(x, z, p.pos.y), z, noPick: p.id, noPickUntil: this.time + 1.0 });
+    this.tossDrop(this.drops[this.drops.length - 1], p);
+    if (this.drops.length > 40) this.drops.shift();
   }
 
   dropItem(p, slot, throwDist) {
@@ -1141,7 +1241,10 @@ export class Sim {
       const h = raycast(x, eyeY - 0.3, z, f[0], 0, f[2], throwDist + 0.5);
       const low = raycast(x, p.pos.y + 0.3, z, f[0], 0, f[2], throwDist + 0.5), stop = low?.material >= 40 ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
       const dist = stop !== undefined ? Math.max(0, stop - 0.5) : throwDist;
-      x += f[0] * dist; z += f[2] * dist;
+      let k = dist;   // (short of any spot with no floor under it or inside a prop, where nobody could reach it)
+      const bad = () => { const g = meshGround(x + f[0] * k, z + f[2] * k, 0.001, p.pos.y + STEP_HEIGHT); return !Number.isFinite(g) || blockedAt(x + f[0] * k, z + f[2] * k, g, PHYS.stepH, 0.05, 0.3); };
+      while (k > 0 && bad()) k = Math.max(0, k - 0.3);
+      x += f[0] * k; z += f[2] * k;
     }
     const y = standHeight(x, z, p.pos.y);   // (a drop on the CT passage's deck lies on the deck, one in the passage under it on the passage floor)
     let d;
@@ -1156,9 +1259,17 @@ export class Sim {
     d.noPick = p.id; d.noPickUntil = this.time + 1.0;
     if (throwDist > 0) d.noPickAway = true;   // a gun we threw / swapped out by buying is not walked back up until we have stepped out of reach (E still takes it)
     if (p.passTo) { if (slot === 5) { d.forId = p.passTo; d.forUntil = this.time + 6; } p.passTo = 0; }   // (batch B awpGiveC4: the bot that drops the C4 for a named mate reserves it for him, giftReserve)
+    this.tossDrop(d, p);
     this.drops.push(d);
-    if (p.slot === slot) { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.nextFire = Math.max(p.nextFire, this.time + 0.5); p.pickupRackUntil = 0; p.reloadEnd = 0; p.burstLeft = 0; p.hammerAt = 0; }
+    if (p.slot === slot) { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.nextFire = Math.max(p.nextFire, this.time + 0.5); p.pickupRackUntil = 0; p.reloadEnd = 0; p.cutReload = false; p.burstLeft = 0; p.hammerAt = 0; }
     if (this.drops.length > 40) this.drops.shift();
+  }
+
+  // where a drop leaves the hands and when it lands (only the picture and the pickup delay: it lies at x, y, z from the start)
+  tossDrop(d, p) {
+    const f = dirFromAngles(p.yaw, 0);
+    d.fx = p.pos.x + f[0] * 0.3; d.fz = p.pos.z + f[2] * 0.3; d.fy = p.pos.y + eyeHeight(p.crouch) - 0.6;
+    d.t0 = this.time; d.land = this.time + dropFlightTime(d.fy - d.y);
   }
 
   updatePickups(p) {
@@ -1172,9 +1283,10 @@ export class Sim {
       if (dd <= PICKUP_RADIUS && Math.abs(d.y - p.pos.y) <= 1.5) (near || (near = [])).push(i);
     }
     if (!near) return;
-    if (near.length > 1) near.sort((a, b) => Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
+    if (near.length > 1) near.sort((a, b) => (usePress && !p.bot ? (this.drops[a].kind !== 'gun') - (this.drops[b].kind !== 'gun') : 0) || Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
     for (const i of near) {
       const d = this.drops[i];
+      if (this.time < d.land) continue;   // (still in the air; a gift laid at the feet has no land time)
       if (d.noPick === p.id && this.time < d.noPickUntil) continue;
       if (d.noPickAway && d.noPick === p.id && !usePress) continue;
       if (!p.bot && !usePress && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) > AUTO_PICKUP_RADIUS) continue;
@@ -1183,6 +1295,9 @@ export class Sim {
       if (d.kind === 'c4') {
         if (p.team !== 'T') continue;
         p.c4 = true;
+      } else if (d.kind === 'kit') {
+        if (p.team !== 'CT' || p.defuser) continue;
+        p.defuser = true;
       } else {
         const slot = WEAPONS[d.w].slot;
         const equip = usePress || p.slot === slot;
@@ -1248,7 +1363,8 @@ export class Sim {
         if (q.armor > 0) dmg *= 0.6;
         if (dmg >= 1) {
           q.hp -= Math.round(dmg);
-          this.emit({ type: 'hit', a: 0, v: q.id, d: Math.round(dmg), part: 'chest', hp: Math.max(0, q.hp), dir: null, k: 'c4' });
+          const bx = q.pos.x - b.x, by = q.pos.y + 1 - b.y, bz = q.pos.z - b.z, bl = Math.hypot(bx, by, bz) || 1;
+          this.emit({ type: 'hit', a: 0, v: q.id, d: Math.round(dmg), part: 'chest', hp: Math.max(0, q.hp), dir: [r2(bx / bl), r2(by / bl), r2(bz / bl)], k: 'c4' });
           if (q.hp <= 0) this.kill(q, null, 'c4', false);
         }
       }
@@ -1314,7 +1430,7 @@ export class Sim {
       return;
     }
     if (this.phase === 'freeze' && t >= this.phaseEnd) {
-      this.phase = 'live'; this.liveStart = t; this.phaseEnd = t + (this.dm() ? this.cfg.dmTime : this.cfg.roundTime);
+      this.phase = 'live'; this.liveStart = t; this.phaseEnd = t + (this.lab() ? 1e6 : this.dm() ? this.cfg.dmTime : this.cfg.roundTime);
       this.emit({ type: 'live' });
     } else if (this.phase === 'live' && this.dm() && t >= this.phaseEnd) {
       this.dmEnd();
@@ -1335,11 +1451,11 @@ export class Sim {
         this.emit({ type: 'dmphase', n: ph, name: DM_PHASES[ph].name, note: DM_PHASES[ph].note });
       }
     }
-    if (this.dm() && (this.phase === 'live' || this.phase === 'freeze')) {   // Deathmatch respawns (a player who joined mid-match too)
+    if (this.free() && (this.phase === 'live' || this.phase === 'freeze')) {   // Deathmatch respawns (a player who joined mid-match too)
       for (const p of this.players.values()) {
         if (p.alive) continue;
         if (!p.respawnAt) p.respawnAt = t + this.cfg.dmRespawn;
-        else if (t >= p.respawnAt) { this.spawn(p, true, this.dmSpot(p)); this.emit({ type: 'respawn', id: p.id }); }
+        else if (t >= p.respawnAt) { this.spawn(p, true, this.dm() ? this.dmSpot(p) : undefined); this.emit({ type: 'respawn', id: p.id }); }
       }
     }
     for (const p of this.players.values()) {
@@ -1362,12 +1478,13 @@ export class Sim {
       if (!p.alive) continue;
       const wasPlanting = p.planting;
       this.updateWeapon(p, dt);
-      if (p.alive) this.updatePickups(p);
+      if (p.alive && !p.lab) this.updatePickups(p);
       // plantFireGuard: the plant ended (completed, or cancelled by a switch / drop / leaving the spot) with the fire button still down: that press was the plant's, it fires nothing
       if (wasPlanting && !p.planting && p.alive && BOT_TUNING.plantFireGuard && !p.brain && (p.ctl.fire || p.ctl.alt)) p.fireGuard = true;
     }
     this.updateNades(dt);
     this.updateBomb();
+    if (this.untold) { this.untold.fact = this.roundFact(this.untold.winner); this.untold = null; }   // (last: the blast that ends a round may still take some of the winners)
   }
 
   // Fall damage (bots and humans alike, from the positions the sim holds): the height lost since the feet left the
@@ -1409,7 +1526,9 @@ export class Sim {
         fm: ws && ws.burst ? 1 : 0, hm: p.hammerAt ? 1 : 0,   // current gun in burst mode / R8 hammer being pulled
         c4: p.c4, scoped: !!p.ctl.scoped,
         g: Object.keys(p.nades).length ? { ...p.nades } : null, ng: p.nadeSel, pr: p.primed ? 1 : 0,
-        rl: p.reloadEnd ? r2((t - p.reloadStart) / (p.reloadEnd - p.reloadStart)) : -1,
+        rn: p.reloadN, re: p.reloadEmpty ? 1 : 0,   // shells of this reload (guns loaded shell by shell), and whether it began empty
+        ...(p.lab ? { lab: labSnap(p, r2) } : {}),
+        rl: p.reloadEnd ? r3((t - p.reloadStart) / (p.reloadEnd - p.reloadStart)) : -1,
         pl: p.planting ? r2((t - p.planting) / this.cfg.plantTime) : -1,
       });
     }
@@ -1422,14 +1541,15 @@ export class Sim {
     return {
       t: 'snap', time: r2(t), phase: this.phase, left: r2(Math.max(0, this.phaseEnd - t)), round: this.roundNum,
       score: this.score, players, bomb, maxRounds: this.cfg.maxRounds, ot: this.ot, otLen: this.cfg.otRounds,
-      buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
-      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null) })),
+      buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.lab() ? 999 : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
+      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null), ...(t < d.land ? { fx: r2(d.fx), fy: r2(d.fy), fz: r2(d.fz), t0: r2(d.t0), ft: r2(d.land - d.t0) } : null) })),
       loss: { T: this.lossPay('T'), CT: this.lossPay('CT') },   // what losing this round pays
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
       cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode },
       ...(this.dm() ? { dmPh: this.dmPhase() } : {}),
+      ...(this.lab() ? { lab: { ...this.labCfg } } : {}),
     };
   }
 }

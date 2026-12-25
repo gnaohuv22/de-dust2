@@ -1,27 +1,30 @@
 // First-person weapon view model: rendered in its own scene on top of the world.
 // PBR-lit guns with animated parts: multi-phase reloads with CS:GO timing — the actions are real-time moves
-// (grab / yank / drop the mag, reach for the fresh one, slam it in with a jolt, then — only when the mag ran
-// dry — release the slide / bolt, flick the charging handle, HK-slap, cycle the bolt or pump) and the holds
-// between them take up the weapon's reload time (RELOAD_TPL in models.js), bolt & pump cycling,
+// (grab / yank / drop the mag, reach for the fresh one, slam it in with a jolt, then work the action, every
+// time: release the slide / bolt that stayed open or pull it back by hand, flick the charging handle, HK-slap, cycle the bolt or pump) and the holds
+// between them take up the weapon's reload time (RELOAD_TPL in shared/reload.js), bolt & pump cycling,
 // ejected shells, muzzle light, holster and per-weapon draws (raise, then rack the handle / slide, cycle the bolt,
 // pump, toss the grenade, knife flourish: DRAW_TPL in models.js), spring-damper recoil, landing dip, breathing sway and
 // grenade pin / throw animations.
 // Special cases: Dual Berettas (a pistol in each hand, alternating shots), the R8 revolver
 // (cylinder indexing, hammer, swing-out reload) and belt-fed machine guns (feed cover + box reload).
 import * as THREE from 'three';
-import { gunInstance, gunType, hasGunTemplate, isDual, pbr, mergeStatic, warmGun, RELOAD_TPL, RELOAD_TAC, DRAW_TPL, scheduleReload } from './models.js';
+import { gunInstance, gunType, hasGunTemplate, isDual, pbr, mergeStatic, warmGun, DRAW_TPL } from './models.js';
+import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { MOVE } from '../shared/body.js';
 import { gunView } from './guns/index.js';
+import { SPIN, spinTime, spinStep, spinPose, spinDrop } from './twirl.js';
+import { swing, swingPose, restView, restElbow } from './knifeswing.js';
 import { armHolds, buildArm, dropArms, freeArms, liveArms, warmArms } from './arms.js';
 
 // Per-gun view-model settings live in the gun's own module (guns/<id>.js, `export const view = {...}`); every field is
 // optional and the values below are the fallbacks. See GUN_STYLE.md.
 //   pos: [x, y, z]       base pose of the gun in the view (replaces the per-class base in update())
 //   rot: [rx, ry, rz]    extra rotation added to the pose (for knives it replaces the built-in (0.1, 0.22, -0.12))
+//   swing: true          (knife) the resting hold and the attacks are the fitted poses of knifeswing.js
 //   hand: {...}          options merged into the right hand's makeArm options (foreRx, foreRy, wrist, roll, r, len)
-//   tracks: { slashR, slashL, stab, inspectKnife }   knife arm keyframes (TRACKS format) replacing the defaults
-//   slashHold: { rot, wristRoll, wristBend }   how the knife is held during a light slash, where that differs from the rest pose
+//   tracks: { inspectKnife }                    knife arm keyframes (TRACKS format) replacing the default
 //   inspectSpin: (u, sm) => [aboutX, aboutZ]    knife inspect spin of the blade group (default: a half turn about Z, twice)
 //   reload: { rel, rock, lock }                 reload choreography replacing the RELOAD table entry
 // userData read from the gun: pivot (Vector3: the knife flips / spins about this point, default the origin),
@@ -34,8 +37,6 @@ const clamp01 = (x) => x < 0 ? 0 : x > 1 ? 1 : x;
 // ei = ease-in (slow start, fast end: pulling / slapping), jolt = decaying wobble after an impact
 // eio = ease-in-out (a decisive move: accelerate, arrive)
 const sm = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-// value of [[u, v], ...] keys at u (smoothstep between keys)
-const keyAt = (k, u) => { for (let i = 1; i < k.length; i++) if (u <= k[i][0]) return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * sm(k[i - 1][0], k[i][0], u); return k[k.length - 1][1]; };
 const eo = (a, b, x) => { const t = 1 - clamp01((x - a) / (b - a)); return 1 - t * t * t; };
 const ei = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * t; };
 const soft = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t) * 0.55 + (1 - (1 - t) ** 3) * 0.45; };   // eo with a softer start: a hand that lets go of something first
@@ -54,12 +55,12 @@ export const HOLD = {
 };
 const HOLSTER = 0.09; // s: the old gun drops out of view before the next one comes up
 
-// Reload choreography per weapon: how the action is closed after an EMPTY reload (rel), whether the mag
+// Reload choreography per weapon: how the action is worked once the rounds are in (rel), whether the mag
 // rocks in from the front (AK pattern) and whether the action stays locked open on an empty mag (lock).
 //   slide: pistol slide released by the thumb      knob: TEC-9 bolt knob pushed forward
 //   rack: charging handle pulled and let go         hk: handle locked up first, slapped down at the end
 //   boltrel: AR bolt-release paddle                 bolt: bolt-action cycle      pump: pump racked
-// A tactical reload (rounds still in the mag) skips the closing step like CS:GO's chambered-round logic.
+// With rounds still in the gun nothing stands open to be released: the slide, the knob or the handle is pulled back by hand ('pull', where the draw takes it).
 const RELOAD = {
   ak47: { rel: 'rack', rock: 1 }, galil: { rel: 'rack', rock: 1 }, sg553: { rel: 'rack', rock: 1 }, famas: { rel: 'rack' }, aug: { rel: 'rack' },
   m4a4: { rel: 'boltrel' }, m4a1s: { rel: 'boltrel' }, scar20: { rel: 'boltrel', lock: 1 },
@@ -67,8 +68,8 @@ const RELOAD = {
   awp: { rel: 'bolt' }, ssg08: { rel: 'bolt' },
   tec9: { rel: 'knob', lock: 1 }, xm1014: { rel: 'rack', lock: 1 }, mag7: { rel: 'pump' },
 };
-// Phase times come from the RELOAD_TPL templates in models.js (actions in real seconds, the holds absorb the
-// slack of the weapon's reload time): setWeapon() schedules an "empty" and a "tactical" table per weapon, and
+// Phase times come from the RELOAD_TPL templates in shared/reload.js (actions in real seconds, the holds absorb the
+// slack of the weapon's reload time), the simulation counts the rounds by the same table, and
 // this.sec (fractions per second) sizes the jolts and snaps in real time too.
 // MG feed cover grab point e: on its left edge, about half-way (drawSetup); c = how far open (it turns about the hinge at its front)
 const coverAt = (cv, e, c, out) => { const a = 1.15 * c; return out.set(e.x, e.y * Math.cos(a) + e.z * Math.sin(a), e.z * Math.cos(a) - e.y * Math.sin(a)).add(cv.position); };
@@ -118,12 +119,6 @@ const Z = [0, 0, 0, 0, 0, 0];
 const TRACKS = {
   // knife tracks rotate the arm about the elbow in view space (rx raises the hand, ry swings it left,
   // rz rolls the arm counter-clockwise); x/y/z are extra offsets
-  // forehand: cock to the right, sweep across to the left and down, follow through
-  slashR: [[0, ...Z], [0.16, 0.02, 0.03, 0.02, 0.12, -0.15, -0.12], [0.42, -0.13, 0.065, -0.06, 0.4, 0.7, 0.58], [0.58, -0.14, 0.06, -0.06, 0.36, 0.75, 0.62], [1, ...Z]],
-  // backhand (combo): from the left back across to the right
-  slashL: [[0, ...Z], [0.18, -0.13, 0.06, 0.0, 0.35, 0.55, 0.5], [0.44, -0.1, -0.02, -0.06, 0.3, -0.3, -0.5], [0.6, -0.1, -0.03, -0.05, 0.26, -0.34, -0.52], [1, ...Z]],
-  // heavy: pull back and raise the blade during the wind-up, thrust forward, hold, recover
-  stab: [[0, ...Z], [0.24, -0.06, 0.03, 0.06, 0.35, 0.15, -0.05], [0.34, -0.06, 0.03, -0.2, 0.15, 0.2, 0.0], [0.5, -0.06, 0.025, -0.19, 0.14, 0.2, 0.0], [1, ...Z]],
   // inspect: turn the weapon to show its side, then the other side
   inspect: [[0, ...Z], [0.22, -0.08, 0.05, 0.06, 0.12, -0.8, 0.6], [0.52, -0.08, 0.05, 0.06, 0.12, -0.85, 0.65], [0.72, -0.04, 0.03, 0.03, -0.15, 0.45, -0.5], [0.86, -0.04, 0.03, 0.03, -0.15, 0.45, -0.5], [1, ...Z]],
   // held by nothing but the grip, the arms would stand in front of it like that: a pistol goes up, left side first, then rolls over to its
@@ -304,7 +299,7 @@ export class ViewModel {
     this.tL = new THREE.Vector3(); this.tH = new THREE.Vector3(); this.tA = new THREE.Vector3(); this.tB = new THREE.Vector3();
     this.P = { tilt: 0, roll: 0, drop: 0, magOut: 0, magRock: 0, magVis: true, lh: null, lhRot: 0, bolt: 0, boltRot: 0, slide: 0, pump: 0, lock: 0, jolt: 0, pos: false, posA: [0, 0, 0, 0, 0, 0], cover: 0, beltVis: true, crane: 0, cylSpin: 0 };
     this.foreHome = new THREE.Vector3(); this.R = { rel: 'none', rock: false, lock: false };
-    this.TE = scheduleReload(RELOAD_TPL.mag, 2.5, {}); this.TT = scheduleReload(RELOAD_TPL.magTac, 2.5, {}); this.sec = 0.4;   // reload phase tables (empty / tactical), fractions per second
+    this.setTable('', 1);
     this.D = [{ x: 0, y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }, { x: 0, y: 0, rx: 0, rz: 0, magOut: 0, magVis: true, slide: 0 }];   // dual reload pose per gun
     // draw: action clock dk (0..1 over drawDur), phase table DT (DRAW_TPL), live pose DS, the pose frozen when the
     // draw was cut short DC (fades over DRAW_CUT from cutT = 0), their mix DQ (read by update)
@@ -352,7 +347,7 @@ export class ViewModel {
       }
       return;
     }
-    if (!pickup && this.gun && this.id && this.holsterT < 0) { this.pending = { id, team }; this.holsterT = 0; return; }
+    if (!pickup && this.gun && this.id && this.holsterT < 0) { this.pending = { id, team }; this.holsterT = 0; if (SPIN[this.id]) this.inspT = -1; return; }   // (a finger spin would hide the way down)
     if (!pickup && this.holsterT >= 0 && this.holsterT < HOLSTER) { this.pending = { id, team }; return; }   // still lowering: retarget
     this.pending = null; this.holsterT = -1;
     // a rebuild without a real switch (new spectate target: vm.id was cleared) only raises the weapon; a spawn (fullDraw) draws it
@@ -364,7 +359,7 @@ export class ViewModel {
     const W = WEAPONS[id];
     const k = this.kind(W);
     const gun = gunInstance(id, true);
-    this.view = gunView(id) || {}; this.tracks = this.view.tracks ? Object.assign({}, TRACKS, this.view.tracks) : TRACKS;
+    this.view = gunView(id) || {}; if (this.view.swing) this.view = { ...this.view, ...restView(HOLD.knife) }; this.tracks = this.view.tracks ? Object.assign({}, TRACKS, this.view.tracks) : TRACKS;
     this.gun = gun; this.fireGun = gun;
     gun.updateMatrixWorld(true);   // not parented yet: world space is gun space (draw grab points below)
     this.holder.add(gun);
@@ -374,6 +369,7 @@ export class ViewModel {
     const rp = this.rightHand(k, gun.userData);
     this.rh = makeArm(team, Object.assign(rp.o, { hold: k === 'knife' || k === 'grenade' || k === 'c4' ? k : 'gun', gun, id, pos: rp.pos, rx: rp.rx }));
     this.rh.position.copy(rp.pos); this.rh.rotation.x = rp.rx || 0;
+    this.rhHome = { pos: rp.pos.clone(), rx: rp.rx || 0 }; this.tw = null; this.ks = null;
     gun.add(this.rh);
     this.foreHome.copy(gun.userData.fore);
     // knife: slashes / stabs / inspect turn the arm about the elbow, so the forearm stays planted at
@@ -381,15 +377,8 @@ export class ViewModel {
     if (k === 'knife') {
       const f = this.rh.userData.fore;
       this.elbow = new THREE.Vector3(0, 0, 0.3).applyEuler(f.rotation).add(f.position).add(this.rh.position);
-      // view.wristRoll (rad, + = to the left): turn the fist and knife about the forearm's own axis (pronation),
-      // so the forearm stays where it is and the elbow pivot above is unchanged
-      this.wristAx = this.wristPv = null;
-      if (this.view.wristRoll || this.view.meleeWrist || this.view.meleeFlex) {
-        this.wristAx = new THREE.Vector3(0, 0, 1).applyEuler(f.rotation).normalize(); this.wristPv = f.position.clone().add(this.rh.position);
-        this.foreP0 = f.position.clone(); this.foreQ0 = f.quaternion.clone();
-        this.setWrist(0, 0);
-      }
-    } else this.wristAx = null;
+      if (this.view.swing) this.elbow = restElbow(f.position.clone().add(this.rh.position));
+    }
     if (this.dual) {
       // one pistol per hand, side by side; the left hand mirrors the right one
       gun.position.set(DUAL_X, 0, 0); gun.rotation.y = 0.05;
@@ -423,11 +412,7 @@ export class ViewModel {
     this.magHome = ud.mag ? ud.mag.userData.home : this.foreHome; this.magHand = ud.magHand || MAG_HAND; this.magDirV = ud.magDir || DOWN;
     const R = this.view.reload || RELOAD[id] || (k === 'pistol' && ud.slide ? { rel: 'slide', lock: 1 } : k === 'mag' || (k === 'sniper' && ud.semi) ? { rel: 'rack' } : k === 'sniper' ? { rel: 'bolt' } : { rel: 'none' });
     this.R = { rel: R.rel, rock: !!R.rock, lock: !!R.lock };
-    // the reload rhythm: real-time actions, the holds take up the weapon's reload time (see RELOAD_TPL)
-    const dur = (W && W.reload) || 2.5;
-    const tp = R.rel === 'hk' ? 'hk' : k === 'mg' ? 'mg' : ud.crane ? 'r8' : this.dual ? 'dual' : k === 'shotgun' && !ud.mag ? 'tube' : k === 'pistol' ? 'pistol' : R.rel === 'bolt' ? 'sniper' : 'mag';
-    this.TE = scheduleReload(RELOAD_TPL[tp], dur, {}); this.TT = scheduleReload(RELOAD_TPL[RELOAD_TAC[tp] || tp], dur, {}); this.sec = 1 / dur;
-    if (this.TE._b2 !== undefined && !this.dual && k !== 'pistol' && k !== 'sniper') this.TE._e = this.TE.b2;   // the action is closed: the hand goes straight back
+    this.setTable(id, (W && W.mag) || 1);
     this.feel = Object.assign({}, FEEL[type] || FEEL.rifle, FEEL_ID[id]);
     this.drawSetup(k, ud, R, W, type);
     armHolds(this, k);
@@ -440,6 +425,10 @@ export class ViewModel {
     this.beginDraw(pickup || !fresh);
     this.drawPickup = pickup;
   }
+  // the reload's phase table (fractions of it), its length, fractions per second; n: the shells to load, one by one
+  setTable(id, n) { const { T, dur } = reloadTable(id, n); this.TE = T; this.rkDur = dur; this.rkN = n; this.sec = 1 / dur; }
+  // how this reload works the action: what stands open is released, else pulled back by hand
+  relNow() { const r = this.R.rel; return !this.rkEmpty && (r === 'slide' || r === 'knob' || r === 'boltrel' || (r === 'rack' && this.R.lock)) ? 'pull' : r; }
   // draw style, phase table and the support-hand grab point for this model (once per build)
   drawSetup(k, ud, R, W, type) {
     let ds = 'none';
@@ -660,6 +649,7 @@ export class ViewModel {
     // recoil impulse into the spring (fanning the R8 and burst shots hit a bit softer, snipers hardest)
     this.kickV += this.feel.i * (e && e.m === 'fan' ? 0.7 : 1) * this.feel.w * 1.6;   // peak displacement ~0.8 * i
     this.kickRoll = (Math.random() - 0.5) * 2;
+    spinDrop(this);
     this.shotStamp++; this.inspT = -1;   // per-shot effects (sniper/pump ejection) fire once per stamp
     this.flashT = 0.045;
     this.flash.visible = true;
@@ -690,34 +680,6 @@ export class ViewModel {
   }
 
   throw() { this.throwT = 0; this.primed = false; }
-  // the knife's fist turned about the forearm by view.wristRoll + extra (rad, + = left); the elbow pivot is on that axis.
-  // flex (rad, - = the blade side down): the fist and knife bent at the wrist in the screen plane (about view Z
-  // through the wrist); view.wristBend (rad, + = the thumb side towards the forearm): the same for good, in the hand's own plane.
-  // The forearm is held where it was (its local transform is compensated), so only the hand bends.
-  // hold (0..1): how far the fist has gone over to the way view.slashHold holds the knife
-  setWrist(extra, flex = 0, hold = 0) {
-    if (!this.wristAx || !this.gun) return;
-    const g = this.gun, pv = this.wristPv, f = this.rh.userData.fore;
-    const qr = (this.wqr ||= new THREE.Quaternion()).setFromAxisAngle(this.wristAx, (this.view.wristRoll || 0) + extra), bend = this.view.wristBend || 0, P = this.view.slashHold;
-    g.quaternion.copy(qr); if (bend) g.quaternion.multiply((this.wqb ||= new THREE.Quaternion()).setFromAxisAngle(this.xAx ||= new THREE.Vector3(1, 0, 0), bend));
-    if (hold && P) {   // (qr: the forearm's turn; the fist is bent from it by wristBend)
-      const q = (this.wqh ||= new THREE.Quaternion()).setFromAxisAngle(this.wristAx, P.wristRoll);
-      g.quaternion.slerp(q, hold);
-      qr.slerp(q.multiply((this.wqb ||= new THREE.Quaternion()).setFromAxisAngle(this.xAx ||= new THREE.Vector3(1, 0, 0), -P.wristBend)), hold);
-    }
-    if (flex) g.quaternion.premultiply((this.wqf ||= new THREE.Quaternion()).setFromAxisAngle(this.zAx ||= new THREE.Vector3(0, 0, 1), flex));
-    g.position.copy(pv).sub(this.v.copy(pv).applyQuaternion(g.quaternion));
-    f.position.copy(this.foreP0); f.quaternion.copy(this.foreQ0);
-    if (flex || bend) {
-      // fore' = (G_flex * RH)^-1 * G_noflex * RH * fore0
-      const M = this.wm ||= [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Vector3(), new THREE.Vector3(1, 1, 1)];
-      this.rh.updateMatrix(); f.updateMatrix();
-      M[3].copy(pv).sub(this.v.copy(pv).applyQuaternion(qr));
-      M[0].compose(M[3], qr, M[4]).multiply(this.rh.matrix).multiply(f.matrix);          // G_noflex * RH * fore0
-      M[1].compose(g.position, g.quaternion, M[4]).multiply(this.rh.matrix).invert();   // (G_flex * RH)^-1
-      M[2].multiplyMatrices(M[1], M[0]).decompose(f.position, f.quaternion, this.s);
-    }
-  }
   knife(heavy, combo) {
     if ((this.pending ? this.pending.id : this.id) !== 'knife') return;   // (late, see fire)
     this.flushSwitch();
@@ -731,19 +693,24 @@ export class ViewModel {
       this.lastSlashAt = now; this.lastBack = back;
     }
     const name = heavy ? 'stab' : back ? 'slashL' : 'slashR';
-    this.melee = { t: 0, dur: heavy ? 1.0 : 0.42, track: this.tracks[name], name };
+    this.melee = swing(this, name);
   }
   knifeImpact() { this.kickV += 0.6 * this.feel.w * 1.6; this.kickRoll = (Math.random() - 0.5); }
   inspect() {
     if (this.drawT < 1 || this.dk < 1 || this.rk >= 0 || this.melee) return;
-    this.inspT = 0; this.inspDur = this.id === 'knife' ? 2.6 : 2.2;
+    if (SPIN[this.id] && this.inspT >= 0) return;   // a finger spin runs to its end (the key held keeps it going)
+    this.inspT = 0; this.inspDur = SPIN[this.id] ? spinTime(this.id) : 2.2; this.spinFresh = true;
   }
 
-  muzzleWorld(cam, out) {
+  // scope: 'in' = the gun is hidden behind a scope / sight: a point just below the lens, so that a tracer comes in from its edge;
+  // 'out' = this very shot puts the gun back in view (bolt action): fov = the view it is about to be drawn in
+  muzzleWorld(cam, out, scope = '', fov = cam.fov) {
     // approximate: project the view-model muzzle into world space using the main camera
     const gun = this.fireGun || this.gun;
     if (!gun) return out.copy(cam.position);
     const p = gun.userData.muzzle.getWorldPosition(this.v);
+    // the gun is drawn with a narrower view than the world: spread the point out so that a tracer starts at the muzzle one sees
+    const h = Math.tan(fov * Math.PI / 360), k = scope === 'in' ? -p.z * h * 1.1 / Math.max(0.01, Math.abs(p.y)) : h / Math.tan(this.camera.fov * Math.PI / 360); p.x *= k; p.y *= k;
     return out.copy(p).applyMatrix4(cam.matrixWorld);
   }
 
@@ -806,7 +773,7 @@ export class ViewModel {
   }
 
   // left-hand target & part offsets for a reload at progress k (0..1). Writes this.P (no allocation).
-  // Timing: T[key] = the moment an action ends, T['_' + key] = its start (see RELOAD_TPL in models.js); every
+  // Timing: T[key] = the moment an action ends, T['_' + key] = its start (see RELOAD_TPL in shared/reload.js); every
   // action is a real-time move — ease-out reaches, ease-in yanks / slams, a jolt on the hit — and the holds
   // between them are real pauses, so nothing drifts along slowly.
   reloadPose(kind, k, ud) {
@@ -838,13 +805,13 @@ export class ViewModel {
     } else if (kind === 'mag' || kind === 'pistol' || kind === 'sniper' || (kind === 'shotgun' && ud.mag)) {
       this.magFlow(kind, k, ud);
     } else if (kind === 'shotgun') {
-      // tube loader: shells go in one by one through the port (dip to the belt, push, a beat), then (empty)
-      // the pump is racked / the XM1014's bolt is dropped
-      const closing = this.rkEmpty, T = closing ? this.TE : this.TT;
+      // tube loader: shells go in one by one through the port (dip to the belt, push, a beat), then
+      // the pump is racked / the XM1014's bolt is dropped (rounds were left: pulled back and let go)
+      const T = this.TE, open = this.rkEmpty && !ud.pump;
       P.roll = eo(0, T.a, k) * (1 - sm(T.e - 0.08 * sec, T.e + 0.14 * sec, k)) * (1 - sm(0.96, 1, k)); P.tilt = P.roll * 0.5;
-      if (closing && !ud.pump) P.lock = 1;   // XM1014: bolt held open until it is released at the end
+      if (open) P.lock = 1;   // XM1014: bolt held open until it is released at the end
       const port = ud.port ? A.fromArray(ud.port) : A.set(0, -0.05, -0.08);
-      const n = 4, a = T.a, b = T.b, seg = (b - a) / n;
+      const n = this.rkN, a = T.a, b = T.b, seg = (b - a) / n;
       const belt = B.set(port.x - 0.05, port.y - 0.17, port.z + 0.05);
       if (k < a) L.copy(fh).lerp(belt, eio(0, a, k));
       else if (k < b) {
@@ -853,19 +820,20 @@ export class ViewModel {
         const dip = f < 0.4 ? i ? eio(0, 0.4, f) : 1 : 1 - eio(0.4, 0.74, f), push = f < 0.74 ? 0 : eo(0.74, 0.84, f) * (1 - eio(0.9, 1, f));
         L.copy(port).lerp(belt, dip); L.y += 0.012 * push - 0.012; L.z -= 0.022 * push; P.shell = f > 0.36 && f < 0.82;
         P.jolt += 0.4 * jolt(a + seg * (i + 0.8), 0.1 * sec, k);
-        this.cross(k, a + seg * (i + 0.84), 'shell');
+        this.cross(k, a + seg * (i + SHELL_IN), 'shell');
       }
       P.lhRot = 0.4 * sm(a - 0.08 * sec, a, k) * (1 - sm(b, b + 0.1 * sec, k));
-      if (!closing) { if (k >= b) L.copy(port).lerp(fh, eio(T._e, T.e, k)); }
-      else if (ud.pump) {
+      if (ud.pump) {
         // back on the pump, then rack it with the hand riding along: a hard pull, a hard shove
         P.pump = 0.07 * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k)); P.jolt += 0.5 * jolt(T.b1, 0.1 * sec, k) + 0.6 * jolt(T.b2, 0.12 * sec, k); this.cross(k, T.b1, 'pumpback'); this.cross(k, T.b2, 'pumpfwd');
         if (k >= b) { L.copy(port).lerp(fh, eio(T._b0, T.b0, k)); L.z += P.pump; }
       } else {
         // XM1014: the bolt is locked open; up to the charging handle, slap it, back to the fore-end
-        P.lock = 1 - eo(T.b1, T.b1 + 0.04 * sec, k); P.jolt += 0.8 * jolt(T.b1 + 0.02 * sec, 0.12 * sec, k); this.cross(k, T.b1, 'boltrelease');
+        const pull = open ? 0 : ei(T._b1, T.b1, k);
+        if (open) { P.lock = 1 - eo(T.b1, T.b1 + 0.04 * sec, k); P.jolt += 0.8 * jolt(T.b1 + 0.02 * sec, 0.12 * sec, k); this.cross(k, T.b1, 'boltrelease'); }
+        else { P.bolt = 0.05 * (pull - ei(T._b2, T.b2, k)); P.jolt += 0.4 * jolt(T.b1, 0.1 * sec, k) + 0.7 * jolt(T.b2, 0.12 * sec, k); this.cross(k, T.b1, 'boltback'); this.cross(k, T.b2, 'boltfwd'); }
         if (k >= b) {
-          if (ud.bolt) { H.copy(this.dGrab); H.z += 0.05 * P.lock; const flip = eio(T._b0, T.b0, k) * (1 - eio(T._e, T.e, k)); P.roll = P.roll * (1 - flip) - 0.9 * flip; P.tilt = P.tilt * (1 - flip) - 0.7 * flip; } else H.copy(fh);
+          if (ud.bolt) { H.copy(this.dGrab); H.z += 0.05 * (P.lock + pull); const flip = eio(T._b0, T.b0, k) * (1 - eio(T._e, T.e, k)); P.roll = P.roll * (1 - flip) - 0.9 * flip; P.tilt = P.tilt * (1 - flip) - 0.7 * flip; } else H.copy(fh);
           if (k < T.b0) L.copy(port).lerp(H, eio(T._b0, T.b0, k)); else if (k < T._e) L.copy(H); else L.copy(H).lerp(fh, eio(T._e, T.e, k));
         }
       }
@@ -916,12 +884,12 @@ export class ViewModel {
   }
   // Box-magazine reload (pistols, rifles, SMGs, snipers, MAG-7): grab the mag (the gun tilts and rolls toward
   // the hand), a short grasp, yank it out (the gun bobs as the weight leaves) and drop it, hand to the pouch,
-  // the fresh mag comes up fast and slams home (jolt), then — only when the gun ran dry — close the action.
+  // the fresh mag comes up fast and slams home (jolt), then the action is worked.
   // support-hand point on the magazine, d along the removal direction from the seated position
   hold(d, out) { return out.copy(this.magHome).add(this.magHand).addScaledVector(this.magDirV, d); }
   magFlow(kind, k, ud) {
     const P = this.P, R = this.R, sec = this.sec, L = this.tL, A = this.tA, B = this.tB, H = this.tH, fh = this.foreHome;
-    const empty = this.rkEmpty, rel = empty ? R.rel : 'none', T = rel === 'none' ? this.TT : this.TE, pis = kind === 'pistol', hk = rel === 'hk' && !!ud.bolt;
+    const empty = this.rkEmpty, rel = this.relNow(), T = this.TE, pis = kind === 'pistol', hk = rel === 'hk' && !!ud.bolt;
     const lift = eo(0, T.g + 0.08 * sec, k) * (1 - sm(T.e - 0.08 * sec, T.e + 0.14 * sec, k)) * (1 - sm(0.96, 1, k));
     P.tilt = lift; P.roll = lift;
     if (this.magDirV.y > 0.3) { P.tilt = -0.9 * lift; P.roll = 0.5 * lift; }   // a magazine on top: the gun sinks, the hand above it stays below the crosshair
@@ -954,11 +922,8 @@ export class ViewModel {
     else if (k < T.a) L.copy(H).lerp(pouch, eio(T._a, T.a, k));
     else if (k < T.n) L.copy(pouch).lerp(H, eo(T._n, T.n, k));
     else if (k < T.s) L.copy(H);
-    else if (rel === 'none') {
-      // tactical: a pat on the base plate, back to the fore-end
-      L.copy(H); L.y -= 0.012 * jolt(T.s + 0.1 * sec, 0.16 * sec, k);
-      L.lerp(fh, eio(T._e, T.e, k));
-    } else if (rel === 'slide' || rel === 'knob' || rel === 'boltrel') {
+    else if (rel === 'none') L.copy(H).lerp(fh, eio(T._e, T.e, k));
+    else if (rel === 'slide' || rel === 'knob' || rel === 'boltrel') {
       // thumb on the release: slide stop (left side of the slide), TEC-9 bolt knob, AR bolt catch — a quick
       // press and the slide / bolt flies home
       if (rel === 'slide' && ud.slide) { B.copy(ud.slide.userData.home); B.x -= 0.025; B.y -= 0.01; B.z += 0.06; }
@@ -972,30 +937,32 @@ export class ViewModel {
       else if (k < T._e) { L.copy(B); L.x -= 0.012 * press; L.y -= 0.004 * press; }
       else L.copy(B).lerp(fh, eio(T._e, T.e, k));
       this.cross(k, T.b1, rel === 'boltrel' ? 'boltrelease' : 'sliderelease');
-    } else if (rel === 'rack' || rel === 'hk') {
+    } else if (rel === 'rack' || rel === 'hk' || rel === 'pull') {
       // charging handle: a hard flick back (the hand lets go at the rear), the handle slams forward on its
-      // own — or, locked open, one slap sends it
-      const bh = ud.bolt ? ud.bolt.userData.home : fh, side = bh.x < 0 ? -1 : 1;
-      B.copy(ud.bolt ? this.dGrab : fh);   // where the draw takes hold of it
+      // own — or, locked open, one slap sends it; a pistol's slide the same way
+      const slide = rel === 'pull' && ud.slide, open = hk || R.lock && empty;
+      const bh = slide ? slide.userData.home : ud.bolt ? ud.bolt.userData.home : fh, side = bh.x < 0 ? -1 : 1;
+      B.copy(ud.bolt || slide ? this.dGrab : fh);   // where the draw takes hold of it
       // a handle on the right side: the gun rolls the other way and sinks, so the hand reaches over the top below the crosshair
       if (side > 0) { const flip = eio(T._b0, T.b0, k) * (1 - eio(T._e, T.e, k)); P.roll = lift * (1 - flip) - 0.9 * flip; P.tilt = lift * (1 - 1.7 * flip); } else P.tilt *= (1 - 0.7 * eio(T._b0, T.b0, k) * (1 - eio(T._e, T.e, k)));
-      const travel = R.lock || hk ? 0.05 : pis ? 0.04 : 0.06;
+      const travel = rel === 'pull' ? this.dTravel : pis ? 0.04 : 0.06;
       let z, hz;
-      if (R.lock || hk) {
+      if (open) {
         // locked open: one release; the HK handle is driven through P.bolt only (it is not a lock-back part)
         const rl = 1 - eo(T.b1, T.b1 + 0.04 * sec, k);
         if (hk) { z = P.bolt = 0.045 * rl; } else { P.lock = rl; z = 0.05 * rl; }
         hz = z; P.jolt += 0.9 * jolt(T.b1 + 0.02 * sec, 0.12 * sec, k);
       } else {
         const pull = ei(T._b1, T.b1, k);
-        z = P.bolt = travel * (pull - ei(T._b2, T.b2, k)); hz = travel * pull;
+        z = travel * (pull - ei(T._b2, T.b2, k)); if (slide) P.slide = z; else P.bolt = z; hz = travel * pull;
         P.jolt += 0.4 * jolt(T.b1, 0.1 * sec, k) + 0.7 * jolt(T.b2, 0.12 * sec, k);
       }
       B.z += hz; if (hk) B.y += 0.45 * z;   // the hand point rides the handle (locked back / pulled)
       if (k < T.b0) L.copy(H).lerp(B, eio(T._b0, T.b0, k));
       else if (k < T._e) L.copy(B);
       else L.copy(B).lerp(fh, eio(T._e, T.e, k));
-      if (R.lock || hk) this.cross(k, T.b1, 'boltrelease');
+      if (open) this.cross(k, T.b1, 'boltrelease');
+      else if (pis) this.cross(k, T.b2, 'sliderelease');
       else { this.cross(k, T.b1, 'boltback'); this.cross(k, T.b2, 'boltfwd'); }
     } else if (rel === 'bolt') {
       // bolt action: lift the handle, pull the bolt back, shove it home, lock it down — four snaps with a
@@ -1021,22 +988,22 @@ export class ViewModel {
     P.lhRot = 0.25 * sm(T._n, T.n, k) * (1 - sm(T._s, T.s, k)) + (R.rock ? 1.2 * P.magRock : 0);
     if (hk) this.cross(k, T.l1, 'boltback');
     this.cross(k, T.g, 'magrelease'); this.cross(k, T.o - 0.05 * sec, 'magout'); this.cross(k, T.o, 'dropmag');
-    this.cross(k, T.s, 'magin'); if (rel === 'none') this.cross(k, T.s + 0.1 * sec, 'magtap');
+    this.cross(k, T.s, 'magin');
   }
   // Dual Berettas reload, per gun (i = 0 right, 1 left, which lags a little), kept on screen: both roll inward and
   // the empties slide out and fall (held long enough to see them go), the guns dip to the belt for the fresh mags
   // (shallow: the slides stay in view, muzzles down and spread a little), come back up with the new mags sliding
-  // home (a seat jolt), then the slides snap forward on an empty reload and the guns settle with a small kick-up.
+  // home (a seat jolt), then the slides snap forward (rounds were left: flicked back first) and the guns settle with a small kick-up.
   dualPose(k, i) {
-    const T = this.rkEmpty ? this.TE : this.TT, sec = this.sec, u = k - i * 0.12 * sec, s = i ? -1 : 1;
+    const T = this.TE, sec = this.sec, u = k - i * 0.12 * sec, s = i ? -1 : 1;
     const tilt = eo(0, T.g, u) * (1 - eio(T._a, T.a, u)), down = eio(T._a, T.a, u) * (1 - eio(T._n, T.n, u));
-    const seat = jolt(T.s - 0.02 * sec, 0.2 * sec, u), snap = this.rkEmpty ? jolt(T.b1, 0.22 * sec, u) : 0;
+    const seat = jolt(T.s - 0.02 * sec, 0.2 * sec, u), snap = jolt(T.b1, 0.22 * sec, u);
     const settle = eo(T._e, T.e, u) * (1 - eio(T.e, T.e + 0.08 * sec, u));   // a brief roll-out as the guns come back to the hold
     let magOut = 0, magVis = true;
     if (u < T.o) magOut = 0.12 * ei(T._o, T.o, u);
     else if (u < T._n) magVis = false;
     else magOut = 0.1 * (1 - eo(T._n, T.n, u)) * (1 - ei(T._s, T.s, u));
-    const rel = this.rkEmpty ? 1 - eo(T.b1, T.b1 + 0.04 * sec, u) : 0;   // slides locked back until the release
+    const rel = (this.rkEmpty ? 1 : ei(T._b1 - 0.1 * sec, T._b1, u)) * (1 - eo(T.b1, T.b1 + 0.04 * sec, u));   // slides locked back until the release
     const D = this.D[i];
     D.x = s * 0.035 * down;
     D.y = 0.03 * tilt - 0.13 * down + 0.012 * seat + 0.01 * snap;
@@ -1142,30 +1109,18 @@ export class ViewModel {
     // melee / inspect offsets; for the knife these turn the arm about the elbow (see setWeapon)
     const dlt = this.dlt || (this.dlt = [0, 0, 0, 0, 0, 0]);
     for (let i = 0; i < 6; i++) dlt[i] = 0;
-    let wristX = 0, flexX = 0, cut = 0;
-    if (this.melee) {
+    if (this.melee) {   // (its pose: swingPose)
       this.melee.t += dt;
-      const mu = Math.min(1, this.melee.t / this.melee.dur), o = track(this.melee.track, mu);
-      for (let i = 0; i < 6; i++) dlt[i] += o[i];
-      // knife module extras: wrist roll about the forearm (view.meleeWrist), wrist bend in the screen plane (view.meleeFlex)
-      const mw = this.view.meleeWrist && this.view.meleeWrist[this.melee.name], mx = this.view.meleeFlex && this.view.meleeFlex[this.melee.name];
-      if (mw) wristX = keyAt(mw, mu);
-      if (mx) flexX = keyAt(mx, mu);
-      if (this.view.slashHold && this.melee.name !== 'stab') cut = 1 - sm(0.6, 1, mu);
       if (this.melee.t >= this.melee.dur) this.melee = null;
     }
-    // a light slash holds the knife its own way (view.slashHold): taken in 0.06 s, given back as the slash runs out
-    { const k = this.holdK || 0, m = dt / 0.06; cut = this.holdK = kind === 'knife' ? k + Math.max(-m, Math.min(m, cut - k)) : 0; }
-    if (cut) { const a = this.view.slashHold?.rot, r = this.view.rot; if (a) { rx += (a[0] - r[0]) * cut; ry += (a[1] - r[1]) * cut; rz += (a[2] - r[2]) * cut; } }
-    if (this.wristAx) this.setWrist(wristX, flexX, cut);
     if (this.inspT >= 0) {
       if (st.reload >= 0) this.inspT = -1;
       else {
         this.inspT += dt;
         const u = Math.min(1, this.inspT / this.inspDur);
-        const o = track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
+        const o = SPIN[this.id] ? Z : track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
         for (let i = 0; i < 6; i++) dlt[i] += o[i];
-        if (kind === 'knife') {
+        if (kind === 'knife' && !SPIN[this.id]) {
           if (this.view.inspectSpin) { const sp = this.view.inspectSpin(u, sm); spinX += sp[0]; spin += sp[1]; }   // the module's own twirl (karambit: about the ring)
           else spin += Math.PI * (sm(0.3, 0.44, u) + sm(0.66, 0.8, u));   // flip the blade over, then back
         }
@@ -1177,6 +1132,7 @@ export class ViewModel {
       this.carryOver(c, this.melee !== c.a || this.inspT < c.b, dt); c.a = this.melee; c.b = this.inspT;
       for (let i = 0; i < 6; i++) dlt[i] = v[i]; spinX = v[6]; spin = v[7];
     }
+    { const tw = spinStep(this, dt); if (kind === 'knife') spinX += tw.a; }
     if (kind === 'knife') for (let i = 0; i < 6; i++) dlt[i] += Q.arm[i];   // the draw flourish's wrist / arm moves
     let armQ = null;
     if (kind === 'knife' && this.elbow) {
@@ -1199,14 +1155,15 @@ export class ViewModel {
     if (ud.nade) { ud.nade.position.set(0, Q.nadeY, 0); ud.nade.rotation.set(Q.nadeRx, Q.nadeRy, Q.nadeRz); }
 
     // reload: keep a smooth local clock, resync to the server's progress when it drifts. Whether the
-    // mag ran dry is sampled when the reload starts (a tactical reload skips closing the action).
+    // mag ran dry is sampled when the reload starts (relNow: how the action is worked).
     if (st.reload < 0 || !W.reload) this.rk = -1;
     else if (this.rk < 0 || Math.abs(this.rk - st.reload) > 0.12) {
       // a new reload (or one restarted between two snapshots): sample the empty flag, replay the stages
-      if (this.rk < 0 || st.reload < this.rk - 0.12) { this.rkEmpty = st.empty !== false; this.lastRk = -1; }
+      if (this.rk < 0 || st.reload < this.rk - 0.12) { this.rkEmpty = (st.dry ?? st.empty) !== false; this.lastRk = this.joinRk ? st.reload : -1; if (W.shells && st.shells) this.setTable(this.id, st.shells); }
       this.rk = st.reload;
     }
-    else this.rk = Math.min(1, this.rk + dt / W.reload);
+    else this.rk = Math.min(1, this.rk + dt * this.sec);
+    this.joinRk = false;
     if (this.rk < 0) this.lastRk = -1;
     if (this.rk >= 0) this.cockT = 9;
     // action locked open on an empty mag (slides, TEC-9 knob, XM1014 / SCAR bolt) until the reload releases it
@@ -1305,6 +1262,8 @@ export class ViewModel {
       this.holder.position.set(v[0], v[1], v[2]); this.holder.rotation.set(v[3], v[4], v[5]); this.camPitch = v[6]; this.camRoll = v[7];
     }
     if (armQ) this.holder.quaternion.premultiply(armQ);
+    if (kind === 'knife' && this.view.swing) swingPose(this); else this.ks = null;
+    spinPose(this, kind);
     liveArms(this, kind, dt);
     if (this.flashT > 0) { this.flashT -= Math.min(dt, 0.04); if (this.flashT <= 0) this.flash.visible = false; }
     this.muzzleLight.intensity *= Math.exp(-Math.min(dt, 0.04) * 40);
@@ -1347,9 +1306,9 @@ export class ViewModel {
       const g = guns[i], gu = g.userData, sT = i ? this.shotT2 : this.shotT, kk = i ? this.kick2 : this.kick1;
       const D = k >= 0 ? this.dualPose(k, i) : this.dualRest(i, dt);
       if (k >= 0) {
-        const T = this.rkEmpty ? this.TE : this.TT, sec = this.sec, off = i * 0.12 * sec;
+        const T = this.TE, sec = this.sec, off = i * 0.12 * sec;
         this.cross(k, T.g + off, 'magrelease'); this.cross(k, T.o - 0.05 * sec + off, 'magout'); this.cross(k, T.o + off, 'dropmag', g);
-        this.cross(k, T.s + off, 'magin'); if (this.rkEmpty) this.cross(k, T.b1 + off, 'sliderelease');
+        this.cross(k, T.s + off, 'magin'); this.cross(k, T.b1 + off, 'sliderelease');
       }
       g.position.copy(this.gunHome[i]);
       g.position.z += kk * 0.05; g.position.y += kk * 0.01 + D.y + 0.02 * tw; g.position.x += D.x;

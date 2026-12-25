@@ -2,7 +2,7 @@
 // explosions, grenade smoke clouds and molotov fires, dropped magazines.
 import * as THREE from 'three';
 import { FLASH_TEX } from './viewmodel.js';
-import { standHeight } from '../shared/map.js';
+import { raycast, standHeight, wallSurface } from '../shared/map.js';
 import { SMOKE, smokeCeil, smokeDepthAt, smokeSolid, smokeDrop } from '../shared/physics.js';
 import { NADE } from '../shared/weapons.js';
 
@@ -14,63 +14,174 @@ function dotTex(soft = true) {
   g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }
-// bullet hole in stone: ragged chipped crater (pale freshly-broken stone), dark scorched pit, a few
-// radial cracks and a faint dust halo
-function holeTex() {
-  const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
-  const g = c.getContext('2d'), C = S / 2;
-  const halo = g.createRadialGradient(C, C, 0, C, C, C);
-  halo.addColorStop(0, 'rgba(60,45,30,0.35)'); halo.addColorStop(0.5, 'rgba(70,55,38,0.12)'); halo.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = halo; g.fillRect(0, 0, S, S);
-  const blob = (r, jit, fill) => {
+// Marks on the walls, one atlas (4 x 4 cells of 128 px): row 0 = bullet holes in stone, row 1 = two in wood and two in metal,
+// row 2 = two knife slashes (each two cells wide), row 3 = two gashes of the heavy hook. Drawn as if lit from above (the upper lip of a pit is in
+// shade, the lower one catches the light), so a decal is only turned a little when it is placed.
+const DECAL_CELLS = { stone: [0, 1, 2, 3], wood: [4, 5], metal: [6, 7], slash: [8, 10], stab: [12, 14] };
+const CHIPS = { stone: [0.42, 0.27, 0.13], sand: [0.45, 0.29, 0.13], wood: [0.26, 0.15, 0.07], metal: [0.17, 0.17, 0.14] };   // (linear rgb of the bits knocked off)
+const CUT_TINT = { stone: '#ffffff', sand: '#ffffff', wood: '#c9a27a', metal: '#8f968f' };   // the knife cuts are drawn in stone: their colour on the rest
+function decalTex() {
+  const S = 128, c = document.createElement('canvas'); c.width = c.height = S * 4;
+  const g = c.getContext('2d'), rnd = (a, b) => a + Math.random() * (b - a);
+  // (a trace of grey everywhere: fully clear pixels count as black in the smaller mip levels and would rim every mark)
+  g.fillStyle = 'rgba(128,128,128,0.008)'; g.fillRect(0, 0, S * 4, S * 4);
+  const cell = (i, w, draw) => { g.save(); g.beginPath(); g.rect(i % 4 * S, (i >> 2) * S, w * S, S); g.clip(); g.translate((i % 4 + w / 2) * S, ((i >> 2) + 0.5) * S); draw(); g.restore(); };
+  // ragged polygon around (x, y), radii rx / ry with jitter
+  const chip = (x, y, rx, ry, jit, fill, n = 13) => {
     g.beginPath();
-    for (let k = 0; k <= 14; k++) { const a = k / 14 * 6.2832, q = r * (1 - jit / 2 + Math.random() * jit); k ? g.lineTo(C + Math.cos(a) * q, C + Math.sin(a) * q) : g.moveTo(C + Math.cos(a) * q, C + Math.sin(a) * q); }
+    for (let k = 0; k < n; k++) { const a = (k + rnd(-0.3, 0.3)) / n * 6.2832, q = 1 - jit / 2 + Math.random() * jit; g.lineTo(x + Math.cos(a) * rx * q, y + Math.sin(a) * ry * q); }
     g.closePath(); g.fillStyle = fill; g.fill();
   };
-  g.strokeStyle = 'rgba(35,25,15,0.55)'; g.lineWidth = 1.5;
-  for (let i = 0; i < 5; i++) {
-    let x = C, y = C, a = Math.random() * 6.2832; g.beginPath(); g.moveTo(x, y);
-    for (let s = 0; s < 4; s++) { a += (Math.random() - 0.5) * 0.9; x += Math.cos(a) * 8; y += Math.sin(a) * 8; g.lineTo(x, y); }
-    g.stroke();
+  const halo = (r, col, a) => {
+    const h = g.createRadialGradient(0, 0, 0, 0, 0, r);
+    h.addColorStop(0, `rgba(${col},${a})`); h.addColorStop(0.45, `rgba(${col},${a * 0.45})`); h.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = h; g.fillRect(-S, -S, S * 2, S * 2);
+  };
+  // shade at the top, light at the bottom of a dent of radius r
+  const dent = (r, dark, light) => { const d = g.createLinearGradient(0, -r, 0, r); d.addColorStop(0, dark); d.addColorStop(1, light); return d; };
+  const pit = (r, jit) => {
+    const p = g.createRadialGradient(0, -r * 0.15, 0, 0, 0, r * 1.15);
+    p.addColorStop(0, 'rgba(10,8,6,1)'); p.addColorStop(0.65, 'rgba(22,16,11,0.98)'); p.addColorStop(1, 'rgba(52,40,28,0.85)');
+    chip(0, 0, r, r * rnd(0.88, 1.05), jit, p);
+  };
+  for (const i of DECAL_CELLS.stone) cell(i, 1, () => {
+    halo(56, '58,46,33', 0.36);
+    const r = rnd(20, 25);
+    // the plaster around the hole broke away: pale and uneven, with a few loose flakes beside it
+    chip(rnd(-3, 3), rnd(0, 3), r * rnd(1.05, 1.3), r * rnd(0.95, 1.15), 0.55, 'rgba(218,200,168,0.8)');
+    for (let k = 0; k < 5; k++) { const a = rnd(0, 6.28), d = r * rnd(1.15, 1.7); chip(Math.cos(a) * d, Math.sin(a) * d, rnd(2, 4.5), rnd(1.5, 3), 0.6, 'rgba(212,194,162,0.6)', 6); }
+    chip(0, -0.5, r * 0.78, r * 0.72, 0.4, dent(r * 0.75, 'rgba(70,54,38,0.97)', 'rgba(158,134,102,0.95)'));
+    g.strokeStyle = 'rgba(48,36,25,0.6)'; g.lineWidth = 1.3; g.lineJoin = 'round';
+    for (let k = 0, n = 2 + (Math.random() * 3 | 0); k < n; k++) {
+      let a = rnd(0, 6.28), x = Math.cos(a) * r * 0.6, y = Math.sin(a) * r * 0.6; g.beginPath(); g.moveTo(x, y);
+      for (let s = 0; s < 3; s++) { a += rnd(-0.45, 0.45); const l = rnd(5, 10); x += Math.cos(a) * l; y += Math.sin(a) * l; g.lineTo(x, y); }
+      g.stroke();
+    }
+    pit(r * 0.52, 0.35);
+  });
+  for (const i of DECAL_CELLS.wood) cell(i, 1, () => {
+    halo(44, '40,26,14', 0.36);
+    // splinters torn up along the grain
+    for (let k = 0; k < 12; k++) {
+      const x = rnd(-13, 13), up = k % 2 ? 1 : -1, l = rnd(16, 40) * (1 - Math.abs(x) / 26), w = rnd(1.6, 3.4);
+      g.fillStyle = k % 3 ? 'rgba(206,166,112,0.85)' : 'rgba(62,38,20,0.7)';
+      g.beginPath(); g.moveTo(x - w, 0); g.lineTo(x + w, 0); g.lineTo(x + rnd(-2, 2), up * l); g.closePath(); g.fill();
+    }
+    chip(0, 0, 15, 17, 0.35, dent(16, 'rgba(58,36,20,0.95)', 'rgba(150,108,66,0.92)'));
+    pit(11, 0.25);
+  });
+  for (const i of DECAL_CELLS.metal) cell(i, 1, () => {
+    halo(40, '30,30,30', 0.34);
+    chip(0, 0, 18, 18, 0.16, dent(18, 'rgba(66,66,66,0.8)', 'rgba(176,174,166,0.9)'), 18);   // bare metal pushed in, no paint left
+    pit(12, 0.14);
+  });
+  // a cut from (-l, 0) to (l, 0) that sags by bow: thickest at `at`, a needle at both ends; (dy, ragged) for the chipped edge under it
+  const cut = (l, w, bow, at, dy, ragged, fill) => {
+    const N = 26, y = (u) => bow * (1 - (2 * u - 1) ** 2) - bow * 0.5 + dy, t = (u) => w / 2 * Math.pow(u < at ? u / at : (1 - u) / (1 - at), 0.7) * (1 - ragged * Math.random());
+    g.beginPath(); g.moveTo(-l, y(0));
+    for (let k = 1; k <= N; k++) g.lineTo((2 * k / N - 1) * l, y(k / N) - t(k / N));
+    for (let k = N - 1; k > 0; k--) g.lineTo((2 * k / N - 1) * l, y(k / N) + t(k / N));
+    g.closePath(); g.fillStyle = fill; g.fill();
+  };
+  for (const i of DECAL_CELLS.slash) cell(i, 2, () => {
+    const bow = rnd(5, 10), at = rnd(0.32, 0.45);
+    cut(118, 32, bow, at, 1, 0.3, 'rgba(70,54,38,0.16)');
+    cut(114, 21, bow, at, 3.5, 0.55, 'rgba(236,222,194,0.9)');
+    cut(112, 7.5, bow, at, 0, 0.2, 'rgba(30,22,15,0.96)');
+    cut(rnd(50, 70), 2.6, bow * 0.4, 0.5, -rnd(11, 15), 0.3, 'rgba(60,46,32,0.5)');   // a hair-thin second scratch beside it
+    for (let k = 0; k < 7; k++) { const x = rnd(-80, 70); chip(x, bow * (0.5 - (x / 112) ** 2) + rnd(5, 11), rnd(2, 5), rnd(1.2, 2.6), 0.6, 'rgba(218,200,168,0.65)', 6); }
+  });
+  for (const i of DECAL_CELLS.stab) cell(i, 2, () => {
+    g.save(); g.scale(1.7, 0.9); halo(54, '58,46,33', 0.34); g.restore();
+    const at = rnd(0.42, 0.55);
+    cut(96, 62, 0, at, 4, 0.5, 'rgba(234,219,190,0.9)');
+    cut(88, 31, 0, at, 0, 0.25, dent(15, 'rgba(62,47,33,0.97)', 'rgba(150,126,95,0.95)'));
+    cut(82, 19, 0, at, -1, 0.15, 'rgba(12,9,7,1)');
+    for (let k = 0; k < 6; k++) { const a = rnd(0, 6.28); chip(Math.cos(a) * rnd(40, 80), Math.sin(a) * rnd(24, 34), rnd(2, 5), rnd(1.5, 3), 0.6, 'rgba(214,196,164,0.6)', 6); }
+  });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+// a splash of blood: an uneven wet patch with drops and short streaks thrown around it
+function bloodTex() {
+  const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d'), C = S / 2;
+  const blob = (x, y, r, jit) => {
+    g.beginPath();
+    for (let k = 0; k <= 16; k++) { const a = k / 16 * 6.2832, q = r * (1 - jit / 2 + Math.random() * jit); k ? g.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q) : g.moveTo(x + Math.cos(a) * q, y + Math.sin(a) * q); }
+    g.closePath(); g.fill();
+  };
+  g.fillStyle = 'rgba(122,8,6,0.9)'; blob(C, C, 24, 0.7);
+  for (let i = 0; i < 46; i++) {
+    const a = Math.random() * 6.2832, d = 18 + Math.random() * Math.random() * 40, r = Math.max(1, (1 - d / 64) * 7 * Math.random() + 1);
+    g.fillStyle = `rgba(${105 + Math.random() * 35 | 0},6,5,${0.75 + Math.random() * 0.2})`;
+    blob(C + Math.cos(a) * d, C + Math.sin(a) * d, r, 0.4);
+    if (i % 4 === 0) { g.strokeStyle = g.fillStyle; g.lineWidth = r * 0.8; g.beginPath(); g.moveTo(C + Math.cos(a) * 14, C + Math.sin(a) * 14); g.lineTo(C + Math.cos(a) * d, C + Math.sin(a) * d); g.stroke(); }
   }
-  blob(26, 0.5, 'rgba(225,205,170,0.85)');      // freshly chipped stone
-  blob(17, 0.4, 'rgba(120,95,65,0.95)');
-  const pit = g.createRadialGradient(C, C, 0, C, C, 12);
-  pit.addColorStop(0, 'rgba(8,6,4,1)'); pit.addColorStop(0.7, 'rgba(25,18,10,1)'); pit.addColorStop(1, 'rgba(50,38,25,0.9)');
-  blob(12, 0.3, pit);
+  g.fillStyle = 'rgba(70,2,2,0.75)'; blob(C - 3, C + 2, 13, 0.6);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
-// cross-section of a tracer streak (v runs across the width): near-white core, orange glow and a dark
-// rim so it still reads against the bright sand walls
-function tracerTex() {
-  const c = document.createElement('canvas'); c.width = 4; c.height = 32;
-  const g = c.getContext('2d');
-  const grd = g.createLinearGradient(0, 0, 0, 32);
-  grd.addColorStop(0, 'rgba(70,25,0,0)'); grd.addColorStop(0.18, 'rgba(90,35,0,0.55)');
-  grd.addColorStop(0.32, 'rgba(255,140,20,0.95)'); grd.addColorStop(0.5, 'rgba(255,248,210,1)');
-  grd.addColorStop(0.68, 'rgba(255,140,20,0.95)'); grd.addColorStop(0.82, 'rgba(90,35,0,0.55)'); grd.addColorStop(1, 'rgba(70,25,0,0)');
-  g.fillStyle = grd; g.fillRect(0, 0, 4, 32);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-// impact marker: hot core, orange ring, dark halo
-function markTex() {
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grd.addColorStop(0, 'rgba(255,255,230,1)'); grd.addColorStop(0.25, 'rgba(255,200,60,1)');
-  grd.addColorStop(0.5, 'rgba(255,110,10,0.9)'); grd.addColorStop(0.72, 'rgba(60,20,0,0.45)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-const HOLE_MAX = 160;       // bullet holes kept on the walls (Effects.setHoleCap lowers it on the Low preset)
+const BLOOD_MAX = 220, BLOOD_FADE = 3;   // blood stains kept in the world (a ring), and how long one takes to fade out at the end
+const HOLE_MAX = 160;       // bullet holes and knife cuts kept on the walls (Effects.setHoleCap lowers it on the Low preset)
 const TRACER_SPEED = 280;   // m/s: fast, but slow enough to follow with the eye
 const TRACER_MAX = 64;
-const TRAIL_FADE = 0.4;     // s the trail of your own shot stays after the bullet lands
+const TRACER_START = 0.12;  // m: the first bit is left out so that the line does not touch the gun (seen first-person half of the line is the first metre)
+const TRACER_PX = 3.1;      // half the width of the line in pixels at 720p, soft edge included
+// Tracers: one screen-facing quad per bullet, all in one instanced draw call and worked out on the GPU (uploaded once per shot,
+// nothing is written while they fly). ia = muzzle, ib = impact, ip = (start time, strength, seconds the path stays).
+// Every pixel knows when the bullet passed it: bright just behind the bullet, then a faint line that dies away from the muzzle on.
+// A path seen nearly end-on (your own shots, or somebody shooting at you) squeezes most of its length into a few pixels at its
+// far end, so it thins out and fades there: many of them on one spot never add up to a glowing dot.
+const TRACER_VS = `
+attribute vec3 ia; attribute vec3 ib; attribute vec3 ip;
+uniform float uTime; uniform float uPx; uniform float uHalf;
+varying float vS; varying vec3 vW; varying vec3 vK; varying vec4 vP;
+void main() {
+  float age = uTime - ip.x, L = distance(ia, ib), run = START + age * SPEED, streak = (3.0 + L * 0.08) * (ip.z > 0.0 ? 1.0 : 2.0);
+  gl_Position = vec4(0.0, 0.0, 2.0, 1.0); vS = 0.0; vW = vec3(0.0, 0.0, 1.0); vK = vec3(0.0); vP = vec4(run, streak, ip.yz);
+  if (ip.y <= 0.0 || run > L + max(streak * 4.0, ip.z * SPEED)) return;
+  float s0 = START, s1 = min(L, run);
+  vec3 d = (ib - ia) / L;
+  vec4 a = viewMatrix * vec4(ia + d * s0, 1.0), b = viewMatrix * vec4(ia + d * s1, 1.0);
+  // leave out the part behind the camera
+  const float N = -0.15;
+  if (a.z > N && b.z > N) return;
+  float k = (N - a.z) / (b.z - a.z);
+  if (a.z > N) { a = mix(a, b, k); s0 = mix(s0, s1, k); }
+  else if (b.z > N) { b = mix(a, b, k); s1 = mix(s0, s1, k); }
+  vec4 ca = projectionMatrix * a, cb = projectionMatrix * b;
+  vec2 asp = vec2(projectionMatrix[1][1] / projectionMatrix[0][0], 1.0);
+  vec2 e = (cb.xy / cb.w - ca.xy / ca.w) * asp;
+  float px = length(e) / uPx;
+  e = px > 0.01 ? normalize(e) : vec2(1.0, 0.0);
+  // how squeezed each end is: 0 for a path across the view, 1 for an end far away while the other one is close
+  float sa = smoothstep(1.5, 9.0, ca.w / cb.w), sb = smoothstep(1.5, 9.0, cb.w / ca.w), u = position.x;
+  vec4 p = u < 0.5 ? ca : cb;
+  p.xy += vec2(-e.y, e.x) / asp * position.y * uHalf * (1.0 - 0.5 * (u < 0.5 ? sa : sb)) * p.w;
+  gl_Position = p;
+  vS = mix(s0, s1, u);
+  vW = vec3(position.y, u, 1.0) * p.w;   // (even across the screen, not in perspective)
+  vK = vec3(sa, sb, smoothstep(6.0, 60.0, px));
+}`;
+const TRACER_FS = `
+varying float vS; varying vec3 vW; varying vec3 vK; varying vec4 vP;
+#include <common>
+void main() {
+  float r = abs(vW.x / vW.z), u = vW.y / vW.z, back = vP.x - vS;   // back: metres the bullet has flown since it was here
+  float stay = vP.w > 0.0 ? clamp(1.0 - back / (vP.w * SPEED), 0.0, 1.0) : 0.0;
+  float a = 0.95 * sqrt(stay) + (vP.w > 0.0 ? 0.45 : 0.9) * exp(-back / vP.y);
+  a *= vP.z * vK.z * smoothstep(START, START + 0.3, vS);
+  a *= (1.0 - 0.8 * vK.x * (1.0 - smoothstep(0.0, 0.4, u))) * (1.0 - 0.8 * vK.y * smoothstep(0.6, 1.0, u));
+  float core = 1.0 - smoothstep(0.05, 0.6, r), rim = 1.0 - smoothstep(0.35, 1.0, r);
+  a *= max(core, rim * 0.5);   // a thin brownish edge, so that the pale line still shows on a bright wall
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(mix(vec3(0.20, 0.12, 0.05), vec3(1.0, 0.86, 0.58), core), min(a, 1.0));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
 // puffs per smoke cloud: an even ring along the floor at the rim, a few on the floor inside, an even ring at
 // waist-to-head height at the rim, the rest filling the walls and the dome. The rims sit at the edge of the shared
 // sight-blocking volume so a player standing just inside it still has puffs between him and you. The low preset
@@ -249,45 +360,46 @@ export class Effects {
     this.smokeTex = smokeTex();
     this.smoke = new Particles(scene, 300, 1.5, false, { map: this.smokeTex, opacity: 0.65 });
     this.puffs = new Particles(scene, 120, 0.55, false, { map: this.smokeTex, opacity: 0.55 });
-    // tracers: camera-facing ribbons in one buffer (one draw call). Each tracer has a streak that flies
-    // from the muzzle to the impact and, optionally, a thin trail along the whole path that fades out.
-    this.tracers = [];
-    for (let i = 0; i < TRACER_MAX; i++) this.tracers.push({ from: new THREE.Vector3(), to: new THREE.Vector3(), dir: new THREE.Vector3(), len: 0, age: 0, end: 0, trail: false, live: false });
-    this.ti = 0;
-    const nq = TRACER_MAX * 2, tg = new THREE.BufferGeometry();
-    this.trPos = new Float32Array(nq * 12); this.trCol = new Float32Array(nq * 16);
-    const uv = new Float32Array(nq * 8), idx = [];
-    for (let q = 0; q < nq; q++) {
-      uv.set([0, 0, 0, 1, 1, 1, 1, 0], q * 8);
-      const k = q * 4; idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
-    }
-    tg.setAttribute('position', new THREE.BufferAttribute(this.trPos, 3));
-    tg.setAttribute('color', new THREE.BufferAttribute(this.trCol, 4));
-    tg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    tg.setIndex(idx);
-    this.trGeo = tg;
-    this.trMesh = new THREE.Mesh(tg, new THREE.MeshBasicMaterial({ map: tracerTex(), vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    // tracers (TRACER_VS): a ring of TRACER_MAX instances, drawn only while one is in flight or fading
+    const tg = new THREE.InstancedBufferGeometry(), slots = (n) => new THREE.InstancedBufferAttribute(new Float32Array(TRACER_MAX * n), n).setUsage(THREE.DynamicDrawUsage);
+    tg.setAttribute('position', new THREE.Float32BufferAttribute([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0], 3)); tg.setIndex([0, 1, 2, 0, 2, 3]);
+    tg.setAttribute('ia', this.trFrom = slots(3)); tg.setAttribute('ib', this.trTo = slots(3)); tg.setAttribute('ip', this.trInfo = slots(3));
+    tg.instanceCount = TRACER_MAX;
+    this.trMesh = new THREE.Mesh(tg, new THREE.ShaderMaterial({ uniforms: { uTime: { value: 0 }, uPx: { value: 0 }, uHalf: { value: 0 } }, vertexShader: TRACER_VS, fragmentShader: TRACER_FS,
+      defines: { SPEED: TRACER_SPEED.toFixed(1), START: TRACER_START.toFixed(2) }, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
     this.trMesh.frustumCulled = false; this.trMesh.renderOrder = -1;   // before the smoke sprites, so tracers vanish behind smoke
-    this.trMesh.visible = false; this.trActive = false;   // drawn only while a tracer is in flight (tracer() wakes it)
+    this.trMesh.visible = false;
+    this.ti = 0; this.trClock = 0; this.trEnd = 0;   // trEnd: when the last one is gone
     scene.add(this.trMesh);
-    this.tv = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-    // impact markers: a short glowing dot where your own bullets land
-    this.marks = [];
-    const mt = markTex();
-    for (let i = 0; i < 24; i++) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: mt, transparent: true, depthWrite: false, fog: false }));
-      s.visible = false; scene.add(s); this.marks.push({ s, life: 0 });
-    }
-    this.mki = 0;
-    // bullet holes: one instanced mesh (one draw call for all of them), a ring of HOLE_MAX slots, the oldest reused first.
-    // Drawn first among the transparent effects (they are decals on opaque walls, under any smoke / tracer / flash)
-    // lit (Lambert), so holes in shade or in a tunnel are not brighter than the wall around them
-    const hm = new THREE.MeshLambertMaterial({ map: holeTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
-    this.holeMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.14, 0.14), hm, HOLE_MAX);
+    // bullet holes and knife cuts: one instanced mesh (one draw call for all of them), a ring of HOLE_MAX slots, the oldest reused first;
+    // aCell picks the drawing in the atlas. Drawn first among the transparent effects (they are decals on opaque walls, under any
+    // smoke / tracer / flash). Lit (Lambert), so marks in shade or in a tunnel are not brighter than the wall around them
+    const hg = new THREE.PlaneGeometry(1, 1), hm = new THREE.MeshLambertMaterial({ map: decalTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+    this.holeCell = new THREE.InstancedBufferAttribute(new Float32Array(HOLE_MAX * 4), 4).setUsage(THREE.DynamicDrawUsage);
+    hg.setAttribute('aCell', this.holeCell);
+    hm.onBeforeCompile = (s) => { s.vertexShader = 'attribute vec4 aCell;\n' + s.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv = aCell.xy + uv * aCell.zw;'); };
+    hm.customProgramCacheKey = () => 'wallMark';
+    this.holeMesh = new THREE.InstancedMesh(hg, hm, HOLE_MAX);
     this.holeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.holeMesh.count = 0; this.holeMesh.visible = false; this.holeMesh.frustumCulled = false; this.holeMesh.receiveShadow = true; this.holeMesh.renderOrder = -2;
+    this.cutTint = new THREE.Color(); for (let i = 0; i < HOLE_MAX; i++) this.holeMesh.setColorAt(i, this.cutTint);   // (from the start: the shader depends on it)
+    this.holeMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.holeMesh);
-    this.holeObj = new THREE.Object3D(); this.holeCap = HOLE_MAX; this.hi = 0; this.holeN = 0;
+    this.holeObj = new THREE.Object3D(); this.holeV = new THREE.Vector3(); this.holeCap = HOLE_MAX; this.hi = 0; this.holeN = 0;
+    // blood stains: decals like the holes (one draw call, a ring), each with its own end time; aAlpha fades it out
+    const bg = new THREE.PlaneGeometry(1, 1);
+    this.bloodAlpha = new THREE.InstancedBufferAttribute(new Float32Array(BLOOD_MAX), 1);
+    bg.setAttribute('aAlpha', this.bloodAlpha);
+    const bm = new THREE.MeshLambertMaterial({ map: bloodTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+    bm.onBeforeCompile = (s) => {
+      s.vertexShader = 'attribute float aAlpha;\nvarying float vFade;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aAlpha;');
+      s.fragmentShader = 'varying float vFade;\n' + s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vFade;');
+    };
+    bm.customProgramCacheKey = () => 'bloodFade';
+    this.bloodMesh = new THREE.InstancedMesh(bg, bm, BLOOD_MAX);
+    this.bloodMesh.count = 0; this.bloodMesh.visible = false; this.bloodMesh.frustumCulled = false; this.bloodMesh.receiveShadow = true; this.bloodMesh.renderOrder = -3;
+    scene.add(this.bloodMesh);
+    this.bloodObj = new THREE.Object3D(); this.bloodEnd = new Float64Array(BLOOD_MAX); this.bi = 0; this.bloodN = 0; this.clock = 0;
     // dynamic muzzle light
     this.light = new THREE.PointLight('#ffc070', 0, 9, 1.5);
     this.lightT = 0;
@@ -351,79 +463,22 @@ export class Effects {
     this.lightsOn = on;
     for (const l of this.pointLights) { if (on) this.scene.add(l); else { this.scene.remove(l); l.intensity = 0; } }
   }
-  // trail: also draw the whole bullet path as a thin line that fades out (your own shots)
-  tracer(from, to, trail = false) {
+  // strength: 1 = your own rifle; stay: seconds the path can still be seen behind the bullet (0: only the short streak that flies along)
+  tracer(from, to, strength = 1, stay = 0) {
     const len = from.distanceTo(to);
     if (len < 1.5) return;
-    const t = this.tracers[this.ti++ % this.tracers.length];
-    t.from.copy(from); t.to.copy(to); t.dir.subVectors(to, from).divideScalar(len); t.len = len;
-    t.streak = Math.min(len * 0.5, 2.5 + len * 0.06);
-    t.age = 0; t.end = (len + t.streak) / TRACER_SPEED; t.trail = trail;
-    if (trail) t.end = Math.max(t.end, len / TRACER_SPEED + TRAIL_FADE);
-    t.live = true;
-    this.trActive = true; this.trMesh.visible = true;
+    const i = this.ti++ % TRACER_MAX;
+    this.trFrom.setXYZ(i, from.x, from.y, from.z); this.trTo.setXYZ(i, to.x, to.y, to.z); this.trInfo.setXYZ(i, this.trClock, strength, stay);
+    this.trFrom.needsUpdate = this.trTo.needsUpdate = this.trInfo.needsUpdate = true;
+    this.trEnd = Math.max(this.trEnd, this.trClock + Math.max(stay, (24 + len * 0.64) / TRACER_SPEED) + len / TRACER_SPEED);
+    this.trMesh.visible = true;
   }
-  // impact marker for your own hits on walls / floors
-  mark(p, n) {
-    const m = this.marks[this.mki++ % this.marks.length];
-    m.s.position.set(p.x + n.x * 0.04, p.y + n.y * 0.04, p.z + n.z * 0.04);
-    m.life = 0.45; m.s.visible = true; m.s.material.opacity = 1;
-  }
-  // writes camera-facing ribbon q from a to b; widths are in screen pixels (pxK = metres per pixel at 1 m)
-  ribbon(q, a, b, wa, wb, ca, cb, cam, pxK) {
-    const [d, s, ta, tb] = this.tv;
-    d.subVectors(b, a);
-    const half = (p, w, out) => {
-      s.subVectors(cam.position, p);
-      out.crossVectors(d, s).normalize().multiplyScalar(Math.max(0.004, s.length() * pxK * w) / 2);
-    };
-    half(a, wa, ta); half(b, wb, tb);
-    const P = this.trPos, o = q * 12;
-    P[o] = a.x - ta.x; P[o + 1] = a.y - ta.y; P[o + 2] = a.z - ta.z;
-    P[o + 3] = a.x + ta.x; P[o + 4] = a.y + ta.y; P[o + 5] = a.z + ta.z;
-    P[o + 6] = b.x + tb.x; P[o + 7] = b.y + tb.y; P[o + 8] = b.z + tb.z;
-    P[o + 9] = b.x - tb.x; P[o + 10] = b.y - tb.y; P[o + 11] = b.z - tb.z;
-    this.trCol.set(ca, q * 16); this.trCol.set(ca, q * 16 + 4); this.trCol.set(cb, q * 16 + 8); this.trCol.set(cb, q * 16 + 12);
-  }
-  hideRibbon(q) { this.trPos.fill(0, q * 12, q * 12 + 12); this.trCol.fill(0, q * 16, q * 16 + 16); }
-  updateTracers(dt, cam) {
-    // metres per screen pixel at 1 m from the camera, so ribbons keep a fixed on-screen width
-    const pxK = 2 * Math.tan(cam.fov / 2 * Math.PI / 180) / Math.max(1, innerHeight);
-    const a = this.tA || (this.tA = new THREE.Vector3()), b = this.tB || (this.tB = new THREE.Vector3());
-    const start = 0.5;   // skip the first half metre so the ribbon does not cover the gun
-    // (no tracer in flight: nothing to write or upload, and the ribbon mesh is not drawn)
-    const busy = this.trActive;
-    let live = 0;
-    for (let i = 0; busy && i < this.tracers.length; i++) {
-      const t = this.tracers[i], qs = i * 2, qt = i * 2 + 1;
-      if (!t.live) { this.hideRibbon(qs); this.hideRibbon(qt); continue; }
-      t.age += t.age ? dt : Math.min(dt, 0.04);
-      if (t.age >= t.end) { t.live = false; this.hideRibbon(qs); this.hideRibbon(qt); continue; }
-      live++;
-      const run = start + t.age * TRACER_SPEED, head = Math.min(t.len, run), tail = Math.max(start, run - t.streak);
-      if (tail < t.len - 0.05) {
-        a.copy(t.from).addScaledVector(t.dir, tail); b.copy(t.from).addScaledVector(t.dir, head);
-        this.ribbon(qs, a, b, 2, 5, [1, 0.8, 0.5, 0.1], [1, 1, 1, 1], cam, pxK);
-      } else this.hideRibbon(qs);
-      if (t.trail) {
-        const arrive = t.len / TRACER_SPEED, fade = t.age < arrive ? 1 : Math.max(0, 1 - (t.age - arrive) / TRAIL_FADE);
-        a.copy(t.from).addScaledVector(t.dir, start); b.copy(t.from).addScaledVector(t.dir, head);
-        this.ribbon(qt, a, b, 3, 3, [1, 0.9, 0.7, 0.5 * fade], [1, 0.9, 0.7, 0.95 * fade], cam, pxK);
-      } else this.hideRibbon(qt);
-    }
-    if (busy) {
-      this.trGeo.attributes.position.needsUpdate = true;
-      this.trGeo.attributes.color.needsUpdate = true;
-      if (!live) { this.trActive = false; this.trMesh.visible = false; }
-    }
-    for (const m of this.marks) {
-      if (m.life <= 0) continue;
-      m.life -= dt;
-      if (m.life <= 0) { m.s.visible = false; continue; }
-      const sz = Math.max(0.03, m.s.position.distanceTo(cam.position) * pxK * 16);
-      m.s.scale.set(sz, sz, 1);
-      m.s.material.opacity = Math.min(1, m.life / 0.2);
-    }
+  updateTracers(dt) {
+    if (!this.trMesh.visible) return;
+    this.trClock += Math.min(dt, 0.04);
+    if (this.trClock > this.trEnd) { this.trMesh.visible = false; this.trClock = this.trEnd = 0; this.trInfo.array.fill(0); return; }   // (the clock starts over: 32-bit floats in the shader)
+    const u = this.trMesh.material.uniforms, H = Math.max(1, innerHeight);
+    u.uTime.value = this.trClock; u.uPx.value = 2 / H; u.uHalf.value = 2 / H * TRACER_PX * Math.max(1, H / 720);
   }
   muzzle(pos) {
     const f = this.flashes[this.fi++ % this.flashes.length];
@@ -432,30 +487,108 @@ export class Effects {
     f.glow.position.copy(pos); f.glow.visible = true; f.glow.scale.set(1.3, 1.3, 1); f.glow.material.opacity = 0.35;
     this.light.position.copy(pos); this.light.intensity = 6; this.lightT = 0.05;
   }
-  impact(p, n, kind, marked = false) {
+  impact(p, n, kind) {
     if (kind === 1) {
       for (let i = 0; i < 10; i++) this.blood.spawn(p.x, p.y, p.z, (Math.random() - 0.5) * 2, Math.random() * 2, (Math.random() - 0.5) * 2, 0.55, 0.03, 0.03, 0.5 + Math.random() * 0.3);
       return;
     }
     if (kind !== 0) return;
-    if (marked) this.mark(p, n);
-    const h = this.holeObj, slot = this.hi++ % this.holeCap;
-    h.position.set(p.x + n.x * 0.01, p.y + n.y * 0.01, p.z + n.z * 0.01);
-    h.lookAt(p.x + n.x, p.y + n.y, p.z + n.z);
-    h.rotation.z = Math.random() * 6;
-    h.updateMatrix();
-    const hm = this.holeMesh;
-    hm.setMatrixAt(slot, h.matrix);
-    this.holeN = Math.min(this.holeCap, this.holeN + 1); hm.count = this.holeN; hm.visible = true;
-    hm.instanceMatrix.clearUpdateRanges(); hm.instanceMatrix.addUpdateRange(slot * 16, 16); hm.instanceMatrix.needsUpdate = true;
+    const wall = raycast(p.x + n.x * 0.1, p.y + n.y * 0.1, p.z + n.z * 0.1, -n.x, -n.y, -n.z, 0.3), surf = wall ? wallSurface(wall.material) : 'stone';
+    const size = (surf === 'wood' ? 0.15 : surf === 'metal' ? 0.13 : 0.17) * (0.8 + Math.random() * 0.45);
+    // (on a floor any turn will do; on a wall only a little, the drawing is lit from above)
+    this.wallMark(p, n, surf === 'sand' ? 'stone' : surf, size, size, Math.abs(n.y) > 0.7 ? Math.random() * 6.2832 : (Math.random() - 0.5) * (surf === 'wood' ? 0.2 : 1.2));
+    // chips and dust in the colour of what was hit (not lighter: a pale clump would stand out as a dot from far away), a little apart
+    const [cr, cg, cb] = CHIPS[surf];
     for (let i = 0; i < 6; i++) {
-      this.dust.spawn(p.x, p.y, p.z, n.x * 1.5 + (Math.random() - 0.5) * 1.5, n.y * 1.5 + Math.random() * 1.2, n.z * 1.5 + (Math.random() - 0.5) * 1.5, 0.78, 0.66, 0.48, 0.6 + Math.random() * 0.5, 3);
+      const x = n.x * 1.5 + (Math.random() - 0.5) * 1.5, y = n.y * 1.5 + Math.random() * 1.2, z = n.z * 1.5 + (Math.random() - 0.5) * 1.5, d = i * 0.02, k = 0.8 + Math.random() * 0.4;
+      this.dust.spawn(p.x + x * d, p.y + y * d, p.z + z * d, x, y, z, cr * k, cg * k, cb * k, 0.4 + Math.random() * 0.4, 3);
     }
-    for (let i = 0; i < 3; i++) this.sparks.spawn(p.x, p.y, p.z, n.x * 3 + (Math.random() - 0.5) * 4, n.y * 3 + Math.random() * 3, n.z * 3 + (Math.random() - 0.5) * 4, 1, 0.8, 0.4, 0.15);
+    // (sparks start a little apart: they add up, and all of them on one point is a glowing dot at the end of the bullet's path)
+    for (let i = surf === 'metal' ? 3 : surf === 'wood' ? 0 : 2; i > 0; i--) {
+      const x = n.x * 3 + (Math.random() - 0.5) * 4, y = n.y * 3 + Math.random() * 3, z = n.z * 3 + (Math.random() - 0.5) * 4, d = 0.01 + i * 0.015;
+      this.sparks.spawn(p.x + x * d, p.y + y * d, p.z + z * d, x, y, z, 0.8, 0.5, 0.22, 0.15);
+    }
     for (let i = 0; i < 2; i++) {
       const s = 0.4 + Math.random() * 0.5, k = 0.85 + Math.random() * 0.15;
       this.puffs.spawn(p.x + n.x * 0.1, p.y + n.y * 0.1, p.z + n.z * 0.1, n.x * s + (Math.random() - 0.5) * 0.4, n.y * s + 0.15 + Math.random() * 0.3, n.z * s + (Math.random() - 0.5) * 0.4,
-        0.46 * k, 0.36 * k, 0.24 * k, 0.7 + Math.random() * 0.5, -0.15);
+        cr * k, cg * k, cb * k, 0.7 + Math.random() * 0.5, -0.15);
+    }
+  }
+  // puts one drawing of the atlas on a surface at p with the normal n, w x h metres; turn: radians in the surface, counted from
+  // `along` (a direction the drawing's long side follows) or, without it, from level
+  wallMark(p, n, kind, w, h, turn, along = null, tint = '#ffffff') {
+    const o = this.holeObj, v = this.holeV, slot = this.hi++ % this.holeCap, off = 0.007 + Math.random() * 0.005;
+    o.position.set(p.x + n.x * off, p.y + n.y * off, p.z + n.z * off);
+    o.lookAt(o.position.x + n.x, o.position.y + n.y, o.position.z + n.z);
+    if (along) { const x = v.set(1, 0, 0).applyQuaternion(o.quaternion).dot(along), y = v.set(0, 1, 0).applyQuaternion(o.quaternion).dot(along); turn += Math.atan2(y, x); }
+    o.rotateZ(turn); o.scale.set(w, h, 1); o.updateMatrix();
+    const list = DECAL_CELLS[kind], c = list[Math.random() * list.length | 0], wide = kind === 'slash' || kind === 'stab' ? 0.5 : 0.25, m = this.holeMesh;
+    const u = c % 4 / 4, flip = Math.random() < 0.5;   // (mirrored half of the time: twice as many different ones)
+    m.setMatrixAt(slot, o.matrix); m.setColorAt(slot, this.cutTint.set(tint)); m.instanceColor.needsUpdate = true;
+    this.holeCell.setXYZW(slot, flip ? u + wide : u, 0.75 - (c >> 2) / 4, flip ? -wide : wide, 0.25);
+    this.holeN = Math.min(this.holeCap, this.holeN + 1); m.count = this.holeN; m.visible = true;
+    m.instanceMatrix.needsUpdate = true; this.holeCell.needsUpdate = true;
+  }
+  // a knife on a wall or a floor. right: which way is right for the one who holds it. A light slash leaves a long thin cut, about
+  // level; the heavy hook a shorter one, steep, from below up to the left. Only a little scraped-off dust, no sparks
+  knifeMark(p, n, right, heavy) {
+    const t = right.addScaledVector(n, -right.dot(n));
+    if (t.lengthSq() < 0.01) t.set(-n.z, 0, n.x);   // (hit edge-on: any direction in the surface)
+    if (t.lengthSq() < 0.01) t.set(1, 0, 0);
+    t.normalize();
+    const turn = heavy ? 1.7 + Math.random() * 0.4 : (Math.random() - 0.5) * 0.6, c = Math.cos(turn), s = Math.sin(turn);
+    let w = heavy ? 0.3 + Math.random() * 0.06 : 0.38 + Math.random() * 0.1;
+    // the ends must not hang in the air past an edge: the cut gets shorter there. (n x t is the other direction in the surface)
+    const dx = t.x * c + (n.y * t.z - n.z * t.y) * s, dy = t.y * c + (n.z * t.x - n.x * t.z) * s, dz = t.z * c + (n.x * t.y - n.y * t.x) * s;
+    const on = (d) => raycast(p.x + n.x * 0.05 + dx * d, p.y + n.y * 0.05 + dy * d, p.z + n.z * 0.05 + dz * d, -n.x, -n.y, -n.z, 0.1);
+    for (let k = 0; k < 2 && !(on(w * 0.45) && on(-w * 0.45)); k++) w *= 0.6;
+    const wall = on(0), surf = wall ? wallSurface(wall.material) : 'stone', [cr, cg, cb] = CHIPS[surf];
+    this.wallMark(p, n, heavy ? 'stab' : 'slash', w, w * 0.5, turn, t, CUT_TINT[surf]);
+    for (let i = 0; i < 3; i++) { const d = (Math.random() - 0.5) * w * 0.8; this.dust.spawn(p.x + dx * d + n.x * 0.02, p.y + dy * d + n.y * 0.02, p.z + dz * d + n.z * 0.02, n.x * 0.5 + (Math.random() - 0.5) * 0.4, n.y * 0.5 + Math.random() * 0.3, n.z * 0.5 + (Math.random() - 0.5) * 0.4, cr, cg, cb, 0.2 + Math.random() * 0.15, 4); }
+  }
+  // blood thrown out of a hit at (x, y, z) along the unit vector (dx, dy, dz): a stain on whatever stands behind (a few metres at
+  // most) and drops on the floor under the victim; big: the killing hit. life: seconds the stains stay (Infinity: the whole round)
+  bloodSplat(x, y, z, dx, dy, dz, big = false, life = Infinity) {
+    const jit = () => (Math.random() - 0.5) * 0.3, size = (s) => s * (0.7 + Math.random() * 0.6);
+    let vx = dx + jit(), vy = dy + jit() - 0.08, vz = dz + jit();
+    const l = Math.hypot(vx, vy, vz) || 1; vx /= l; vy /= l; vz /= l;
+    const wall = raycast(x, y, z, vx, vy, vz, big ? 4 : 3);
+    if (wall) this.bloodDecal(wall, size(big ? 0.8 : 0.45), life);
+    const h = Math.hypot(dx, dz), ux = h > 1e-3 ? dx / h : 0, uz = h > 1e-3 ? dz / h : 0;
+    let r = 0.2 + Math.random() * (big ? 0.6 : 1);
+    const stop = raycast(x, y, z, ux, 0, uz, r + 0.15);
+    if (stop) r = Math.max(0, stop.t - 0.2);
+    const floor = raycast(x + ux * r, y, z + uz * r, 0, -1, 0, 3);
+    if (floor && floor.ny > 0.5) this.bloodDecal(floor, size(big ? 0.75 : 0.32), life);
+    for (let i = 0; i < 6; i++) this.blood.spawn(x, y, z, dx * 2.5 + (Math.random() - 0.5), dy * 2 + Math.random(), dz * 2.5 + (Math.random() - 0.5), 0.5, 0.02, 0.02, 0.35 + Math.random() * 0.25);
+  }
+  bloodDecal(hit, size, life) {
+    const { nx, ny, nz } = hit;
+    // two directions in the surface: a stain must not hang in the air over an edge, so it shrinks once, or is left out
+    let ax = Math.abs(ny) < 0.9 ? -nz : 0, ay = Math.abs(ny) < 0.9 ? 0 : nz, az = Math.abs(ny) < 0.9 ? nx : -ny;
+    const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
+    const bx = ny * az - nz * ay, by = nz * ax - nx * az, bz = nx * ay - ny * ax;
+    const on = (a, b) => raycast(hit.x + nx * 0.05 + ax * a + bx * b, hit.y + ny * 0.05 + ay * a + by * b, hit.z + nz * 0.05 + az * a + bz * b, -nx, -ny, -nz, 0.1);
+    const fits = (r) => on(r, 0) && on(-r, 0) && on(0, r) && on(0, -r);
+    if (!fits(size * 0.4)) { size *= 0.5; if (!fits(size * 0.4)) return; }
+    const o = this.bloodObj, slot = this.bi++ % BLOOD_MAX, off = 0.006 + Math.random() * 0.004;
+    o.position.set(hit.x + nx * off, hit.y + ny * off, hit.z + nz * off);
+    o.lookAt(o.position.x + nx, o.position.y + ny, o.position.z + nz);
+    o.rotation.z = Math.random() * 6.2832;
+    o.scale.set(size, size, 1); o.updateMatrix();
+    const m = this.bloodMesh;
+    m.setMatrixAt(slot, o.matrix);
+    this.bloodEnd[slot] = this.clock + life; this.bloodAlpha.array[slot] = 1;
+    this.bloodN = Math.min(BLOOD_MAX, this.bloodN + 1); m.count = this.bloodN; m.visible = true;
+    m.instanceMatrix.needsUpdate = true; this.bloodAlpha.needsUpdate = true;
+  }
+  fadeBlood() {
+    const A = this.bloodAlpha.array;
+    for (let i = 0; i < this.bloodN; i++) {
+      const left = this.bloodEnd[i] - this.clock;
+      if (left >= BLOOD_FADE) continue;
+      const a = Math.fround(Math.max(0, left / BLOOD_FADE));
+      if (A[i] !== a) { A[i] = a; this.bloodAlpha.needsUpdate = true; }
     }
   }
   explosion(p) {
@@ -754,7 +887,7 @@ export class Effects {
 
   // viewCam: the camera the scene is rendered with, if not cam (the inspector's top view)
   update(dt, cam, viewCam = cam) {
-    this.updateTracers(dt, cam);
+    this.updateTracers(dt);
     this.drawSmokes(viewCam);
     this.dust.update(dt); this.blood.update(dt); this.sparks.update(dt); this.smoke.update(dt); this.puffs.update(dt);
     for (const p of this.blastPuffs) {
@@ -799,8 +932,14 @@ export class Effects {
     }
     if (this.lightT > 0) { this.lightT -= Math.min(dt, 0.04); if (this.lightT <= 0) { this.light.intensity = 0; this.light.distance = 9; } else if (this.light.intensity > 10) this.light.intensity *= Math.exp(-dt * 4); }
     this.shake.age += dt;
+    this.clock += dt;
+    this.fadeBlood();
   }
-  clearHoles() { this.holeN = 0; this.hi = 0; this.holeMesh.count = 0; this.holeMesh.visible = false; }
+  // the marks left on the map: bullet holes, knife cuts and blood (a new round)
+  clearHoles() {
+    this.holeN = 0; this.hi = 0; this.holeMesh.count = 0; this.holeMesh.visible = false;
+    this.bloodN = 0; this.bi = 0; this.bloodMesh.count = 0; this.bloodMesh.visible = false;
+  }
   // how many holes stay on the walls (the Low preset keeps fewer); takes effect from the next round's holes
   setHoleCap(n) {
     n = Math.max(1, Math.min(HOLE_MAX, n | 0));

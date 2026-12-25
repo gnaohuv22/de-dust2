@@ -138,6 +138,15 @@ export class Sfx {
     if (k < 1.55) { this.play('gun.' + w, null, Math.cos(k), { dest: o, vary: 0.015 }); this.play('tail.' + tail, null, Math.cos(k) * wet, { dest: g, t: 0.035, vary: 0.04 }); }
     if (k > 0.03) this.play('far.' + (FAR[type] || type), null, Math.sin(k), { dest: g, vary: 0.04 });
   }
+  // the last quarter of a magazine (10 rounds at most) warns on my own (or the spectated) shots: a thin tick, firmer and a little higher as
+  // it empties; the last round rings differently. left: rounds in the gun after this shot
+  lowAmmo(w, left) {
+    const n = Math.min(10, Math.floor(WEAPONS[w]?.mag / 4));
+    if (!(left <= n)) return;   // (also: no magazine, or a server that does not say)
+    if (left <= 0) { this.play('lowammo.last', null, 1, { t: 0.06, vary: 0.01 }); return; }
+    const k = 1 - left / n;
+    this.play('lowammo', null, 0.6 + 0.4 * k, { t: 0.045, rate: 1 + 0.08 * k, vary: 0.01 });
+  }
   // fire-mode switch click (two clicks for burst)
   fireMode(burst) { this.play('switch', null); if (burst) this.play('switch', null, 0.8, { t: 0.07 }); }
   hammer(pos) { this.play('hammer', pos); }   // R8 hammer being pulled back before the shot
@@ -145,13 +154,8 @@ export class Sfx {
   knifeFlesh(pos, heavy) { this.play('knife.flesh', pos, heavy ? 1.25 : 1, { rate: heavy ? 0.9 : 1, vary: 0.05 }); }
   knifeWall(pos) { this.play('knife.wall', pos, 1, { vary: 0.05 }); }
   zoom() { this.play('zoom'); }
-  // another player's reload (positional): the stages at the times the third-person animation reaches them
-  // (catch, mag out, mag seated, action closed)
-  reload(pos, dur, empty = true, w = null) {
-    const o = this.out(pos, pos ? 1.2 : 0.9);
-    this.reloadPart('magrelease', o, dur * 0.1, w); this.reloadPart('magout', o, dur * 0.13, w); this.reloadPart('magin', o, dur * 0.55, w);
-    if (empty) this.reloadPart(WEAPONS[w]?.type === 'pistol' ? 'slidefwd' : 'boltfwd', o, dur * 0.78, w);
-  }
+  // a stage of another player's reload, where they stand (models.js PlayerModel.cues)
+  reloadAt(name, pos, w) { this.reloadPart(name, this.out(pos, 1.2), 0, w); }
   // one handling cue of the first-person animations (dest / t: optional output node and delay; w: the weapon in hand)
   reloadPart(name, dest = null, t = 0, w = null) {
     const own = name + '.' + WEAPONS[w]?.type; this.play(clips[own] ? own : name, null, 1, { dest, t, vary: 0.025 });

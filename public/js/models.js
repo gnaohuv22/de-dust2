@@ -1,6 +1,7 @@
 // Procedural low-poly models: weapons (first & third person), grenades, characters, C4.
 import * as THREE from 'three';
 import { WEAPONS } from '../shared/weapons.js';
+import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 
 // cheap Lambert (`mat`) and PBR (`pbr`) materials live in guns/materials.js (shared with the per-gun modules)
 import { mat, pbr } from './guns/materials.js';
@@ -1018,6 +1019,20 @@ export function buildGun(id, hq = false, merge = hq) {
       fore.set(-0.06, -0.03, 0.02);
       break;
     }
+    case 'defuser': {   // the defuse kit on the floor: a strapped pouch with the wire cutters on top
+      const CASE = M('#2b4a6e', 'cloth'), FLAP = M('#1b2f47', 'cloth'), GRIP = M('#3a8fe0', 'rubber');
+      B(0.2, 0.045, 0.14, CASE, 0, 0, 0);
+      B(0.2, 0.006, 0.05, FLAP, 0, 0.0255, -0.045);
+      for (const x of [-0.068, 0.068]) B(0.018, 0.05, 0.144, BLACK, x, 0.001, 0);
+      for (const k of [-1, 1]) {
+        B(0.075, 0.012, 0.012, GRIP, -0.022, 0.029, 0.022 + k * 0.015).rotation.y = k * 0.18;   // handles
+        B(0.042, 0.01, 0.007, STEEL, 0.037, 0.029, 0.022 - k * 0.005).rotation.y = -k * 0.14;   // jaws
+      }
+      B(0.012, 0.016, 0.012, DGRAY, 0.017, 0.03, 0.022);   // pivot
+      muzzle.position.set(0, 0, -0.07);
+      fore.set(0, 0, 0);
+      break;
+    }
     case 'hegrenade': case 'flashbang': case 'smokegrenade': case 'molotov': case 'incgrenade': {
       buildNade(id, g, M, B, C);
       muzzle.position.set(0, 0.08, 0);
@@ -1333,36 +1348,7 @@ const smooth = (x) => x * x * (3 - 2 * x);
 const sm = (a, b, x) => smooth(clamp01((x - a) / (b - a)));
 const eo = (a, b, x) => { const t = 1 - clamp01((x - a) / (b - a)); return 1 - t * t * t; };
 const ei = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * t; };
-// Reload timing templates shared by the first- and third-person animations: [key, action seconds, hold weight].
-// Every action keeps its real-world duration whatever the weapon's reload time (a mag yank is ~0.17 s on an
-// MP9 and on an AUG alike); the slack of a long reload is spread over the holds after the keys (weighted), so
-// the motion has CS:GO timing — quick decisive moves with real pauses between them — while the whole thing
-// still spans W.reload (the sim's reload time is untouched). scheduleReload() turns a template into a table
-// of fractions: T[key] = the moment the action ends, T['_' + key] = the moment it starts (end of the hold).
-// keys: g grab (catch pressed), o mag out, a hand at the pouch, n fresh mag at the well, s seated, b0 hand on
-// the release / handle, u bolt lifted, b1 pulled / pressed, f bolt pushed home, b2 locked / closed, e hand back
-// on the fore-end; HK: l0 hand on the handle, l1 handle locked up; MG: feed cover c0..c1, box out0..out1, new
-// box new0, seat, belt laid, cover shut s0..s1; tube shotguns: a at the port, b shells done; R8: l lift, c crane
-// out, u muzzle up, d dump, p pouch, r loader at the cylinder, i loaded, c1 hand to the side, x snapped shut.
-export const RELOAD_TPL = {
-  mag: [['g', 0.16, 0.4], ['o', 0.17, 0], ['a', 0.22, 2], ['n', 0.22, 0], ['s', 0.07, 2], ['b0', 0.22, 0.4], ['b1', 0.1, 0.3], ['b2', 0.06, 1], ['e', 0.25, 1.5]],
-  magTac: [['g', 0.16, 0.4], ['o', 0.17, 0], ['a', 0.22, 2.5], ['n', 0.22, 0], ['s', 0.07, 2], ['e', 0.2, 2]],
-  pistol: [['g', 0.1, 0.2], ['o', 0.12, 0], ['a', 0.2, 1.5], ['n', 0.2, 0], ['s', 0.06, 1], ['b0', 0.16, 0.5], ['b1', 0.06, 0.3], ['b2', 0.05, 0.6], ['e', 0.2, 2]],
-  pistolTac: [['g', 0.1, 0.2], ['o', 0.12, 0], ['a', 0.2, 2], ['n', 0.2, 0], ['s', 0.06, 1.5], ['e', 0.18, 2]],
-  sniper: [['g', 0.18, 0.4], ['o', 0.2, 0], ['a', 0.25, 2], ['n', 0.25, 0], ['s', 0.08, 1.5], ['b0', 0.25, 0.4], ['u', 0.1, 0.2], ['b1', 0.12, 0.3], ['f', 0.12, 0.2], ['b2', 0.1, 0.8], ['e', 0.3, 2]],
-  sniperTac: [['g', 0.18, 0.4], ['o', 0.2, 0], ['a', 0.25, 2.5], ['n', 0.25, 0], ['s', 0.08, 2], ['e', 0.25, 2]],
-  hk: [['l0', 0.2, 0], ['l1', 0.1, 0.5], ['g', 0.15, 0.3], ['o', 0.17, 0], ['a', 0.22, 2], ['n', 0.22, 0], ['s', 0.07, 1.5], ['b0', 0.2, 0.4], ['b1', 0.08, 0], ['b2', 0.04, 1], ['e', 0.25, 1.5]],
-  mg: [['c0', 0.25, 0], ['c1', 0.15, 0.5], ['out0', 0.25, 0], ['out1', 0.2, 0.3], ['new0', 0.45, 1], ['seat', 0.12, 1], ['belt', 0.3, 0.5], ['s0', 0.2, 0], ['s1', 0.1, 0.5], ['b0', 0.25, 0], ['b1', 0.12, 0.2], ['b2', 0.08, 1], ['e', 0.3, 1.5]],
-  tube: [['a', 0.2, 0.3], ['b', 1.68, 0.8], ['b0', 0.2, 0.3], ['b1', 0.12, 0.1], ['b2', 0.1, 1], ['e', 0.25, 1.5]],
-  tubeTac: [['a', 0.2, 0.3], ['b', 1.68, 1.5], ['e', 0.25, 2]],
-  r8: [['l', 0.15, 0.3], ['c', 0.12, 0.3], ['u', 0.14, 0.2], ['d', 0.1, 0.8], ['p', 0.22, 1.5], ['r', 0.22, 0], ['i', 0.1, 1], ['c1', 0.18, 0.2], ['x', 0.08, 1], ['e', 0.25, 2]],
-  // (dual: the holds sit where the guns are in view - the tilt while the empties fall, the fresh mags seated - not in the dip)
-  dual: [['g', 0.15, 0.9], ['o', 0.12, 0.2], ['a', 0.3, 1.1], ['n', 0.3, 0.3], ['s', 0.07, 1.2], ['b1', 0.06, 0.6], ['e', 0.25, 1]],
-  dualTac: [['g', 0.15, 0.9], ['o', 0.12, 0.2], ['a', 0.3, 1.1], ['n', 0.3, 0.3], ['s', 0.07, 1.4], ['e', 0.25, 1.3]],
-};
-// the template for a weapon's family (empty reload) and the tactical one (rounds still chambered: no closing step)
-export const RELOAD_TAC = { mag: 'magTac', pistol: 'pistolTac', sniper: 'sniperTac', hk: 'magTac', tube: 'tubeTac', dual: 'dualTac' };
-// First-person draw (deploy) templates, same format and scheduler as RELOAD_TPL (the view model spreads them over
+// First-person draw (deploy) templates, same format and scheduler as RELOAD_TPL in shared/reload.js (the view model spreads them over
 // the weapon's deploy time, so the sim's switch timing is untouched): r weapon raised; b0 support hand on the
 // handle / slide / bolt; u bolt lifted; b1 handle / slide / bolt / pump pulled back (R8: cylinder rolled); f bolt
 // pushed home; b2 released / locked / shoved forward (R8: hammer touched); e hand back home. Dual Berettas:
@@ -1380,14 +1366,6 @@ export const DRAW_TPL = {
   knife: [['r', 0.12, 0.1], ['f', 0.2, 0.2], ['e', 0.07, 1]],
   c4: [['r', 0.32, 1]],
 };
-export function scheduleReload(tpl, dur, out) {
-  let act = 0, wsum = 0;
-  for (const s of tpl) { act += s[1]; wsum += s[2]; }
-  const span = dur * 0.97, scale = act > span ? span / act : 1, slack = Math.max(0, span - act) / (wsum || 1);
-  let t = 0;
-  for (const s of tpl) { out['_' + s[0]] = t / dur; t += s[1] * scale; out[s[0]] = t / dur; t += slack * s[2]; }
-  return out;
-}
 const eio = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
 const jolt = (a, d, x) => { if (x < a || x > a + d) return 0; const u = (x - a) / d; return Math.exp(-u * 4) * Math.sin(u * Math.PI * 2.5); };
 
@@ -1408,9 +1386,25 @@ export class PlayerModel {
     this.phase = 0; this.dead = false; this.deadT = 0; this.weapon = null; this.atk = null;
     this.cr = 0; this.dcr = 0; this.hand = [0.31, 0.02, -0.04, -0.31, 0.02, -0.04]; this.t = Math.random() * 10; this.flinch = 0; this.hp = 100; this.push = null; this.pushHs = false;
     this.drawT = 1; this.deploy = 0.5; this.shotT = 9; this.rl = -1; this.rlEmpty = true; this.rel = 'none'; this.lh = new THREE.Vector3(-0.31, 0.02, -0.04);
-    this.RLE = scheduleReload(RELOAD_TPL.mag, 2.5, {}); this.RLT = scheduleReload(RELOAD_TPL.magTac, 2.5, {}); this.sec = 0.4;   // reload phase tables (empty / tactical), fractions per second
+    this.setTable('', 1);
     this.name = name;
     if (showName) this.setInfo('', 100);
+  }
+  // the reload's phase table, shared with the first-person view: the same rhythm (n: the shells to load, one by one)
+  setTable(id, n) {
+    const { T, dur } = reloadTable(id, n); this.sec = 1 / dur; this.shells = n;
+    // (this figure knows one way to change a magazine: a machine gun's box and the R8's loader go by the same keys)
+    this.RL = T.seat !== undefined ? { ...T, _g: T._out0, g: T.out0, _o: T._out1, o: T.out1, _a: T.out1, a: (T.out1 + T._new0) / 2 + (T.new0 - T._new0) / 2, _n: (T._new0 + T.new0) / 2, n: T.new0, _s: T._seat, s: T.seat }
+      : T.i !== undefined ? { ...T, _g: 0, g: T.l, _s: T._i, s: T.i } : T;
+  }
+  // what is heard and dropped as the reload gets to it (game.js: this.cue)
+  cues(k) {
+    const RL = this.RL, was = this.cueK ?? -1, at = (t, name) => { if (was < t && k >= t) this.cue(name); }; this.cueK = k;
+    if (!this.cue || k < 0 || was < 0 || k < was) return;   // (not the stages passed before it was seen)
+    if (this.tube) for (let i = 0; i < this.shells; i++) at(RL.a + (RL.b - RL.a) * (i + SHELL_IN) / this.shells, 'shell');
+    else { at(RL.g, 'magrelease'); at(RL._o ?? RL._d, 'magout'); if (this.mag) at(RL.o, 'dropmag'); at(RL.s, 'magin'); }
+    if (this.pump) { at(RL.b1, 'pumpback'); at(RL.b2, 'pumpfwd'); }
+    else if (RL.b1 !== undefined || RL.x !== undefined) at(RL.b2 ?? RL.b1 ?? RL.x, this.slide ? 'slidefwd' : 'boltfwd');
   }
   build(team) {
     this.skin = []; this.safe = false;
@@ -1464,28 +1458,34 @@ export class PlayerModel {
     if (this.labelKey === key) return;
     this.labelKey = key;
     if (!this.label) {
-      this.labelCanvas = document.createElement('canvas'); this.labelCanvas.width = 256; this.labelCanvas.height = 80;
-      const tex = new THREE.CanvasTexture(this.labelCanvas); tex.colorSpace = THREE.SRGBColorSpace;
-      this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-      this.label.scale.set(1.8, 0.56, 1); this.label.position.y = 2.36 * BODY; this.label.renderOrder = 10;
+      this.labelCanvas = document.createElement('canvas'); this.labelCanvas.width = 512; this.labelCanvas.height = 160; this.labelCanvas.getContext('2d').scale(2, 2);
+      const tex = new THREE.CanvasTexture(this.labelCanvas); tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
+      // (always plain to see: over walls and smoke, untouched by the haze)
+      this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
+      this.label.renderOrder = 890; this.sizeLabel(0, 1);
       this.root.add(this.label);
     }
     const c = this.labelCanvas, g = c.getContext('2d'), col = this.team === 'T' ? '#ffcf6b' : '#8cc7ff';
-    g.clearRect(0, 0, c.width, c.height);
-    g.textAlign = 'center';
+    g.clearRect(0, 0, 256, 80);
+    g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.8)';
     g.font = 'bold 26px Arial';
-    g.fillStyle = 'rgba(0,0,0,0.65)'; g.fillText(this.name, 129, 27);
+    g.strokeText(this.name, 128, 26);
     g.fillStyle = col; g.fillText(this.name, 128, 26);
     if (gear) {
       let fs = 19;
       g.font = `bold ${fs}px Arial`;
       while (g.measureText(gear).width > 246 && fs > 11) g.font = `bold ${--fs}px Arial`;
-      g.fillStyle = 'rgba(0,0,0,0.65)'; g.fillText(gear, 129, 51);
+      g.strokeText(gear, 128, 50);
       g.fillStyle = '#f1ead8'; g.fillText(gear, 128, 50);
     }
     g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(68, 62, 120, 9);
     g.fillStyle = hp > 50 ? '#7be07a' : hp > 25 ? '#f0c35a' : '#ff5a4a'; g.fillRect(70, 64, 116 * Math.max(0, hp) / 100, 5);
     this.label.material.map.needsUpdate = true;
+  }
+  // d: how far the camera is, zoom: 1 without a scope. From about 8 m on the label keeps its size on the screen
+  sizeLabel(d, zoom) {
+    const w = Math.max(1.8, d * 0.22 * zoom), h = w * 80 / 256;
+    this.label.scale.set(w, h, 1); this.label.position.y = 2.08 * BODY + h / 2;
   }
   // free what is per instance (the body geometry is shared and stays)
   dispose() {
@@ -1519,15 +1519,13 @@ export class PlayerModel {
     this.twoHand = !this.gun2 && TWO_HAND.has(this.wtype);
     this.gripY = ud.grip ? ud.grip.y : -0.05; this.gripZ = ud.grip ? ud.grip.z : 0.03;
     this.fore = ud.fore || null; this.magP = ud.mag ? ud.mag.position : null;
-    // animated parts and how an empty reload closes the action: slide release, bolt-action cycle, pump, charging handle
+    // animated parts and how a reload closes the action: slide release, bolt-action cycle, pump, charging handle
     this.mag = ud.mag || null; this.magDir = ud.magDir || DOWN; this.bolt = ud.bolt || null; this.slide = ud.slide || null; this.pump = ud.pump || null;
     this.boltAction = this.wtype === 'sniper' && !ud.semi && !!this.bolt;
     this.rel = this.gun2 ? 'none' : this.slide ? 'slide' : this.boltAction ? 'bolt' : this.pump ? 'pump' : this.bolt ? 'rack' : 'none';
     this.tube = this.wtype === 'shotgun' && !this.mag;   // shell-by-shell loader
-    // reload phase tables for this weapon's reload time (same templates as the first-person view: same rhythm)
-    const W = WEAPONS[id], dur = (W && W.reload) || 2.5;
-    const tp = this.tube ? 'tube' : this.wtype === 'pistol' ? 'pistol' : this.rel === 'bolt' ? 'sniper' : 'mag';
-    this.RLE = scheduleReload(RELOAD_TPL[tp], dur, {}); this.RLT = scheduleReload(RELOAD_TPL[RELOAD_TAC[tp]], dur, {}); this.sec = 1 / dur;
+    const W = WEAPONS[id];
+    this.setTable(id, (W && W.mag) || 1);
     // draw: the gun comes up over the weapon's deploy time (not on the first sighting of a player)
     this.drawT = first ? 1 : 0; this.deploy = (W && W.deploy) || 0.5;
     this.shotT = 9; this.rl = -1;
@@ -1582,11 +1580,11 @@ export class PlayerModel {
     this.head.rotation.set(Math.max(-0.9, Math.min(0.9, st.pitch * 0.6)) - tx * 0.6 + fl * 0.25, -ty * 0.5, 0);
 
     // reload (k = progress): the gun tips down and rolls toward the support hand while it works; whether
-    // the mag ran dry is sampled when the reload starts (a tactical reload skips closing the action)
+    // the mag ran dry is sampled when the reload starts (the slide stands open, else it is pulled back)
     const k = st.reload >= 0 ? Math.min(1, st.reload) : -1;
-    if (k >= 0 && (this.rl < 0 || k < this.rl - 0.12)) this.rlEmpty = st.empty !== false;   // new (or restarted) reload
-    this.rl = k;
-    const empty = this.rlEmpty, closing = empty && this.rel !== 'none', RL = closing ? this.RLE : this.RLT, sec = this.sec;
+    if (k >= 0 && (this.rl < 0 || k < this.rl - 0.12)) { this.rlEmpty = (st.dry ?? st.empty) !== false; if (this.tube && st.shells) this.setTable(this.weapon, st.shells); }   // new (or restarted) reload
+    this.rl = k; this.cues(k);
+    const RL = this.RL, closing = this.rel !== 'none' && RL.b0 !== undefined, sec = this.sec;
     const rk = k < 0 ? 0 : eo(0, RL.g || RL.a, k) * (1 - sm(RL.e - 0.08 * sec, RL.e + 0.14 * sec, k)) * (1 - sm(0.96, 1, k));
     // a right-side charging handle / bolt: the gun rolls the other way while the hand works it
     const flip = closing && (this.rel === 'bolt' || (this.rel === 'rack' && this.bolt.userData.home.x >= 0)) ? eio(RL._b0, RL.b0, k) * (1 - eio(RL._e, RL.e, k)) : 0;
@@ -1622,12 +1620,13 @@ export class PlayerModel {
       else if (k < RL._s) magOut = 0.2 - 0.175 * eo(RL._n, RL.n, k);
       else magOut = 0.025 * (1 - ei(RL._s, RL.s, k));
       if (closing) {
-        if (this.rel === 'slide') lock = 1 - eo(RL.b1, RL.b1 + 0.04 * sec, k);
+        if (this.rel === 'slide') lock = this.rlEmpty ? 1 - eo(RL.b1, RL.b1 + 0.04 * sec, k) : ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k);
         else if (this.rel === 'rack') boltZ = 0.06 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k));
         else if (this.rel === 'pump') pumpZ = 0.07 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k));
         else if (this.rel === 'bolt') { boltRot = Math.max(boltRot, ei(RL._u, RL.u, k) - ei(RL._b2, RL.b2, k)); boltZ += 0.08 * (ei(RL._b1, RL.b1, k) - ei(RL._f, RL.f, k)); }   // lift, pull, push, lock
       }
     } else if (k >= 0 && this.tube && closing && this.pump) pumpZ = Math.max(pumpZ, 0.07 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k)));
+    else if (k >= 0 && this.tube && this.rel === 'rack') boltZ = Math.max(boltZ, 0.05 * (ei(RL._b1, RL.b1, k) - ei(RL._b2, RL.b2, k)));
     else if (this.rel === 'slide' && st.empty && s > 0.1) lock = 1;   // slide locked back on an empty mag
     if (this.mag) { this.mag.position.copy(this.mag.userData.home).addScaledVector(this.magDir, magOut); this.mag.visible = magVis; }
     if (this.bolt) { this.bolt.position.copy(this.bolt.userData.home); this.bolt.position.z += boltZ; if (this.boltAction) this.bolt.rotation.z = 1.1 * boltRot; }
@@ -1659,7 +1658,7 @@ export class PlayerModel {
       if (k >= 0 && this.tube) {
         // shells through the loading port under the receiver: a quick dip to the belt, a push, a beat, per shell;
         // then (empty) the pump is racked with the hand on it
-        const port = this.mountPt(0, -0.05, -0.08, _b), a = RL.a, b = RL.b, seg = (b - a) / 4;
+        const port = this.mountPt(0, -0.05, -0.08, _b), a = RL.a, b = RL.b, seg = (b - a) / this.shells;
         if (k < a) L.copy(home).lerp(port, eo(0, a, k));
         else if (k < b) { const f2 = (k - a) / seg - Math.floor((k - a) / seg); const dip = f2 < 0.38 ? eo(0, 0.38, f2) : f2 < 0.48 ? 1 : 1 - ei(0.48, 0.8, f2); L.copy(port); L.y -= 0.12 * dip; L.x -= 0.05 * dip; }
         else if (closing && this.pump) { if (k < RL.b0) L.copy(port).lerp(home, eio(RL._b0, RL.b0, k)); else L.copy(home); }   // home rides the pump
@@ -1706,8 +1705,8 @@ export class PlayerModel {
     this.flinch = 0; this.cr = 0; this.push = null;
     if (this.label) this.label.visible = true;
   }
-  // collapse: the knees buckle and the body staggers away from the shot, then falls forward or backwards
-  // (the way the bullet pushed it, random without that information), limbs splayed, ends flat on the floor
+  // collapse: the knees buckle and the body staggers away from the shot, then falls the way the bullet was flying, on its face
+  // or its back (random without that information), limbs splayed, ends flat on the floor
   updateDead(dt, st) {
     if (!this.dead) {
       this.dead = true; this.deadT = 0;
@@ -1716,10 +1715,11 @@ export class PlayerModel {
         const y = this.root.rotation.y;
         pf = this.push.x * -Math.sin(y) + this.push.z * -Math.cos(y);   // along the facing direction
         ps = this.push.x * Math.cos(y) + this.push.z * -Math.sin(y);    // to the right
-        if (Math.abs(pf) < 0.2) pf = pf < 0 || (pf === 0 && Math.random() < 0.5) ? -0.2 : 0.2;
       } else { pf = Math.random() < 0.5 ? 0.7 : -0.7; ps = (Math.random() - 0.5) * 0.6; }
       this.push = null;
       this.fd = pf >= 0 ? 1 : -1; this.dpf = pf; this.dps = ps; this.dseed = Math.random();
+      // the body turns while it falls, so that falling on the face or the back carries it exactly the way it was pushed
+      this.twist = Math.atan2(-ps * this.fd, pf * this.fd);
       this.gunMount.visible = false; if (this.c4back) this.c4back.visible = false;
       if (this.label) this.label.visible = false;
       this.atk = null;
@@ -1750,7 +1750,7 @@ export class PlayerModel {
     solveArm(this.upR, this.foR, 1, rX, rY, rZ);
     solveArm(this.upL, this.foL, -1, lX, lY, lZ);
     // the fall tips `body` about its feet (root.rotation.x would turn about the world X axis, not the facing)
-    this.body.rotation.x = -fd * Math.PI / 2 * 0.985 * e2;
+    this.body.rotation.set(-fd * Math.PI / 2 * 0.985 * e2, this.twist * smooth(clamp01(u / 0.45)), 0, 'YXZ');
     // lie on the back / chest: lift by how far the rucksack / vest sticks out so nothing sinks into the floor
     this.body.position.y = BODY * e2 * (fd > 0 ? 0.25 : this.team === 'T' ? 0.31 : 0.28);
     this.root.position.y = st.y;

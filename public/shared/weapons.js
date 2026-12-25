@@ -242,10 +242,10 @@ export const BUY_MENU = [
   { cat: 'Gear', items: ['kevlar', 'helmet', 'defuser'] },
 ];
 
-// What a reload does to a gun: returns [magazine, reserve] afterwards
+// What a new magazine does to a gun: returns [magazine, reserve] afterwards (guns loaded shell by shell: sim.js updateWeapon)
 export function reloaded(W, ws) {
-  const take = Math.min(W.shells ? W.mag - ws.mag : W.mag, ws.reserve);
-  return [W.shells ? ws.mag + take : take, ws.reserve - take];
+  const take = Math.min(W.mag, ws.reserve);
+  return [take, ws.reserve - take];
 }
 // Spare ammo the way CS2 shows it: magazines, or single shells
 export const spareAmmo = (W, reserve) => W.shells ? reserve : Math.ceil(reserve / W.mag);
@@ -302,11 +302,14 @@ export function recoilNoise(W, n) {
 
 // The jolt of the view with every shot (degrees, a spring in game.js). Only a picture: the bullets do not follow it, and it is
 // gone before the next shot of even the fastest rifle. first = the opening shot of a tap or spray (the hardest).
-const JOLT = { pistol: 0.75, smg: 0.85, rifle: 1.05, mg: 0.8, sniper: 0.5, shotgun: 0.45 }, JOLT_ID = { revolver: 1.5, elite: 0.45, g3sg1: 0.9, scar20: 0.9 };
+const JOLT = { pistol: 0.5, smg: 0.85, rifle: 1.05, mg: 0.8, sniper: 0.5, shotgun: 0.45 }, JOLT_ID = { tec9: 0.43, fiveseven: 0.45, elite: 0.35, deagle: 0.65, revolver: 1.5, g3sg1: 0.9, scar20: 0.9 };
 export function viewJolt(id, first) {
   const W = WEAPONS[id];
   return W && W.recoil ? W.recoil.up * (JOLT_ID[id] || JOLT[W.type] || 0) * (first ? 1.25 : 0.7) : 0;
 }
+
+// is a shot fired `gap` s after the one before an opening shot? Pistols go by the pause, semi-automatic or not (spammed = a spray)
+export function joltFirst(W, gap) { return W.type === 'pistol' ? gap > Math.max(0.35, W.rof + 0.05) : !W.auto || gap > W.rof + 0.12; }
 
 // Damage of one bullet after `dist` metres, before hit part and armour
 export function damageAt(W, dist) { return W.damage * Math.pow(W.rangeMod || 1, Math.max(0, dist - (W.near || 0)) / 12.7); }

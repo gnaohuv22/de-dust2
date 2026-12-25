@@ -165,4 +165,16 @@ const tinkle = (s, { p, rate = 1, n, gap, keep, dull, click, spread = 0.3 }) => 
   s.grains('tail', { t: t * 0.7, dur: 0.12, n: 9, f: [click * 0.8, click * 1.9], q: 5, len: [0.002, 0.005], vol: 0.07, fall: 1, decay: 1.5 });
 };
 add('case', -21, 0.55, (s, v) => tinkle(s, { p: P.rifle, rate: 1 - v * 0.02, n: 5, gap: 0.13, keep: 0.68, dull: 1700, click: 5000 }), 3, { hp: 250 });
+// running low: a thin dry tick of sheet steel over my own shot; on the last round a longer, lower clink (the follower hits the top of the magazine)
+add('lowammo', -21, 0.07, (s) => {
+  const on = body(s, P.latch, 0.3, 1.3, 0.35); s.blast(on, { ms: 0.05, vol: 0.8 });
+  s.ring('mech', { parts: [[4300, 0.032, 1], [6450, 0.022, 0.6], [9200, 0.012, 0.3]], vol: 0.5, spread: 0.006 });
+  s.noise('crack', { dur: 0.006, f: 7500, q: 0.9, vol: 0.3, attack: 0.0002 });
+}, 3, { hp: 2000 });
+add('lowammo.last', -19, 0.17, (s) => {
+  const on = body(s, P.latch, 0.35, 0.85, 0.6); s.blast(on, { ms: 0.07, vol: 0.9 });
+  s.ring('mech', { parts: [[2450, 0.11, 1], [3870, 0.075, 0.65], [6100, 0.035, 0.3]], vol: 0.45, spread: 0.006 });
+  s.noise('crack', { dur: 0.008, f: 5200, q: 0.8, vol: 0.35, attack: 0.0002 });
+  s.ring('mech', { t: 0.045, parts: [[2450, 0.09, 1], [3870, 0.06, 0.6]], vol: 0.24, spread: 0.006 });
+}, 3, { hp: 1400 });
 export default D;

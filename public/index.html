@@ -100,11 +100,7 @@
   #rounds.thin i { width: 2px; }
   #rounds i.e { background: rgba(255,255,255,0.15); }
   #rounds em { font-size: 11px; color: #bbb; font-style: normal; }
-  #reloadWrap { height: 3px; margin-top: 4px; background: rgba(255,255,255,0.1); }
-  #reloadBar { height: 100%; width: 0%; background: #f0c674; }
   #reloadLbl { font-size: 11px; color: #f0c674; letter-spacing: 2px; height: 13px; }
-  #ammoBox.reloading #reloadLbl { animation: blink 0.5s infinite alternate; }
-  @keyframes blink { from { opacity: 1; } to { opacity: 0.35; } }
   #moneyBox { left: 16px; top: 236px; font-size: 22px; color: #8ee07a; font-weight: 700; }
   #moneyDelta { font-size: 15px; color: #8ee07a; margin-left: 6px; }
   #location { position: absolute; left: 12px; top: 216px; width: 200px; text-align: center; font-size: 13px; color: #e9dcc0; letter-spacing: .5px; }
@@ -120,9 +116,9 @@
   #killfeed { position: absolute; right: 14px; top: 12px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
   .kf { background: rgba(0,0,0,0.55); padding: 3px 10px; font-size: 14px; border-radius: 3px; }
   .kf.mine { border: 2px solid #c33; }
-  .kf .T { color: #f0c060; } .kf .CT { color: #7fb8ff; } .kf .w { color: #ddd; margin: 0 8px; font-size: 12px; } .kf .hs { color: #ff7060; font-size: 12px; margin-right: 6px; }
-  .kf .wb { color: #ffd27a; font-style: normal; margin-right: 5px; }   /* wallbang kill */
-  .kf .sm { color: #b8c4cc; font-style: normal; margin-right: 5px; }   /* kill through a smoke */
+  .kf .T { color: #f0c060; } .kf .CT { color: #7fb8ff; } .kf .w { color: #ddd; margin: 0 8px; font-size: 12px; }
+  .kf .ks { display: inline-block; margin-right: 7px; vertical-align: -4px; color: #fff; } .kf .ks svg { display: block; width: 19px; height: 19px; fill: currentColor; }
+  .kf .bl, .kf .air { margin: 0 0 0 7px; } .kf .hs { color: #ff7060; }
   #center { position: absolute; top: 24%; left: 50%; transform: translateX(-50%); font-size: 30px; font-weight: 800; text-align: center; letter-spacing: 1px; }
   #center small { display: block; font-size: 16px; font-weight: 500; color: #ddd; }
   #prot { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 51; pointer-events: none; white-space: nowrap; text-align: center; padding: 5px 14px; border-radius: 4px; background: rgba(20,44,52,0.85); border: 1px solid #7fc4d6; color: #d9f4fb; font-size: 14px; font-weight: 700; letter-spacing: 0.5px; }
@@ -136,7 +132,6 @@
   #progressLbl { position: absolute; top: calc(62% - 22px); left: 50%; transform: translateX(-50%); font-size: 14px; }
   #chCanvas { position: absolute; left: 50%; top: 50%; width: 320px; height: 320px; margin: -160px 0 0 -160px; }
   #scopeCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  #smokeOv { position: absolute; inset: 0; background: rgb(168,164,156); opacity: 0; }
   #flashImg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; filter: brightness(1.6) contrast(0.7); }
   #flashWhite { position: absolute; inset: 0; background: #fff; opacity: 0; }
   #damage { position: absolute; inset: 0; box-shadow: inset 0 0 160px rgba(255,0,0,0.0); transition: box-shadow 0.3s; }
@@ -161,9 +156,19 @@
   #burnOv.on i + i { animation: flameB 0.31s ease-in-out infinite alternate; left: -12%; right: 2%; height: 26%; opacity: 0.8; }
   @keyframes flameA { from { transform: scaleY(0.82) skewX(-3deg); } to { transform: scaleY(1.12) skewX(3deg); } }
   @keyframes flameB { from { transform: scaleY(1.1) translateX(1.5%) skewX(4deg); } to { transform: scaleY(0.78) translateX(-1.5%) skewX(-2deg); } }
+  #center small.fact { color: #e6e6e6; margin: 4px 0; } #center small.fact .T { color: #f0c060; } #center small.fact .CT { color: #7fb8ff; }
   #center small.mvp { color: #f0c674; margin-top: 6px; } #center small.pay { color: #8ee07a; }
   #dmgDir { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
   .dmgArc { position: absolute; width: 120px; height: 18px; margin-left: -60px; margin-top: -140px; background: radial-gradient(ellipse at center, rgba(255,40,30,0.85), rgba(255,40,30,0) 70%); transform-origin: 60px 140px; }
+  #deathPanel { position: absolute; left: 12px; top: 280px; min-width: 250px; background: rgba(0,0,0,0.6); border-left: 3px solid #ff5a4a; padding: 8px 12px; font-size: 13px; }
+  #deathPanel .who { font-weight: 700; margin-bottom: 4px; }
+  #deathPanel table { border-collapse: collapse; width: 100%; }
+  #deathPanel th { color: #999; font-weight: 400; font-size: 11px; text-align: right; }
+  #deathPanel td { text-align: right; padding: 1px 0 1px 12px; white-space: nowrap; }
+  #deathPanel td:first-child { text-align: left; padding-left: 0; }
+  #deathPanel tr.killer td:first-child { font-weight: 700; }
+  #deathPanel .given b { color: #8ee07a; } #deathPanel .taken b { color: #ff7a6a; }
+  #deathPanel .T { color: #f0c060; } #deathPanel .CT { color: #7fb8ff; }
   #radar { position: absolute; left: 12px; top: 12px; width: 200px; height: 200px; border-radius: 50%; overflow: hidden; border: 2px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.5); }
   #icons { position: absolute; right: 16px; bottom: 132px; font-size: 13px; text-align: right; }
   #icons span { background: rgba(0,0,0,0.5); padding: 2px 8px; border-radius: 3px; margin-left: 4px; }
@@ -175,11 +180,29 @@
   #slots .on b { color: #f0c674; }
   .np { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 9px; font-size: 11px; color: #222; background: var(--c); opacity: 0.6; text-shadow: none; font-weight: 700; }
   .np.sel { opacity: 1; box-shadow: 0 0 0 2px #fff; }
+  /* kills of this life (hud.js killStreak): a hand of cards, one each, spread about a point below them; six and more are one card */
+  #killCards { position: absolute; left: 50%; bottom: 28px; width: 0; height: 0; }
+  /* clear, colourless cards: an outline and a sign (they do not overlap, or the lines would show through each other) */
+  .kc { position: absolute; left: -20px; bottom: 0; width: 40px; height: 56px; box-sizing: border-box; border-radius: 6px; transform-origin: 50% 450%; transform: rotate(var(--a, 0deg)); transition: transform 0.2s ease-out;
+    color: #fff; border: 1.5px solid rgba(255,255,255,0.85); box-shadow: 0 0 3px rgba(0,0,0,0.55), 0 0 3px rgba(0,0,0,0.45) inset; }
+  .kc svg { position: absolute; left: 6px; top: 14px; width: 25px; height: 25px; fill: currentColor; filter: drop-shadow(0 0 1.5px rgba(0,0,0,0.8)); }
+  .kc.sum { transform-origin: 50% 100%; left: -28px; width: 56px; height: 64px; text-align: center; text-shadow: 0 0 3px rgba(0,0,0,0.9); }
+  .kc.sum b { display: block; margin-top: 3px; font-size: 34px; line-height: 36px; font-variant-numeric: tabular-nums; }
+  .kc.sum span { display: block; font-size: 13px; font-weight: 700; line-height: 16px; }
+  .kc.sum span svg { position: static; width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; }
   #chatLog { position: absolute; left: 16px; bottom: 100px; font-size: 14px; max-width: 480px; }
   #chatLog div { background: rgba(0,0,0,0.35); padding: 1px 6px; margin-top: 2px; }
   #chatInput { position: absolute; left: 16px; bottom: 72px; width: 420px; pointer-events: auto; }
   #spec { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); font-size: 16px; background: rgba(0,0,0,0.45); padding: 4px 14px; }
   #fps { position: absolute; right: 6px; bottom: 2px; font-size: 11px; color: #aaa; }
+  /* ---------- practice range: a narrow menu at the right, the view stays in sight */
+  #labMenu { position: fixed; right: 18px; top: 50%; transform: translateY(-50%); z-index: 20; width: 250px; padding: 14px 16px 16px; color: #e9dcc0; background: rgba(14,16,20,0.9); border-left: 3px solid #f0c674; }
+  #labMenu h2 { margin: 0; font-size: 19px; letter-spacing: 1px; display: flex; justify-content: space-between; } #labMenu h2 small { color: #a89f8a; font-weight: 400; }
+  #labMenu p { margin: 4px 0 10px; font-size: 12.5px; line-height: 1.4; color: #a89f8a; }
+  #labMenu h3 { margin: 12px 0 6px; font-size: 13px; color: #a89f8a; font-weight: 600; }
+  #labMenu button { display: flex; gap: 10px; width: 100%; margin: 0 0 4px; padding: 7px 10px; text-align: left; font: 600 14px inherit; font-size: 14px; color: #e9dcc0; background: rgba(255,255,255,0.07); border: 1px solid transparent; border-radius: 3px; cursor: pointer; }
+  #labMenu button:hover { background: rgba(255,255,255,0.15); } #labMenu button:focus-visible { border-color: #f0c674; } #labMenu button[aria-pressed=true] { background: rgba(240,198,116,0.22); }
+  #labMenu button b { color: #f0c674; min-width: 10px; } #labMenu select { width: 100%; padding: 6px; font-size: 14px; }
   /* ---------- buy menu / scoreboard */
   #buyMenu .panel { width: min(1240px, 97vw); max-width: 97vw; min-width: 0; padding: 18px 20px; }
   /* the shop's buy timer: the number alone, big; amber, red in the last 5 s, grey when you cannot buy */
@@ -422,7 +445,6 @@
   <!-- first: the scope surround is the bottom layer, every HUD widget (radar, kill feed, scores...) draws over it -->
   <canvas id="scopeCanvas" class="hidden"></canvas>
   <div id="burnOv"><i></i><i></i></div>
-  <div id="smokeOv"></div>
   <canvas id="flashImg"></canvas>
   <div id="flashWhite"></div>
   <div id="radar"><canvas id="radarCanvas" width="200" height="200"></canvas></div>
@@ -438,13 +460,15 @@
   <canvas id="chCanvas"></canvas>
   <div id="damage"></div>
   <div id="lowHp"></div>
-  <div id="dmgDir"></div>
+  <div id="dmgDir"><div id="deathArrow" class="dmgArc hidden"></div></div>
+  <div id="deathPanel" class="hidden"></div>
   <div id="center"></div>
   <div id="dropTags"></div>
   <div id="hint"></div>
   <div id="notice"></div>
   <div id="progressLbl" class="hidden"></div>
   <div id="progress" class="hidden"><div></div></div>
+  <div id="killCards"></div>
   <div id="slots"></div>
   <div id="icons"></div>
   <div id="hpBox" class="hudbox">
@@ -455,7 +479,6 @@
     <div><span id="fmode" class="hidden"></span><span id="wname"></span></div>
     <div id="ammo"></div>
     <div id="rounds"></div>
-    <div id="reloadWrap"><div id="reloadBar"></div></div>
     <div id="reloadLbl"></div>
   </div>
   <div id="chatLog"></div>
@@ -556,7 +579,7 @@
         </section>
         <section class="mm-card" aria-label="Match setup">
           <h3>Match setup</h3>
-          <div class="mm-field"><label for="modeSel">Mode</label><select id="modeSel"><option value="classic" selected>Classic (bomb defusal)</option><option value="dm">Deathmatch (free-for-all)</option></select></div>
+          <div class="mm-field"><label for="modeSel">Mode</label><select id="modeSel"><option value="classic" selected>Classic (bomb defusal)</option><option value="dm">Deathmatch (free-for-all)</option><option value="lab">Practice range</option></select></div>
           <div class="mm-field"><label for="quotaSel">Players / team</label><select id="quotaSel"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
           <div class="mm-field"><label for="diffSel">Bot difficulty</label><select id="diffSel"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select></div>
           <div class="mm-field"><label for="roundsSel">Match length</label><select id="roundsSel"><option value="6">Quick (6 rounds)</option><option value="16" selected>Short (MR8 · 16 rounds)</option><option value="24">Competitive (MR12 · 24 rounds)</option><option value="30">Long (MR15 · 30 rounds)</option></select></div>
@@ -604,7 +627,7 @@
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
       <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
-      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">every one of your bullets leaves a tracer and a hit marker</span></div>
+      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">the path of every one of your bullets stays visible for a moment</span></div>
     </div>
   </div>
 
@@ -688,7 +711,7 @@
       <div class="row"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select><span class="note">uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery</span></div>
       <h2>Game</h2>
       <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
-      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">every one of your bullets leaves a tracer and a hit marker</span></div>
+      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">the path of every one of your bullets stays visible for a moment</span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
@@ -712,6 +735,24 @@
       <button id="buyClose" class="secondary">Close (B / Esc)</button>
     </div>
   </div>
+</div>
+
+<!-- Practice range (js/lab.js; the buttons' order is their number key) -->
+<div id="labMenu" class="hidden" role="dialog" aria-labelledby="labTitle">
+  <h2 id="labTitle">PRACTICE <small id="labCount">0 / 10</small></h2>
+  <p>They are placed where the crosshair points. Dummies keep the damage they take.</p>
+  <button type="button" data-lab="dummy"><b>1</b><span>Add a dummy</span></button>
+  <button type="button" data-lab="bot"><b>2</b><span>Add a bot</span></button>
+  <button type="button" data-lab="del"><b>3</b><span>Remove the one aimed at</span></button>
+  <button type="button" data-lab="clear"><b>4</b><span>Remove all</span></button>
+  <button type="button" data-lab="reset"><b>5</b><span>Reset the damage counts</span></button>
+  <h3>All bots</h3>
+  <button type="button" data-lab="move"><b>6</b><span></span></button>
+  <button type="button" data-lab="shoot"><b>7</b><span></span></button>
+  <button type="button" data-lab="armor"><b>8</b><span></span></button>
+  <h3><label for="labGun">Their weapon</label></h3>
+  <select id="labGun"></select>
+  <button type="button" id="labClose" style="margin:12px 0 0"><b>N</b><span>Back to the range</span></button>
 </div>
 
 <!-- Scoreboard -->

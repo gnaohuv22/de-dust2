@@ -12,6 +12,7 @@
 // Spaces: everything is solved for a RIGHT hand; the left one is the same in a mirrored gun (x negated). Hand space: wrist at the
 // origin, fingers -Z, index side +Y, back of the hand +X. Bones: Z back along the bone, +X rotation closes the finger, +Y palm side.
 import * as THREE from 'three';
+import { SPIN } from './twirl.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { runIdleWarm } from './idlewarm.js';
@@ -333,10 +334,17 @@ HOLDS.twirl = {
   f: { index: { fixed: [40, 60, 30] }, middle: { fixed: [14, 20, 10] }, ring: { fixed: [20, 26, 14] }, pinky: { fixed: [26, 32, 16] } },
   thumb: { fixed: [14, -4, 0, 14, 18] },
 };
+// spinning on the index finger (twirl.js): the hand on its side, the index straight through the guard / ring along the spin axis, the
+// thumb up, the others loosely curled below
+HOLDS.spin = {
+  dir: [-1, 0, 0], idx: [0, 1, 0], knuckle: [0, 0, 0],
+  f: { index: { fixed: [2, 14, 22] }, middle: { fixed: [66, 86, 52] }, ring: { fixed: [76, 90, 55] }, pinky: { fixed: [82, 92, 55] } },
+  thumb: { fixed: [-8, -22, 0, 8, 10] },
+};
 // one pistol per hand: further round the back of the grip, so that the fingertips come out on the far side and the thumb, which no other hand covers, lies along the frame
 HOLDS.lone = { ...HOLDS.gun, knuckle: [0.06, 0, 0.015], thumb: { ...HOLDS.gun.thumb, to: [-0.026, 0.028, -0.028] } };
 
-const _m = new M4(), _m2 = new M4(), _v = new V3(), _q = new Q4(), _q2 = new Q4(), _p = new V3();
+const _v2 = new V3(), _m = new M4(), _m2 = new M4(), _v = new V3(), _q = new Q4(), _q2 = new Q4(), _p = new V3();
 // joint rotations of one finger: spread about Y (first joint), flexion about X
 function joint(j, a, spread, out) { out.copy(j.base); if (j.first && spread) out.multiply(_q2.setFromAxisAngle(_v.set(0, 1, 0), spread)); return j.first ? out.multiply(_q2.setFromAxisAngle(X, a)) : out.premultiply(_q2.setFromAxisAngle(X, a)); }
 // smallest distance of a bone's pads to the shape (M = the bone in gun space)
@@ -370,6 +378,10 @@ function solve(H, shape, origin, basis, solid = null) {
     wp.z -= Math.max(-0.03, Math.min(0.03, d.z + 0.011)); wp.y -= Math.max(0, Math.min(0.014, d.y - 0.008)); W.compose(wp, wq, one);
   }
   if (H.ride && solid) for (let i = 0; i < 16 && sunk(W, RIG.palmSkin, 0.003) > 0.5; i++) { wp.y += 0.005; W.compose(wp, wq, one); }   // over a scope: the hand goes up, the fingers reach down past it
+  if (H.thread) {   // the middle of the index finger's second bone goes to this spot
+    const q = new Q4(), M = W.clone(); RIG.fingers.index.forEach((j, k) => { if (k < 2) { joint(j, H.f.index.fixed[k] * DEG, 0, q); M.multiply(_m.compose(j.pos, q, one)); } });
+    wp.add(H.thread).sub(_p.set(0, 0, -RIG.fingers.index[1].len * 0.6).applyMatrix4(M)); W.compose(wp, wq, one);
+  }
   const quats = {}, soft = 0.0015;
   for (const f of H.probe ? [] : FINGERS) {
     const J = RIG.fingers[f], s = { ...F0, ...H.f[f] }, sp = s.spread * DEG, ang = (s.fixed || s.lo).map(a => a * DEG), hi = s.hi.map(a => a * DEG), lo = ang.slice(), M = [new M4(), new M4(), new M4()], q = [new Q4(), new Q4(), new Q4()];
@@ -481,6 +493,8 @@ class Arm {
   }
   // the fingers alone x of the way to hold k (the hand and the forearm stay as they are)
   fingers(k, x) { const w = this.w; if (w[k] === x) return; w[k] = x; w[0] = 1 - x; for (let i = 0; i < JOINTS.length; i++) this.mix(this.b[JOINTS[i]].quaternion, i); }
+  // in the hand: the middle finger's knuckle, and the way from the little finger's to the index finger's
+  knuckles() { const s = this.left ? -1 : 1, p = (f) => { const v = RIG.fingers[f][0].pos.clone(); v.x *= s; return v; }; return { at: p('middle'), k: p('index').sub(p('pinky')).normalize() }; }
   // turn the forearm from the wrist towards `elbow` and the upper arm towards `shoulder` (view space); at most `max` rad off the hand,
   // and (after the first time) at most `step` rad on from where it was
   aim(elbow, shoulder, step, max = 1.25) {
@@ -501,8 +515,6 @@ class Arm {
     this.q(RIG.armRest, this.up.quaternion); z.set(0, 0, 1).applyQuaternion(this.up.quaternion);
     this.up.quaternion.premultiply(q.setFromUnitVectors(z, s));
   }
-  // a still arm (the knife, turned by viewmodel.js setWrist): only the upper arm is aimed
-  still(shoulder) { const inv = this.t[5]; this.g.updateWorldMatrix(true, false); inv.copy(this.g.matrixWorld).invert(); this.reach(shoulder, inv, this.t[2]); }
   dispose() { this.skeleton.dispose(); }
 }
 // makeArm's options (viewmodel.js) + { hold, gun, id, pos, rx }: hold = a key of HOLDS, gun = the gun group being held, pos = where the
@@ -515,8 +527,7 @@ export function buildArm(team, o) {
     if (!P) { P = h.solve(); cache.set(key, P); }
     arm.addPose(h.key, P, pos, o.rx || 0, P.elbow);
   }
-  if (o.hold === 'knife' && !o.left) arm.fore.rotation.set(o.foreRx ?? 0.75, o.foreRy ?? -0.12, 0, 'YXZ');   // (the melee tracks turn about this axis: setWrist)
-  else arm.fore.quaternion.copy(arm.hand.quaternion).multiply(arm.rest);
+  arm.fore.quaternion.copy(arm.hand.quaternion).multiply(arm.rest);
   return arm.g;
 }
 const LONG = new Set(['rifle', 'sniper', 'shotgun', 'mg', 'smg']), isLong = (id) => LONG.has(WEAPONS[id]?.type);
@@ -559,6 +570,7 @@ function holdsOf(o, ud) {
   if (o.hold === 'c4') return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => { const f = { o: new V3(0, 0, 0.03), u: X_, v: Y_, a: Z_ }; return solve(HOLDS.c4, new Shape(f, measure(o.gun, left, f, -0.1, 0.02, 10, [-0.095, 0.095, -0.06, 0.05], MOVING(ud))), f.o, I); } }];
   const rx = o.tilt || 0, fr = { o: pos, ...upright(rx) }, basis = new M4().makeBasis(fr.u, fr.a, fr.v);
   const gr = ud.grip;
+  const spin = !left && SPIN[o.id] && (o.hold === 'gun' || o.hold === 'knife') ? [{ key: 'spin', solve: () => ({ ...solve({ ...HOLDS.spin, thread: o.hold === 'knife' ? ud.pivot : new V3(...SPIN[o.id].pivot) }, null, new V3(), I) }) }] : [];
   return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => {
     let H = HOLDS[o.hold === 'gun' && ud.dual ? 'lone' : o.hold] || HOLDS.post, cut;
     if (gr) {
@@ -569,7 +581,7 @@ function holdsOf(o, ud) {
       const g = measure(o.gun, left, fr, -0.03, 0.004, 19, [-0.012, 0.012, -d - 0.035, -d], skip).polys, low = g.findIndex(Boolean), y = low < 0 ? 0.008 : -0.03 + 0.004 * low - 0.0105;
       const mid = Math.max(-0.006, Math.min(0.022, y)), by = o.hold === 'gun' && gr.hand || [0, 0]; H = { ...H, knuckle: [H.knuckle[0], H.knuckle[1] + mid + by[0], H.knuckle[2] + by[1]] };   // (grip.hand: the shooting hand up and back from there, so that a long tang lies on it, not in it)
       // a grip that is hardly one (the wrist of a stock, raked 50 degrees): the hand does not follow it all the way
-      const over = o.hold === 'gun' ? Math.max(0, -rx - 0.42) * 0.8 : 0; if (over) H = { ...H, dir: new V3(...H.dir).applyAxisAngle(X, over).toArray(), idx: new V3(...H.idx).applyAxisAngle(X, over).toArray() };
+      const over = o.hold === 'gun' ? Math.max(0, -rx - 0.42) * 1.2 : 0; if (over) H = { ...H, dir: new V3(...H.dir).applyAxisAngle(X, over).toArray(), idx: new V3(...H.idx).applyAxisAngle(X, over).toArray() };
       if (H.f.index.fixed) {
         // the trigger: what stands in front of the grip at the index finger's height
         const at = (low < 0 ? mid : Math.max(-0.03, Math.min(0.03, y))) + 0.021, f0 = -gr.d / 2, vs = []; measure(o.gun, left, fr, at, 0.004, 2, [-0.009, 0.009, f0 - 0.05, f0 + 0.01], skip, (pts) => { for (const q of pts) for (const p of q) vs.push(p[1]); });
@@ -584,7 +596,7 @@ function holdsOf(o, ud) {
     return solve(H, new Shape(fr, cut), pos, basis);
   } }, ...(o.hold === 'knife' && ud.pivot ? [{ key: 'twirl', solve: () => {
     const p = ud.pivot, T = HOLDS.twirl; return solve({ ...T, at: cache.get(`${o.id}|knifeR`), f: { ...T.f, index: { ...T.f.index, to: [p.x - 0.01, p.y, p.z] } } }, null, new V3(), I);
-  } }] : [])];
+  } }] : []), ...spin];
 }
 // the other hand's fingers as part of the held object (pistols: the support hand closes over them); P: that hand's pose, unmirrored
 function fingersInto(P, fr, at0, step, pts) {
@@ -671,23 +683,25 @@ function solveNext(vm, now) {
 // may have its own (HOLDS.x.elbow)
 export const ELBOW = {
   gun: [new V3(0.27, -0.42, 0.12), new V3(-0.13, -0.46, 0.0)],
-  long: [new V3(0.27, -0.42, 0.12), new V3(-0.42, -0.42, -0.08)],
-  pistol: [new V3(0.27, -0.24, 0.15), new V3(-0.4, -0.6, -0.15)],   // (the right forearm almost level behind the gun: from lower down the wrist was bent 57 degrees sideways)
+  long: [new V3(0.27, -0.3, 0.15), new V3(-0.42, -0.42, -0.08)],   // (right: behind the grip and only a little lower, under the stock: from further down the wrist was bent up to 57 degrees sideways, on the Nova 71)
+  pistol: [new V3(0.27, -0.24, 0.15), new V3(-0.28, -0.32, 0.12)],   // (both forearms almost level behind the gun, a triangle: from lower down either wrist was bent 57 degrees)
   dual: [new V3(0.27, -0.24, 0.15), new V3(-0.27, -0.24, 0.15)],   // a pistol in each hand
   knife: [new V3(0.3, -0.4, 0.1), new V3(-0.2, -0.5, 0.1)],
 };
+const WRIST = 0.61;   // the most the shooting wrist bends on a gun with a stock, and the other one on a pistol (35 deg; at rest at most 32 of them sideways): past it the forearm follows the hand, in every animation
 const SHOULDER = [new V3(0.24, -0.34, 0.4), new V3(-0.24, -0.34, 0.4)];
 const clamp01 = (x) => x < 0 ? 0 : x > 1 ? 1 : x, ease = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-// The support hand's way through the reload (E: empty, T: tactical) and the draw (D): [move, the hold it goes to] in the order of the
-// timelines (RELOAD_TPL and DRAW_TPL in models.js: _x starts move x, x ends it); it starts on the fore-end
+// The support hand's way through the reload (E: empty, T: rounds were left, the action is pulled back by hand) and the draw (D): [move, the hold it goes to] in the order of the
+// timelines (RELOAD_TPL in shared/reload.js, DRAW_TPL in models.js: _x starts move x, x ends it); it starts on the fore-end
 function movesOf(vm, kind) {
-  const ud = vm.gun.userData, rel = vm.R.rel, home = ['e', 'fore'], tac = [['g', 'mag'], home]; let E, T;
+  const ud = vm.gun.userData, rel = vm.R.rel, home = ['e', 'fore']; let E, T;
   if (kind === 'mg') E = T = [['c0', 'cover'], ['out0', 'mag'], ['belt', 'belt'], ['s0', 'cover'], ['b0', 'rack'], home];
   else if (ud.crane) E = T = [['l', 'cyl'], ['p', 'shell'], ['c1', 'cyl'], home];
-  else if (kind === 'shotgun' && !ud.mag) { T = [['a', 'shell'], home]; E = [['a', 'shell'], ['b0', ud.pump ? 'fore' : 'rack'], home]; }
+  else if (kind === 'shotgun' && !ud.mag) E = T = [['a', 'shell'], ['b0', ud.pump ? 'fore' : 'rack'], home];
   else {
-    T = tac; const b0 = rel === 'rack' || rel === 'hk' || rel === 'knob' ? [['b0', 'rack']] : rel === 'pump' || rel === 'bolt' ? [['b0', 'fore']] : [];
+    const b0 = rel === 'rack' || rel === 'hk' || rel === 'knob' ? [['b0', 'rack']] : rel === 'pump' || rel === 'bolt' ? [['b0', 'fore']] : [];
     E = [...(rel === 'hk' && ud.bolt ? [['l0', 'rack']] : []), ['g', 'mag'], ...b0, home];
+    T = rel === 'slide' || rel === 'boltrel' ? [['g', 'mag'], ['b0', 'rack'], home] : E;
   }
   return { E, T, D: vm.DT._b0 !== undefined && !vm.boltHand ? [['b0', ud.crane ? 'roll' : 'rack'], home] : [] };
 }
@@ -696,7 +710,7 @@ export const WAY = { lead: 0.05, till: 0.45, rate: 14, turn: 22, up: 0.03, down:
 const OVER = { rack: 1, cover: 1, belt: 1 }, onTop = (vm, h) => !!OVER[h] || h === 'mag' && vm.magDirV.y > 0.3;
 function holdNow(vm) {
   const k = vm.rk, S = vm.armMoves; let L, T, u; if (!S) return 'fore';   // (no support hand that moves: a pair of pistols, a knife ...)
-  if (k >= 0) { const E = vm.rkEmpty && vm.R.rel !== 'none' || S.E === S.T || vm.rkEmpty && !vm.gun.userData.mag; L = E ? S.E : S.T; T = E ? vm.TE : vm.TT; u = k; }
+  if (k >= 0) { L = vm.rkEmpty ? S.E : S.T; T = vm.TE; u = k; }
   else if (vm.dk < 1 && vm.drawLive && vm.DS.lhOn) { L = S.D; T = vm.DT; u = vm.dk; } else return 'fore';
   const soon = WAY.lead * (k >= 0 ? vm.sec : 1 / vm.drawDur); let at = 'fore';
   for (const [x, to] of L) {
@@ -711,6 +725,8 @@ function holdNow(vm) {
 export function liveArms(vm, kind, dt) {
   if (!RIG) return;
   const E = ELBOW[vm.dual ? 'dual' : isLong(vm.id) ? 'long' : kind] || ELBOW.gun, r = vm.rh?.userData.arm, l = (vm.lh || vm.lh2)?.userData.arm, k = vm.rk, ud = vm.gun?.userData;
+  const tk = vm.tw?.w || 0, tg = vm.tw?.g || 0;   // the finger spin (twirl.js): tk = in its moves, tg = the right hand open for it
+  if (r && r.name.spin !== undefined && (tg || r.w[r.name.spin])) r.set(r.name.spin, tg);
   let el = E[1]; const at = holdNow(vm); if (vm.armJobs.length && (vm.armJobs.late || vm.armJobs.some(j => j.name === at))) solveNext(vm, at); vm.armJobs.late = true;   // (not in the frame of the switch itself)
   if (l && vm.lh && l.poses.length > 1) {
     const g = vm.lh, raw = l.t[0], B = vm.boltHand, now = l.name[at] ?? 0;
@@ -721,7 +737,7 @@ export function liveArms(vm, kind, dt) {
     if (B) boltHand(vm, B, r, raw, dt);
     { const w = l.w, y = w[l.name.way]; if (y > 0) { let up = 0; for (const n in l.name) if (n !== 'way') up += (onTop(vm, n) ? WAY.up : -WAY.down) * w[l.name[n]]; raw.x *= 1 - y; raw.y += 4 * y * up; } }   // round the gun: up off what is on top of it, down off the fore-end, then beside it
     if (k >= 0 && ud.mag) {   // the fresh magazine comes up in the hand
-      const T = vm.rkEmpty && vm.R.rel !== 'none' || kind === 'mg' ? vm.TE : vm.TT, mg = kind === 'mg', a = mg ? (T._new0 + T.new0) / 2 : T._n, b = mg ? T.new0 : T.n;
+      const T = vm.TE, mg = kind === 'mg', a = mg ? (T._new0 + T.new0) / 2 : T._n, b = mg ? T.new0 : T.n;
       if (k > a && k < b) {
         if (kind === 'pistol') { const h = vm.hold(-0.03, _v), v = _p.copy(raw).sub(h), s = v.dot(vm.magDirV); raw.addScaledVector(v.addScaledVector(vm.magDirV, -s), ease(0.12, 0.2, s) - 1); }   // in line with the grip before its top reaches it
         ud.mag.visible = true; ud.mag.position.copy(raw).sub(vm.magHand); if (!mg) ud.mag.position.addScaledVector(vm.magDirV, 0.03); }
@@ -737,18 +753,29 @@ export function liveArms(vm, kind, dt) {
     l.turn += Math.max(-m, Math.min(m, turn - l.turn)); g.rotation.x = l.turn;
     if (l.turn && !ud.cover) g.position.sub(ud.mag.position).applyAxisAngle(X, l.turn).add(ud.mag.position);
     { const y = l.name.way, r = now === y || l.w[y] > 0; l.to(now, dt * (r ? WAY.rate : 9), dt * (r ? WAY.turn : 20)); }
+    if (vm.tw?.l) g.position.lerp(vm.tw.away, vm.tw.l);   // (a finger spin: out of view)
+    if (vm.tw?.a && !vm.dual) { g.position.sub(vm.gun.position).applyAxisAngle(X, -vm.tw.a); g.rotation.x = l.turn - vm.tw.a; }   // (the pistol turns, the hand does not)
     el = l.elbow.set(0, 0, 0); for (let i = 0; i < l.w.length; i++) el.addScaledVector(l.poses[i].elbow || E[1], l.w[i]);
   }
-  if (r && ud?.blade && r.name.twirl) {   // the knife out of the fist: the fingers open for it and close on it again
+  if (r && ud?.blade && r.name.twirl && !tg) {   // the knife out of the fist: the fingers open for it and close on it again
     const b = ud.blade.rotation, a = Math.abs(b.x - Math.round(b.x / (2 * Math.PI)) * 2 * Math.PI); r.fingers(r.name.twirl, Math.max(ease(0.1, 0.7, a), ease(0.15, 0.8, Math.abs(Math.sin(b.z)))));
   }
-  if (r) { if (kind === 'knife') r.still(SHOULDER[0]); else r.aim(E[0], SHOULDER[0], dt * 18); }
-  if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18);
+  if (r) {
+    if (tk) vm.rh.updateWorldMatrix(true, false);
+    const far = tk && vm.tw.elbow ? vm.rh.localToWorld(_v2.copy(r.hand.position)).addScaledVector(vm.tw.elbow, 0.3) : null;   // the elbow of a finger spin
+    if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk ? WRIST : undefined);
+    else if (vm.ks) {   // the way the forearm goes is part of the pose, in gun space (no lag: a slash is over in a tenth of a second)
+      const a = _p.copy(vm.ks.cur.a);
+      vm.rh.updateWorldMatrix(true, false); a.transformDirection(vm.gun.matrixWorld); if (tk) a.lerp(vm.tw.elbow, tk).normalize();
+      r.aimed = false; r.aim(vm.rh.localToWorld(_v.copy(r.hand.position)).addScaledVector(a, 0.2), SHOULDER[0], 0, 0.61);   // (0.61: a wrist's limit, 35 deg)
+    }
+  }
+  if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18, kind === 'pistol' && !vm.dual ? WRIST : undefined);
 }
-// bolt action: the shooting hand works it (after a shot, on the draw, at the end of an empty reload), the support hand (p) stays on
+// bolt action: the shooting hand works it (after a shot, on the draw, at the end of a reload), the support hand (p) stays on
 function boltHand(vm, B, r, p, dt) {
   const k = vm.rk, s = vm.shotT, T = vm.TE, D = vm.DT, b = vm.gun.userData.bolt; let w = 0;
-  if (k >= 0) { if (vm.rkEmpty && vm.R.rel === 'bolt' && k >= T._b0) { w = ease(T._b0, T.b0, k) * (1 - ease(T._e, T.e, k)); vm.hold(-0.03, p).lerp(vm.foreHome, ease(T._b0, T.b0, k)); } }
+  if (k >= 0) { if (vm.R.rel === 'bolt' && k >= T._b0) { w = ease(T._b0, T.b0, k) * (1 - ease(T._e, T.e, k)); vm.hold(-0.03, p).lerp(vm.foreHome, ease(T._b0, T.b0, k)); } }
   else { p.copy(vm.foreHome); if (vm.dk < 1) w = ease(D._b0, D.b0, vm.dk) * (1 - ease(D._e, D.e, vm.dk)); }
   if (vm.shotStamp && s < 1.2) w = Math.max(w, ease(0.1, 0.27, s) * (1 - ease(0.88, 1.08, s)));   // (a reload may start before the bolt is home: this hand still closes it)
   B.w += Math.max(-dt * 9, Math.min(dt * 9, w - B.w));

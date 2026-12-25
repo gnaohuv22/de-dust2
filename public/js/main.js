@@ -339,10 +339,11 @@ const DIFF = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
 const DM_MIN = { 6: 5, 16: 10, 24: 12, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
 const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 24: 'Competitive (MR12 · 24 rounds)', 30: 'Long (MR15 · 30 rounds)' };
 function syncSummary() {
-  const n = $('quotaSel').value, dm = $('modeSel').value === 'dm';
+  const n = $('quotaSel').value, dm = $('modeSel').value === 'dm', lab = $('modeSel').value === 'lab';
+  for (const id of ['quotaSel', 'diffSel', 'roundsSel']) $(id).disabled = lab;
   const r = +$('roundsSel').value;
   for (const o of $('roundsSel').options) o.textContent = dm ? `${DM_MIN[o.value]} minutes` : RND_TXT[o.value];
-  $('playSummary').textContent = dm
+  $('playSummary').textContent = lab ? 'Practice range · everything free · place bots and dummies with N, read the damage beside them' : dm
     ? `Deathmatch · ${n * 2} players, everyone vs everyone · ${DIFF[$('diffSel').value]} · ${DM_MIN[r]} min: pistols → light → medium → heavy, all free`
     : `${n} v ${n} vs bots · ${DIFF[$('diffSel').value]} · ${r} rounds (MR${Math.floor(r / 2)}, overtime MR3)`;
 }
