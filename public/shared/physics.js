@@ -229,10 +229,30 @@ export function smokeCeil(s, d) {
 // how far (m) the point is inside the volume (> 0 inside, <= 0 outside)
 export function smokeDepthAt(s, x, y, z) {
   const d = Math.hypot(x - s.x, z - s.z);
-  return Math.min(SMOKE.r - d, y - (s.y - smokeDrop(s)), smokeCeil(s, d) - y);
+  let k = Math.min(SMOKE.r - d, y - (s.y - smokeDrop(s)), smokeCeil(s, d) - y);
+  if (s.holes) for (const h of s.holes) k = Math.min(k, Math.hypot(x - h[0], y - h[1], z - h[2]) - h[3]);
+  return k;
 }
+// An HE blows a hole into a cloud it goes off in or next to, for everyone's eyes (like CS2): open at once, the smoke flows back in from 1.6 s on.
+// r: an HE anywhere inside the cloud clears all of it (SMOKE.r to each side of its middle); one up to `reach` m outside clears the side it is on.
+// s.holes: [x, y, z, radius now], kept by the sim and sent with the snapshot
+export const SMOKE_HOLE = { r: 6.5, reach: 2.5, hold: 1.6, time: 3.2 };
+export const smokeHoleRadius = (age) => {
+  const H = SMOKE_HOLE, k = Math.max(0, Math.min(1, (H.time - age) / (H.time - H.hold)));
+  return H.r * Math.min(1, 0.4 + age / 0.12) * k * k * (3 - 2 * k);
+};
 // does the segment a -> b pass through the volume (endpoints inside count)?
 export function smokeSegBlocks(a, b, s) {
+  if (!smokeSegHits(a, b, s)) return false;
+  if (!s.holes || !s.holes.length) return true;
+  // with a hole in it: is there still a hand's breadth of smoke on the way? Only the part of the way near the cloud counts
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz) || 1e-6, m = ((s.x - a[0]) * dx + (s.y + 1.4 - a[1]) * dy + (s.z - a[2]) * dz) / L;
+  const from = Math.max(0, m - 5), to = Math.min(L, m + 5);
+  if (to - from < 0.15) return smokeDepthAt(s, a[0] + dx * from / L, a[1] + dy * from / L, a[2] + dz * from / L) > 0;
+  for (let d = from + 0.075, n = 0; d < to; d += 0.15) { const k = d / L; if (smokeDepthAt(s, a[0] + dx * k, a[1] + dy * k, a[2] + dz * k) > 0 && ++n > 1) return true; }
+  return false;
+}
+function smokeSegHits(a, b, s) {
   const { r, wall, top } = SMOKE, drop = smokeDrop(s);
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], fx = a[0] - s.x, fz = a[2] - s.z;
   // 1) clip to the infinite vertical cylinder

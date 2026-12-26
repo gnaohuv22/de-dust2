@@ -7,6 +7,7 @@ import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
 import { PlayerModel, gunInstance, warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
 import { ViewModel } from './viewmodel.js';
 import { Effects, SMOKE_FULL } from './effects.js';
+import { Volumetrics } from './volumetrics.js';
 import { Sfx, say } from './audio.js';
 import { Hud, XH_DEFAULT, gearText } from './hud.js';
 import { showStats } from './netstats.js';
@@ -81,10 +82,11 @@ export const saveSettings = () => localStorage.setItem('csd2settings', JSON.stri
 // shadow: body parts + the gun's main block), 'static' = the map's shadows drawn once into a sharp shadow map (cheap), 0 = none.
 // shadowSize: shadow map resolution (the frustum is fitted to the map, world.js). lights: muzzle / explosion / fire point
 // lights. normals: normal maps when available. aa: MSAA (needs a new match).
+// vol: volumetric smoke, blasts and fire (volumetrics.js): share of the full size, steps along a ray, steps of the shadow rays; without it: sprites.
 export const QUALITY = {
   low: { shadows: 0, lights: false, normals: false, aa: false, maxPR: 1, holes: 64 },
   medium: { shadows: 'static', lights: false, normals: true, aa: true, maxPR: 1, shadowSize: 3072 },
-  high: { shadows: 'dynamic', lights: true, normals: true, aa: true, maxPR: 1.5, shadowSize: 4096, shadowHz: 30 },
+  high: { shadows: 'dynamic', lights: true, normals: true, aa: true, maxPR: 1.5, shadowSize: 4096, shadowHz: 30, vol: [0.5, 64, 10] },
 };
 // first-person guns built (and their shaders compiled) while the match loads, then the rest in idle time, most bought first
 const WARM_NOW = ['knife', 'glock', 'usp', 'p2000', 'c4'];
@@ -211,6 +213,7 @@ export class Game {
       fx.muzzle(P); fx.impact(P, N, 0); fx.impact(P, N, 1); fx.heExplosion(P); fx.fireBreak(P, false); fx.flashBurst(P);
       fx.smokePop(P); fx.dropMag(P); fx.tracer(P, new THREE.Vector3(0, -399, 0));
     } catch (e) { console.warn('fx warm', e); }
+    try { fx.vol?.warm(this.camera); } catch (e) { console.warn('volumetrics warm', e); }
     this.scene.add(tp); this.vm.scene.add(vmGuns);
     for (const root of [this.scene, this.vm.scene]) root.traverse((o) => {
       if (!o.visible) set(o, 'visible', true);
@@ -634,6 +637,12 @@ export class Game {
     const size = Math.min(Q.shadowSize || 2048, r.capabilities.maxTextureSize);
     if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
     if (this.fx.lightsOn !== Q.lights) this.fx.setLights(Q.lights);
+    const vol = Q.vol && Volumetrics.able(r);
+    if (!vol) this.fx.setVolumetrics(null);
+    else {
+      if (!this.fx.vol) this.fx.setVolumetrics(new Volumetrics(r, this.scene, this.fx.scene, sun, { still: this.staticObjs, extras: () => { const a = []; for (const m of this.models.values()) if (m.label) a.push(m.label); for (const b of this.lab?.boards.values() || []) a.push(b.s); return a; } }));
+      this.fx.vol.setQuality(...Q.vol);
+    }
     this.scene.traverse(o => {
       if (!o.material) return;
       const normals = Q.normals;
@@ -765,9 +774,11 @@ export class Game {
       const dt = this.time - this.shadowT;
       if (this.shadowT < 0 || dt < 0 || dt >= 1 / (Q.shadowHz || 60) - 1e-3) { r.shadowMap.needsUpdate = true; this.shadowT = this.time; }
     }
+    const insp = this.inspector.on, cam = insp && this.inspector.top ? this.inspector.topCam : this.camera, vol = this.fx.vol;
+    vol?.prepare(cam, this.fx.overlayFull && !insp);
     r.clear();
-    const insp = this.inspector.on;
-    r.render(this.scene, insp && this.inspector.top ? this.inspector.topCam : this.camera);
+    r.render(this.scene, cam);
+    vol?.finish();
     if (((this.me && this.me.alive && this.scopeLevel === 0) || this.specVM) && !insp) {
       r.clearDepth();
       r.render(this.vm.scene, this.vm.camera);
@@ -1444,9 +1455,10 @@ export class Game {
         // otherwise CS-like random tracers, only the short streak. A sniper's line is a bit stronger, a silenced gun's or a pellet's fainter
         const clear = settings.clearTracers;
         const look = (mine ? 1 : 0.85) * (W.type === 'sniper' ? 1.25 : W.silenced ? 0.7 : e.ends.length > 1 ? 0.6 : 1), stay = !clear ? 0 : (mine ? 0.42 : 0.34) * (W.type === 'sniper' ? 1.5 : 1);
-        let bled = 0;
+        let bled = 0, cut = 0;
         for (const end of e.ends) {
           const to = new THREE.Vector3(end[0], end[1], end[2]);
+          if (cut++ < 3) this.fx.vol?.shot(from, to);
           const tr = clear ? (mine ? 1 : W.silenced ? 0.4 : 0.8)
             : W.type === 'sniper' ? 1 : W.type === 'mg' ? 0.8 : W.silenced ? 0.25 : mine ? 0.45 : 0.6;
           if (Math.random() < tr) this.fx.tracer(from, to, look, stay);

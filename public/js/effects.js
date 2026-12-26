@@ -5,6 +5,7 @@ import { MuzzleFlash, flashStyle } from './muzzleflash.js';
 import { raycast, standHeight, wallSurface } from '../shared/map.js';
 import { SMOKE, smokeCeil, smokeDepthAt, smokeSolid, smokeDrop } from '../shared/physics.js';
 import { NADE } from '../shared/weapons.js';
+import { Bits, behindSmoke, smokeBloom, smokeLeft } from './volumetrics.js';
 
 const FLASH_WORLD = 1.7, BARREL = new THREE.Vector3(0, 0, -1);   // other players' muzzle flashes are drawn a bit larger than your own: they are seen from afar
 
@@ -186,13 +187,10 @@ void main() {
 }`;
 // puffs per smoke cloud: an even ring along the floor at the rim, a few on the floor inside, an even ring at
 // waist-to-head height at the rim, the rest filling the walls and the dome. The rims sit at the edge of the shared
-// sight-blocking volume so a player standing just inside it still has puffs between him and you. The low preset
-// keeps the rings (a little wider spaced, the puffs overlap a lot) and thins the dome fill.
-const SMOKE_LAYOUT = {
-  full: { ring: 14, floor: 4, mid: 12, total: 46 },
-  low: { ring: 12, floor: 3, mid: 10, total: 34 },
-};
-const SMOKE_MAX = SMOKE_LAYOUT.full.total;
+// sight-blocking volume so a player standing just inside it still has puffs between him and you. The crown
+// carries the top of the dome: the outline is the one of the 3D cloud on High (volumetrics.js).
+const SMOKE_LAYOUT = { ring: 13, floor: 4, mid: 12, crown: 10, total: 47 };   // the same on every preset: a thinner cloud would show what the others hide
+const SMOKE_MAX = SMOKE_LAYOUT.total;
 // camera this deep inside a formed cloud (Effects.smokeDepth): the game makes the screen overlay fully opaque and
 // sets Effects.overlayFull, and the puffs are not drawn
 export const SMOKE_FULL = 0.999;
@@ -295,6 +293,21 @@ function waveTex() {
   return new THREE.CanvasTexture(c);
 }
 
+// burnt ground: dark in the middle, thin rays outwards
+const SCORCH_MAX = 96;
+function scorchTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), grd = g.createRadialGradient(64, 64, 0, 64, 64, 60);
+  grd.addColorStop(0, 'rgba(18,13,9,0.62)'); grd.addColorStop(0.45, 'rgba(26,19,13,0.42)'); grd.addColorStop(1, 'rgba(30,22,15,0)'); g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 70; i++) {
+    const a = Math.random() * 6.283, r0 = 8 + Math.random() * 18, r1 = r0 + 10 + Math.random() * 28, w = 0.03 + Math.random() * 0.06;
+    g.fillStyle = `rgba(16,11,8,${0.05 + Math.random() * 0.14})`; g.beginPath(); g.moveTo(64 + Math.cos(a - w) * r0, 64 + Math.sin(a - w) * r0); g.lineTo(64 + Math.cos(a) * r1, 64 + Math.sin(a) * r1); g.lineTo(64 + Math.cos(a + w) * r0, 64 + Math.sin(a + w) * r0); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+// the sparks and clods of a blast in the volumetric look: how many, how fast, how thick
+const BLAST_BITS = { fire: { sparks: 46, speed: 5.5, clods: 0, w: 0.011 }, he: { sparks: 80, speed: 14, clods: 26, w: 0.014 }, c4: { sparks: 240, speed: 24, clods: 110, w: 0.03 } };
+
 const BLAST_LOOK = {
   fire: { hot: 12, smoke: 8, sparks: 34, size: 1.3, height: 2.0, speed: 2.8, haze: 2.0, ring: 3.2, wave: 0.5,
     light: [44, 12, 0.55], dust: '#d3923c' },
@@ -353,8 +366,9 @@ class Particles {
 }
 
 export class Effects {
-  constructor(scene, { lights = true } = {}) {
-    this.scene = scene;
+  constructor(world, { lights = true } = {}) {
+    // everything but the lights hangs in one group, which volumetrics.js hides while it draws the depth of the scene
+    this.world = world; const scene = this.scene = new THREE.Group(); world.add(scene); this.vol = null;
     this.dust = new Particles(scene, 600, 0.18);
     this.blood = new Particles(scene, 300, 0.12);
     this.sparks = new Particles(scene, 200, 0.06, true);
@@ -460,10 +474,34 @@ export class Effects {
     const mg = new THREE.BoxGeometry(0.035, 0.16, 0.07), mm = new THREE.MeshLambertMaterial({ color: '#2c2c2e' });
     for (let i = 0; i < 10; i++) { const m = new THREE.Mesh(mg, mm); m.visible = false; scene.add(m); this.mags.push({ m, vy: 0, life: 0, floor: 0 }); }
     this.mi = 0;
+    // scorch marks: flat on the ground, an instanced ring like the bullet holes
+    this.scorchMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: scorchTex(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }), SCORCH_MAX);
+    this.scorchMesh.count = 0; this.scorchMesh.visible = false; this.scorchMesh.frustumCulled = false; this.scorchMesh.receiveShadow = true; this.scorchMesh.renderOrder = -2.5; this.si = 0; this.scorchN = 0;
+    scene.add(this.scorchMesh);
+    this.bits = new Bits(scene);
+    for (const o of [this.dust, this.blood, this.sparks, this.smoke, this.puffs]) behindSmoke(o.points.material);
+    for (const f of this.flashes) { behindSmoke(f.s.material, true); behindSmoke(f.glow.material); }
+    behindSmoke(this.trMesh.material); behindSmoke(this.flashSprite.material);
+  }
+  // the volumetric look of smoke, blasts and fire (volumetrics.js), or null: the sprites below. Clouds and fires are built again
+  setVolumetrics(vol) {
+    if (this.vol === vol) return;
+    for (const c of this.clouds.values()) if (c.group) { this.scene.remove(c.group); for (const sl of c.slices) sl.geo.dispose(); }
+    this.clouds.clear(); const on = this.lightsOn; this.syncFires([], 0); this.vol?.dispose(); this.setLights(false); this.vol = vol; this.setLights(on);
+  }
+  // burnt ground: as large as the floor there is flat
+  scorch(x, y, z, size) {
+    const flat = (r) => { for (let i = 0; i < 8; i++) if (Math.abs(standHeight(x + Math.cos(i * 0.7854) * r, z + Math.sin(i * 0.7854) * r, y + 0.2) - y) > 0.07) return false; return true; };
+    while (size > 0.7 && !flat(size * 0.42)) size *= 0.75;
+    if (size <= 0.7) return;
+    const m = this.scorchMesh, i = this.si++ % SCORCH_MAX, o = this.holeObj;
+    o.position.set(x, y + 0.012 + (i % 7) * 0.001, z); o.rotation.set(0, Math.random() * 6.28, 0); o.scale.set(size, 1, size); o.updateMatrix(); m.setMatrixAt(i, o.matrix); m.instanceMatrix.needsUpdate = true;
+    this.scorchN = Math.min(SCORCH_MAX, this.scorchN + 1); m.count = this.scorchN; m.visible = true;
   }
   setLights(on) {
     this.lightsOn = on;
-    for (const l of this.pointLights) { if (on) this.scene.add(l); else { this.scene.remove(l); l.intensity = 0; } }
+    // (volumetrics.js lights the scene around fires and blasts itself, with shadows: then only the muzzle light is left here)
+    for (const l of this.pointLights) { if (on && (!this.vol || l === this.light)) this.world.add(l); else { this.world.remove(l); l.intensity = 0; } }
   }
   // strength: 1 = your own rifle; stay: seconds the path can still be seen behind the bullet (0: only the short streak that flies along)
   tracer(from, to, strength = 1, stay = 0) {
@@ -599,6 +637,20 @@ export class Effects {
     this.blast(p, 'c4');
   }
   blast(p, kind) {
+    const ground = standHeight(p.x, p.z, p.y);
+    if (p.y - ground < 1.2 && p.y > -100 && kind !== 'fire') this.scorch(p.x, ground, p.z, kind === 'c4' ? 6 : 2.6);
+    if (this.vol) {
+      const K = BLAST_BITS[kind], rnd = Math.random, less = this.vol.scale < 0.45 ? 0.6 : 1; this.vol.blast(p, kind);
+      for (let i = 0; i < K.sparks * less; i++) {
+        const a = rnd() * 6.283, u = rnd() * 1.15 - 0.15, q = Math.sqrt(Math.max(0, 1 - u * u)), v = K.speed * (0.35 + rnd() * 0.9), h = rnd();
+        this.bits.add(p.x, p.y + 0.15, p.z, Math.cos(a) * q * v, u * v, Math.sin(a) * q * v, [3.4, 1.5 + h, 0.35 + h * 0.6], (kind === 'c4' ? 0.8 : 0.35) + rnd() * (kind === 'c4' ? 1.6 : 0.75), { floor: ground, w: K.w * (0.6 + rnd() * 0.8), drag: 1.8 });
+      }
+      for (let i = 0; i < K.clods * less; i++) {
+        const a = rnd() * 6.283, v = K.speed * (0.12 + rnd() * 0.32), up = K.speed * (0.2 + rnd() * 0.4), c = 0.10 + rnd() * 0.16;
+        this.bits.add(p.x, ground + 0.1, p.z, Math.cos(a) * v, up, Math.sin(a) * v, [c, c * 0.8, c * 0.58], 0.9 + rnd() * 1.1, { hot: false, floor: ground, w: (0.012 + rnd() * 0.03) * (kind === 'c4' ? 2.2 : 1), drag: 0.5 });
+      }
+      return;
+    }
     const look = BLAST_LOOK[kind], density = this.smokeLow ? 0.62 : 1;
     this.burstLight(p, kind === 'fire' ? '#ff8838' : '#ffb866', ...look.light);
     const floor = standHeight(p.x, p.z, p.y);
@@ -664,7 +716,7 @@ export class Effects {
   }
   flashBurst(p) {
     this.flashSprite.position.copy(p); this.flashSprite.visible = true; this.flashT = 0.12;
-    this.burstLight(p, '#ffffff', 120, 30, 0.15);
+    if (this.vol) this.vol.flash(p, [1, 0.97, 0.9], 130, 32, 0.22); else this.burstLight(p, '#ffffff', 120, 30, 0.15);
     for (let i = 0; i < 24; i++) {
       const a = Math.random() * Math.PI * 2, s = 2 + Math.random() * 5;
       this.sparks.spawn(p.x, p.y, p.z, Math.cos(a) * s, Math.random() * 5 - 1, Math.sin(a) * s, 1, 1, 0.9, 0.25, 6);
@@ -692,19 +744,26 @@ export class Effects {
     g.vy = 0; g.life = 5; g.floor = standHeight(p.x, p.z, p.y) + 0.035; g.m.visible = true;
   }
 
-  // smoke clouds follow the snapshot: grow in over ~1.2 s, dense for the duration, thin out at the end.
+  // smoke clouds follow the snapshot: full in 0.8 s, dense for the duration, thin out at the end.
   // The cloud fills the shared smoke volume (physics.js SMOKE: a blanket from the floor up to a dome) so what you see
   // is what blocks sight: a ground skirt of puffs laid on the actual floor under them (heightAt, so it follows steps
   // and ramps) keeps feet and legs hidden, the rest fill the walls and the dome.
   syncSmokes(list, dt) {
     const seen = this.smokeSeen || (this.smokeSeen = new Set());
     seen.clear();
-    for (const s of list) {
+    for (let s of list) {
       seen.add(s.id);
       let c = this.clouds.get(s.id);
+      // the holes move with the snapshots (20 to 30 a second): their size eases in between
+      if (s.holes) { const was = c?.s.holes; s = { ...s, holes: s.holes.map((h, i) => [h[0], h[1], h[2], was?.[i] && was[i][0] === h[0] ? was[i][3] + (h[3] - was[i][3]) * Math.min(1, dt * 18) : h[3]]) }; }
+      if (this.vol) {
+        if (!c) { this.clouds.set(s.id, c = { s: null }); this.smokePop(new THREE.Vector3(s.x, s.y, s.z)); }
+        c.s = s; c.k = smokeBloom(s.age) * smokeLeft(s.left) ** 3.5; c.solid = smokeSolid(s.age, s.left); this.vol.smoke(s);
+        continue;
+      }
       if (!c) {
-        const lay = this.smokeLow ? SMOKE_LAYOUT.low : SMOKE_LAYOUT.full, n = lay.total;
-        const RING = lay.ring, FLR = RING + lay.floor, MID = FLR + lay.mid;
+        const lay = SMOKE_LAYOUT, n = lay.total;
+        const RING = lay.ring, FLR = RING + lay.floor, MID = FLR + lay.mid, CRN = MID + lay.crown;
         // a few instanced meshes per cloud, each a depth slice of its puffs (see drawSmokes)
         const group = new THREE.Group(), slices = [];
         for (let k = 0; k < SMOKE_SLICES; k++) {
@@ -725,37 +784,38 @@ export class Effects {
         const R = SMOKE.r;
         const a0 = Math.random() * Math.PI * 2;
         for (let i = 0; i < n; i++) {
-          const ring = i < RING, flr = !ring && i < FLR, mid = !ring && !flr && i < MID;
+          const ring = i < RING, flr = !ring && i < FLR, mid = !ring && !flr && i < MID, crown = i >= MID && i < CRN;
           const skirt = ring || flr;
           let off = null;
           for (let tries = 0; tries < 4 && !off; tries++) {
             // the rings are evenly spaced (jittered) so there is no gap at the rim; the rest are spread over the disc
             const u = ring ? a0 + (i + Math.random() * 0.5) * Math.PI * 2 / RING
-              : mid ? a0 + (i - FLR + 0.5 + Math.random() * 0.5) * Math.PI * 2 / lay.mid : Math.random() * Math.PI * 2;
-            const d = (ring ? 0.8 + Math.random() * 0.15 : flr ? Math.sqrt(Math.random()) * 0.55 : mid ? 0.72 + Math.random() * 0.16 : Math.sqrt(Math.random()) * 0.72) * R * (1 - tries * 0.2);
+              : mid ? a0 + (i - FLR + 0.5 + Math.random() * 0.5) * Math.PI * 2 / lay.mid : crown ? a0 + (i - MID + Math.random() * 0.5) * Math.PI * 2 / (lay.crown - 2) : Math.random() * Math.PI * 2;
+            const d = (crown ? (i < CRN - 2 ? 0.5 + Math.random() * 0.1 : 0.12) : ring ? 0.8 + Math.random() * 0.15 : flr ? Math.sqrt(Math.random()) * 0.55 : mid ? 0.72 + Math.random() * 0.16 : Math.sqrt(Math.random()) * 0.72) * R * (1 - tries * 0.2);
             const x = Math.cos(u) * d, z = Math.sin(u) * d;
             // the floor under the puff, relative to the pop point (a step down is filled, down to SMOKE.drop)
             const g = Math.max(-smokeDrop(s), standHeight(s.x + x, s.z + z, s.y) - s.y), ceil = smokeCeil(c.s, d) - s.y;
             if (g > ceil - 0.6) continue;   // a wall or a high box here: pull the puff in
             const room = Math.max(0, ceil - 0.5 - g);   // height of free column above that floor, under the cloud's top
             // over a step down the column is taller: lift the waist ring with it (puffs there also get bigger, below)
-            const h = skirt ? 0.45 + Math.random() * 0.35 : mid ? Math.min(room, 1.3 + Math.random() * 0.5 + Math.max(0, -g) * 0.5) : Math.min(room, 0.9 + Math.random() * Math.max(0, room - 0.9));
+            const h = skirt ? 0.45 + Math.random() * 0.35 : mid ? Math.min(room, 1.6 + Math.random() * 0.6 + Math.max(0, -g) * 0.5) : crown ? Math.max(0.6, room - 0.15) : Math.min(room, 0.9 + Math.random() * Math.max(0, room - 0.9));
             off = { x, z, g, h };
           }
           if (!off) off = { x: 0, z: 0, g: 0, h: skirt ? 0.6 : 1.2 + Math.random() * 2 };
           // sunlit top of the cloud is brighter than its base (linear rgb, as the shader works in linear)
           const L = (0.62 + Math.random() * 0.14) * (0.84 + 0.22 * Math.min(1, (off.g + off.h) / SMOKE.top));
-          const col = new THREE.Color().setHSL(0.1, 0.05, L);
+          const col = new THREE.Color().setHSL(0.1, 0.13, L * 0.93);
           const big = 1 + Math.max(0, -off.g) * 0.3;
-          c.puffs.push({ off, r: col.r, g: col.g, b: col.b, x: 0, y: 0, z: 0, sz: 0, a: 0, rot: Math.random() * 6, op: i < MID ? 1 : 0.9,
+          c.puffs.push({ off, r: col.r, g: col.g, b: col.b, x: 0, y: 0, z: 0, sz: 0, a: 0, rot: Math.random() * 6, op: i < CRN ? 1 : 0.9,
             size: big * (ring ? 2.9 + Math.random() * 0.6 : flr ? 2.5 + Math.random() * 0.9 : mid ? 2.8 + Math.random() * 0.8 : 2.6 + Math.random() * 1.8), spin: (Math.random() - 0.5) * 0.3, ph: Math.random() * 6 });
         }
         group.position.set(s.x, s.y, s.z);
         this.scene.add(group); this.clouds.set(s.id, c);
         this.smokePop(new THREE.Vector3(s.x, s.y, s.z));
       }
-      const grow = Math.min(1, s.age / 1.2), fade = Math.min(1, s.left / 3), spread = 0.3 + 0.7 * grow;
-      c.k = Math.min(1, grow * 1.5) * fade;   // 0..1 how dense the puffs are now
+      const grow = smokeBloom(s.age), fade = smokeLeft(s.left), spread = 0.16 + 0.84 * grow;
+      c.k = Math.min(1, s.age * 6) * fade ** 3.5;   // 0..1 how dense the puffs are now
+      c.s.holes = s.holes;
       c.solid = smokeSolid(s.age, s.left);    // blocks sight in the sim right now (the overlay is full inside it then)
       for (const p of c.puffs) {
         p.ph += dt * 0.3;
@@ -766,10 +826,10 @@ export class Effects {
         p.x = px + Math.sin(p.ph) * 0.15; p.y = g + p.off.h * (0.35 + 0.65 * grow); p.z = pz + Math.cos(p.ph) * 0.15;
         p.sz = p.size * (0.4 + 0.6 * grow) * (1 + (1 - fade) * 0.4);
         p.rot += p.spin * dt;
-        p.a = p.op * c.k;   // the rims and the floor layer fully opaque, the fill a little less
+        p.a = p.op * c.k; if (s.holes) for (const h of s.holes) p.a *= Math.max(0, Math.min(1, (Math.hypot(s.x + p.x - h[0], s.y + p.y - h[1], s.z + p.z - h[2]) - h[3]) / 0.8));   // the rims and the floor layer fully opaque, the fill a little less
       }
     }
-    for (const [id, c] of this.clouds) if (!seen.has(id)) { this.scene.remove(c.group); for (const sl of c.slices) sl.geo.dispose(); this.clouds.delete(id); }
+    for (const [id, c] of this.clouds) if (!seen.has(id)) { if (c.group) { this.scene.remove(c.group); for (const sl of c.slices) sl.geo.dispose(); } this.clouds.delete(id); }
   }
   // per frame, after the camera moved: write each cloud's puffs into its instance buffers, back to front by depth
   // along the view axis (the puffs face the camera plane, like sprites). Each cloud is drawn in SMOKE_SLICES depth
@@ -781,6 +841,7 @@ export class Effects {
   // is drawn then.
   drawSmokes(cam) {
     const full = this.overlayFull && this.clouds.size > 0;
+    if (this.vol) return;
     const order = this.puffOrder, D = this.puffD, cl = this.camLocal, fw = cam.getWorldDirection(this.camDir);
     for (const c of this.clouds.values()) {
       c.group.visible = !full;
@@ -828,6 +889,18 @@ export class Effects {
   setFireCells(id, cells) { this.fireCells.set(id, cells); }
   syncFires(list, dt) {
     const seen = new Set(), t = performance.now() / 1000;
+    if (this.vol) {
+      for (const f of list) {
+        const cells = f.cells || this.fireCells.get(f.id) || [[Math.floor(f.x), Math.floor(f.z)]], rnd = Math.random;
+        if (!this.vol.fires.has(f.id)) for (const [cx, cz] of cells) { const y = standHeight(cx + 0.5, cz + 0.5, f.y); if (Math.abs(y - f.y) < 0.66) this.scorch(cx + 0.5, y, cz + 0.5, 1.9); }
+        this.vol.fire(f, cells);
+        if (rnd() < dt * 26 * Math.min(1, f.left)) {
+          const c = cells[Math.floor(rnd() * cells.length)];
+          this.bits.add(c[0] + rnd(), f.y + 0.3 + rnd() * 0.5, c[1] + rnd(), (rnd() - 0.5) * 1.2, 1.6 + rnd() * 1.8, (rnd() - 0.5) * 1.2, [2.6, 1.1, 0.25], 0.7 + rnd() * 0.9, { w: 0.006 + rnd() * 0.005, g: -0.6, drag: 0.8 });
+        }
+      }
+      this.vol.sweep(); return;
+    }
     for (const f of list) {
       seen.add(f.id);
       let F = this.fires.get(f.id);
@@ -891,7 +964,7 @@ export class Effects {
 
   // viewCam: the camera the scene is rendered with, if not cam (the inspector's top view)
   update(dt, cam, viewCam = cam) {
-    this.updateTracers(dt);
+    this.updateTracers(dt); this.vol?.update(dt); this.bits.update(dt, cam);
     this.drawSmokes(viewCam);
     this.dust.update(dt); this.blood.update(dt); this.sparks.update(dt); this.smoke.update(dt); this.puffs.update(dt);
     for (const p of this.blastPuffs) {
@@ -944,6 +1017,7 @@ export class Effects {
   clearHoles() {
     this.holeN = 0; this.hi = 0; this.holeMesh.count = 0; this.holeMesh.visible = false;
     this.bloodN = 0; this.bi = 0; this.bloodMesh.count = 0; this.bloodMesh.visible = false;
+    this.scorchN = 0; this.si = 0; this.scorchMesh.count = 0; this.scorchMesh.visible = false;
   }
   // how many holes stay on the walls (the Low preset keeps fewer); takes effect from the next round's holes
   setHoleCap(n) {
@@ -952,7 +1026,7 @@ export class Effects {
     this.holeCap = n; this.clearHoles();
   }
   dispose() {
-    this.syncFires([], 0);
+    this.syncFires([], 0); this.vol?.dispose(); this.vol = null; this.bits.dispose(); this.scorchMesh.geometry.dispose(); this.scorchMesh.material.map.dispose(); this.scorchMesh.material.dispose();
     for (const f of this.flashes) f.s.dispose();
     for (const texture of this.flameFrames) texture.dispose();
     this.fireGlowPlane.dispose();

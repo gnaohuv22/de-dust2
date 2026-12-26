@@ -127,7 +127,7 @@ $('leaveBtn').onclick = () => game && game.exit();
 const QUALITY_INFO = {
   low: 'no shadows or dynamic lights, no anti-aliasing, lighter textures and details (for weak laptops)',
   medium: 'sharp static shadows, no dynamic lights',
-  high: 'soft moving shadows (30 Hz), muzzle / fire lights (needs a strong GPU)',
+  high: 'soft moving shadows (30 Hz), muzzle lights, 3D smoke, explosions and fire that light up the map (needs a strong GPU)',
 };
 const SHOW = {
   cm360: () => `≈ ${(360 / (settings.sens * 0.022) / settings.dpi * 2.54).toFixed(1)} cm / 360° at ${settings.dpi} DPI`,

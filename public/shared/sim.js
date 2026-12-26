@@ -3,7 +3,7 @@
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
-import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, smokeDepthAt, SMOKE_HOLE, smokeHoleRadius, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
 import { PROPS } from './props.js';
@@ -879,6 +879,11 @@ export class Sim {
       if (det) { this.nades.splice(i, 1); this.detonate(g); }
     }
     this.smokes = this.smokes.filter(s => t < s.until);
+    for (const s of this.smokes) if (s.holes) {
+      s.holes = s.holes.filter(h => t - h[4] < SMOKE_HOLE.time);
+      for (const h of s.holes) h[3] = smokeHoleRadius(t - h[4]);
+      if (!s.holes.length) s.holes = null;
+    }
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];
       if (t >= f.until) { this.fires.splice(i, 1); this.emit({ type: 'fire_out', fid: f.id }); continue; }
@@ -910,6 +915,10 @@ export class Sim {
     let effectY = g.y;
     if (g.kind === 'he') {
       this.emit(ev);
+      for (const s of this.smokes) {   // it blows a hole into a cloud (physics.js SMOKE_HOLE)
+        const d = smokeDepthAt({ ...s, holes: null }, g.x, g.y, g.z), o = [g.x, g.y + 0.15, g.z];
+        if (d > 0 || (d > -SMOKE_HOLE.reach && [1.2, 3].some(h => !raycastSeg(o, [s.x, s.y + h, s.z])))) (s.holes ||= []).push([g.x, g.y, g.z, smokeHoleRadius(0), t]);
+      }
       for (const q of this.players.values()) {
         if (!q.alive) continue;
         if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire && !this.cfg.nadeFriendlyFire) continue;
@@ -1546,7 +1555,7 @@ export class Sim {
       drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null), ...(t < d.land ? { fx: r2(d.fx), fy: r2(d.fy), fz: r2(d.fz), t0: r2(d.t0), ft: r2(d.land - d.t0) } : null) })),
       loss: { T: this.lossPay('T'), CT: this.lossPay('CT') },   // what losing this round pays
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
-      smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t) })),
+      smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t), holes: s.holes ? s.holes.map(h => [r2(h[0]), r2(h[1]), r2(h[2]), r2(h[3])]) : undefined })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
       cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode },
       ...(this.dm() ? { dmPh: this.dmPhase() } : {}),
