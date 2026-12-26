@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { makeKit, palette, boxUV } from './geom.js';
 
-export const view = { pos: [0.19, -0.2, -0.46] };
+export const view = { pos: [0.19, -0.19, -0.46] };
 export const dims = { overall: 0.95, barrel: 0.46 };
 
 const BORE = 0.056, TUBE = 0.0264, PX = 0.002617, S = [-1, 1];

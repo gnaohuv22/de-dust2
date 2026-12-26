@@ -51,7 +51,7 @@ export class Inspector {
     this.g.fireHeld = false; this.g.altHeld = false; this.g.scopeLevel = 0;
   }
   disable() {
-    this.on = false; this.top = false;
+    this.on = false; this.top = false; if (this.group) this.roofs();
     this.setFog(true);
     if (this.group) this.group.visible = false;
     $('inspector').classList.add('hidden');
@@ -113,9 +113,9 @@ export class Inspector {
     switch (code) {
       case 'KeyG': this.grid.visible = !this.grid.visible; this.coordLabels.visible = this.grid.visible; return true;
       case 'KeyL': this.regionLabels.visible = !this.regionLabels.visible; return true;
-      case 'KeyR': { const r = this.g.world.roof; if (r) { r.visible = !r.visible; this.g.bakeShadows(); } return true; }
+      case 'KeyR': { const r = this.g.world.roof; if (r) { r.visible = !r.visible; this.roofs(); this.g.bakeShadows(); } return true; }
       case 'KeyT':
-        this.top = !this.top;
+        this.top = !this.top; this.roofs();
         if (this.top) this.center.set(this.pos.x, this.pos.z);
         return true;
       case 'KeyP': this.copy(); return true;
@@ -167,6 +167,9 @@ export class Inspector {
     }
     if (g.time >= this.nextInfo) { this.nextInfo = g.time + 0.08; this.aim(); }
   }
+
+  // the roofs over the buildings and tunnels: not in the top-down view, and off together with the ceilings
+  roofs() { const w = this.g.world; if (w.top) w.top.visible = !this.top && w.roof.visible; }
 
   // fog would wash out the top-down view (the camera is 200 m up)
   setFog(on) {

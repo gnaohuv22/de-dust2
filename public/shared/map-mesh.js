@@ -2,9 +2,11 @@
 import { BODY } from './body.js';
 import { bWindowFaces } from './map-window.js';
 import { PROPS, PROP_MATERIAL, propFaces } from './props.js';
+import { GRID, FLATS, RISERS } from './roofs.js';
+import { ROOFTOPS, rooftopFaces } from './rooftops.js';
 
 // The map is drawn at the real Dust 2 scale: 1 source unit = 1 inch = 0.0254 m, the scale the weapon speeds, ranges and
-// grenades in weapons.js already use (64 units are 1.63 m, 250 units/s is 6.35 m/s). Only the players are bigger: BODY in body.js.
+// grenades in weapons.js already use (64 units are 1.63 m, 250 units/s is 6.35 m/s). The players are life-size too (BODY in body.js).
 export const SIZE = 144;
 const SOURCE_UNIT = 0.016;                       // the layout metre of the tactic tables (map.js): 62.5 units
 export const MAP_SCALE = 0.0254 / SOURCE_UNIT;   // = 1.5875
@@ -12,7 +14,7 @@ export const scaleMapPoint = (x, z) => [SIZE / 2 + (x - 44) * MAP_SCALE, SIZE / 
 // Points measured on the loaded map while it was drawn at MAP_SCALE 1.1 on a 96 m grid (door gaps, crossfire posts, plant marks)
 export const LEGACY_GROW = MAP_SCALE / 1.1;
 export const fromLegacy = (x, z) => [SIZE / 2 + (x - 48) * LEGACY_GROW, SIZE / 2 + (z - 48) * LEGACY_GROW];
-// CS hull: 32 units wide, climbs 18-unit steps; as tall as the enlarged player (BODY in body.js; 72 units in CS)
+// CS hull: 32 units wide, climbs 18-unit steps; 72 units tall (BODY in body.js)
 export const PLAYER_RADIUS = 0.4;
 export const STEP_HEIGHT = 0.46;
 export const STAND_HEIGHT = 1.83 * BODY;
@@ -41,12 +43,12 @@ for (const line of mtl.split(/\r?\n/)) {
   if (key === 'map_Kd') materials.set(name, new URL('textures/' + value.replace(/\.tga$/i, '.png'), assetDir).href);
 }
 
-const wooden = new Set([2, 9, 12, 17, 20, 21, 31]);
+const ROOF = 43;   // the roofs' material ids: 43 flat, 44 upright, 45 wood
+const wooden = new Set([2, 9, 12, 17, 20, 21, 31, 45]);
 const doors = new Set([26, 29]);
 const propDensity = { barrel: 0.85, car: 1.2, sandbag: 1.6 };
 const collisionCells = Array.from({ length: SIZE * SIZE }, () => []);
-const WALKABLE_NORMAL = 0.66;
-const bWindowBank = [];
+const WALKABLE_NORMAL = 0.66, STEEP_MIN = 0.03;   // (below STEEP_MIN: an upright wall)
 export const geometryGroups = new Map();
 export const triangles = [];
 export const aShortCrates = new Map();
@@ -158,6 +160,24 @@ for (const prop of PROPS) {
   for (const face of propFaces(prop)) addPolygon(face.map(point => ({ point })), false, propDensity[prop.kind]);
 }
 
+// The roofs (tools/gen-roofs.mjs): a grenade that clears a wall lands on the building behind it. Solid and drawn, nobody walks there.
+if (!globalThis.noRoofs) {
+  for (const id of [ROOF, ROOF + 1, ROOF + 2]) geometryGroups.set(id, { positions: [], normals: [], uv: [], roof: { positions: [], normals: [], uv: [] }, top: true });
+  const X = i => GRID.x + i * GRID.u, Z = k => GRID.z + k * GRID.u, put = corners => addPolygon(corners.map(point => ({ point, uv: [0, 0] })), false);
+  material = ROOF; group = geometryGroups.get(material);
+  for (const [i, k, i1, k1, y] of FLATS) put([[X(i), y, Z(k)], [X(i), y, Z(k1)], [X(i1), y, Z(k1)], [X(i1), y, Z(k)]]);
+  material = ROOF + 1; group = geometryGroups.get(material);
+  for (const [axis, line, from, to, low, high, side] of RISERS) {
+    const at = (s, y) => axis ? [X(s), y, Z(line)] : [X(line), y, Z(s)], [a, b] = (side > 0) === !axis ? [to, from] : [from, to];
+    put([at(a, low), at(b, low), at(b, high), at(a, high)]);
+  }
+  for (const top of ROOFTOPS) for (const [id, corners, uv] of rooftopFaces(top)) {
+    material = id; group = geometryGroups.get(id);
+    for (const [, y] of corners) bounds.max[1] = Math.max(bounds.max[1], y);
+    addPolygon(corners.map((point, i) => ({ point, uv: uv?.[i] ?? [0, 0] })), false);
+  }
+}
+
 // A wooden beam or board from a to b (its two ends, [x, y, z]), w across and h thick; across: the direction of w; board: which one of the
 // plank texture (0 to 2), its grain along the beam
 function beam(a, b, w, h, across, board, solid = 0) {
@@ -186,7 +206,6 @@ function addPolygon(corners, doubleSided, solid = 0) {
     const steepBank = groupId === 0 && material === 11 && ny > 0 && ny < WALKABLE_NORMAL &&
       x1 > bankX0 && x0 < bankX1 && z1 > bankZ0 && z0 < bankZ1;
     const face = { a, b, c, e, f, nx, ny, nz, x0, x1, y0, y1, z0, z1, material, density, steepBank };
-    if (steepBank) bWindowBank.push(face);
     if (groupId >= 37 && groupId <= 39 && ny > 0.99) {
       const top = aShortCrates.get(groupId);
       aShortCrates.set(groupId, top ? {
@@ -205,7 +224,7 @@ function addPolygon(corners, doubleSided, solid = 0) {
     }
     if (solid) continue;
     // Downward-facing ceilings can be hidden in the developer inspector.
-    const render = ny < -0.65 ? group.roof : group;
+    const render = ny < -0.65 && !group.top ? group.roof : group;
     for (const { point, uv } of refs) {
       render.positions.push(...point);
       render.normals.push(nx, ny, nz);
@@ -359,7 +378,8 @@ function clipHeight(t, x0, x1, z0, z1) {
 }
 
 const GROUND = 0, WALL = 1, CEILING = 2;
-function footprint(mode, x, z, radius, bottom, top, feet = bottom) {
+// strict (a body in the air): no steep face counts as a step up, a jump at a sloped ledge must not end inside it
+function footprint(mode, x, z, radius, bottom, top, feet = bottom, strict = false) {
   const x0 = x - radius + EPS, x1 = x + radius - EPS;
   const z0 = z - radius + EPS, z1 = z + radius - EPS;
   const mark = ++query, T = TRI;
@@ -378,7 +398,7 @@ function footprint(mode, x, z, radius, bottom, top, feet = bottom) {
         if (mode === GROUND && (t.ny < WALKABLE_NORMAL || t.y0 > top + EPS || t.y1 <= result)) continue;
         if (mode === CEILING && (t.ny > -WALKABLE_NORMAL || t.y1 < bottom - EPS || t.y0 >= result)) continue;
         // The rock bank can be slid down, but must never count as a step up.
-        const wallBottom = t.steepBank ? feet : bottom;
+        const wallBottom = t.steepBank || strict && t.ny > STEEP_MIN && t.ny < WALKABLE_NORMAL ? feet : bottom;
         if (mode === WALL && (t.y1 <= wallBottom + EPS || t.y0 >= top - EPS)) continue;
         if (!clipHeight(t, x0, x1, z0, z1)) continue;
         if (mode === GROUND && patchMax <= top + EPS) result = Math.max(result, patchMax);
@@ -399,27 +419,37 @@ export function bWallRoofLimit(x, z, radius) {
     ? roofFeet : Infinity;
 }
 
-// The steep rock above the B Window ramp can catch a falling player and slide them back onto the path.
-export function bWindowBankContact(x, z, radius, maxY) {
-  if (x < bankX0 || x > bankX1 || z < bankZ0 || z > bankZ1) return null;
+// The highest steep face under a body (the bevels over doors and along walls, the rock above the B Window ramp): it is no ground to stand
+// on, but it catches a falling player, who slides off it instead of sinking in.
+const steepHit = { y: 0, nx: 0, ny: 0, nz: 0 };
+export function steepContact(x, z, radius, maxY) {
   const x0 = x - radius + EPS, x1 = x + radius - EPS;
   const z0 = z - radius + EPS, z1 = z + radius - EPS;
+  const mark = ++query;
   let hit = null, height = -Infinity;
-  for (const t of bWindowBank) {
-    if (t.y0 > maxY || t.y1 <= height || x1 < t.x0 || x0 > t.x1 || z1 < t.z0 || z0 > t.z1) continue;
-    if (clipHeight(t, x0, x1, z0, z1) && patchMax <= maxY + EPS && patchMax > height) {
-      height = patchMax;
-      hit = t;
+  for (let cz = Math.max(0, Math.floor(z0)); cz <= Math.min(SIZE - 1, Math.floor(z1)); cz++) {
+    for (let cx = Math.max(0, Math.floor(x0)); cx <= Math.min(SIZE - 1, Math.floor(x1)); cx++) {
+      const c = cz * SIZE + cx;
+      for (let k = CELL_AT[c], end = CELL_AT[c + 1]; k < end; k++) {
+        const i = CELL_TRI[k];
+        if (visited[i] === mark) continue;
+        visited[i] = mark;
+        const t = triangles[i];
+        if (t.ny <= STEEP_MIN || t.ny >= WALKABLE_NORMAL || t.y0 > maxY || t.y1 <= height || x1 < t.x0 || x0 > t.x1 || z1 < t.z0 || z0 > t.z1) continue;
+        if (clipHeight(t, x0, x1, z0, z1) && patchMax <= maxY + EPS && patchMax > height) { height = patchMax; hit = t; }
+      }
     }
   }
-  return hit ? { y: height, nx: hit.nx, ny: hit.ny, nz: hit.nz } : null;
+  if (!hit) return null;
+  steepHit.y = height; steepHit.nx = hit.nx; steepHit.ny = hit.ny; steepHit.nz = hit.nz;
+  return steepHit;
 }
 
-export function meshBlocked(x, z, feet, step, radius, head, support = meshGround(x, z, radius, feet + step)) {
+export function meshBlocked(x, z, feet, step, radius, head, support = meshGround(x, z, radius, feet + step), strict = false) {
   if (x - radius < 0 || x + radius >= SIZE || z - radius < 0 || z + radius >= SIZE) return true;
   const nextFeet = Math.max(feet, support);
   if (nextFeet > bWallRoofLimit(x, z, radius)) return true;
-  return footprint(WALL, x, z, radius, feet + step, nextFeet + head, feet);
+  return footprint(WALL, x, z, radius, feet + step, nextFeet + head, feet, strict);
 }
 
 // The upward faces at a point, lowest first, for the radar and the two navigation levels.

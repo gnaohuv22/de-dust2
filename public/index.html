@@ -430,8 +430,9 @@
   @media (max-width: 1100px) { .mm-main { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(250px, 300px); gap: 16px; } .mm-now { display: none; } }
   @media (max-width: 960px) { .mm-meta { display: none; } .mm-foot { grid-template-columns: 1fr; } .mm-main { grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(240px, 280px); } .mm-field { grid-template-columns: 92px 1fr; } .mm-field.sens { grid-template-columns: 92px 1fr 56px; } .mm-sheet .keys { columns: 1; } }
   @media (max-width: 700px) { .mm-shell { overflow-y: auto; grid-template-rows: auto auto auto; align-content: start; } .mm-left { min-height: auto; } .mm-main { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; } .mm-main > div[aria-hidden] { display: none; } .mm-side { max-height: none; overflow: visible; } .mm-top { flex-wrap: wrap; } }
-  @media (max-height: 700px) { .mm-btn { padding-top: 8px; padding-bottom: 8px; } .mm-btn.primary { padding-top: 12px; padding-bottom: 12px; } .mm-nav { gap: 6px; } .mm-lore { display: none; } }
-  @media (max-height: 560px) { .mm-mapcard { display: none; } .mm-wordmark span { display: none; } }
+  @media (max-height: 820px) { .mm-btn { padding-top: 8px; padding-bottom: 8px; } .mm-btn.primary { padding-top: 12px; padding-bottom: 12px; } .mm-nav { gap: 6px; } .mm-lore { display: none; } }
+  @media (max-height: 700px) { .mm-mapcard { display: none; } }
+  @media (max-height: 560px) { .mm-wordmark span { display: none; } .mm-btn { padding-top: 6px; padding-bottom: 6px; } }
   @media (prefers-reduced-motion: reduce) { #mainMenu.leaving { transform: none; } .mm-shafts, .mm-pin::after { animation: none; } #mainMenu.entering * { animation: none !important; } .mm-btn:hover, .mm-btn:focus-visible { transform: none; } }
 </style>
 </head>
@@ -538,6 +539,10 @@
           <svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>
           <span>Map inspector<small>Free-fly camera, no bots</small></span>
         </button>
+        <button id="openModels" class="mm-btn" type="button">
+          <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg>
+          <span>Model viewer<small>Every weapon, turned by hand</small></span>
+        </button>
         <button id="openSettings" class="mm-btn" type="button" data-sheet="sheetSettings">
           <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
           <span>Settings<small>Mouse, graphics, audio</small></span>
@@ -623,6 +628,8 @@
       <div class="row"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"><span class="note">lowers the render scale by itself when the frame rate drops</span></div>
       <div class="row"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select><span class="note">uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery</span></div>
       <h4>Game</h4>
+      <div class="row"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span><span class="note">across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger</span></div>
+      <div class="row"><label>Aspect ratio</label><select data-set="aspect"><option value="native">Native (fills the screen)</option><option value="4:3">4:3 stretched</option><option value="16:10">16:10 stretched</option></select><span class="note" data-show="aspectInfo"></span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
@@ -712,6 +719,8 @@
       <h2>Game</h2>
       <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
       <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">the path of every one of your bullets stays visible for a moment</span></div>
+      <div class="row"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span><span class="note">across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger</span></div>
+      <div class="row"><label>Aspect ratio</label><select data-set="aspect"><option value="native">Native (fills the screen)</option><option value="4:3">4:3 stretched</option><option value="16:10">16:10 stretched</option></select><span class="note" data-show="aspectInfo"></span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>

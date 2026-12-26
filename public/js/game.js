@@ -21,7 +21,7 @@ import { PICKUP_RADIUS } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
 
 const DEG = Math.PI / 180;
-const BASE_VFOV = 73.74;
+const BASE_VFOV = 73.74;   // CS's own (106 degrees across on a 16:9 screen): what the sensitivity and the scopes' zoom are measured from
 // one physical Esc can arrive both as pointer-lock loss and as a keydown (Firefox): ignore the second
 const ESC_DEBOUNCE = 350;
 const STRIDE = 1.92 * BODY;   // metres between two footstep sounds
@@ -32,6 +32,11 @@ const DEATH_LOCK = 2, DEATH_AUTO = 6;
 const DM_PANEL = 4;   // Deathmatch: seconds the damage panel stays up after the respawn (which comes quickly)
 const VIEW_PUNCH = 0.5;   // share of the recoil the view shows; the rest is up to the player (Follow recoil and the AUG / SG 553 dot show where the shots go)
 const JOLT_W = 30, JOLT_Z = 0.6;   // the jolt of a shot: a damped spring at its peak after 0.04 s, still after 0.2 s
+// the player's own field of view: settings.fov is across a 16:9 screen, the height of the view is what counts on any other
+export const hipVFov = () => settings.fov === 106 ? BASE_VFOV : 2 * Math.atan(Math.tan(settings.fov / 2 * DEG) * 9 / 16) / DEG;
+// settings.aspect: the picture is drawn that narrow and stretched over the whole screen, as CS players do: everybody is wider, less is seen at the sides
+const ASPECTS = { '4:3': 4 / 3, '16:10': 16 / 10 };
+export const viewAspect = () => Math.min(ASPECTS[settings.aspect] || Infinity, window.innerWidth / window.innerHeight);
 const zoomVFov = (h) => 2 * Math.atan(Math.tan(h / 2 * DEG) / (4 / 3)) / DEG;
 
 // Sound occlusion 0..1 between the listener's ear and a source: three rays, to the source and to points 1.2 m
@@ -63,7 +68,7 @@ function roomReverb(pos) {
   return v;
 }
 
-export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, vmFov: 62, vol: 0.5, voice: true, name: '',
+export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, fov: 106, aspect: 'native', vmFov: 62, vol: 0.5, voice: true, name: '',
   quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60' },
   JSON.parse(localStorage.getItem('csd2settings') || '{}'));
 delete settings.shadows;   // replaced by the graphics quality presets
@@ -112,7 +117,7 @@ export class Game {
     this.smokeK = 0; this.smokeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
     this.smokeQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ color: '#a8a49c', transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.smokeQuad.position.z = -1; this.smokeQuad.frustumCulled = false;
-    this.camera = new THREE.PerspectiveCamera(BASE_VFOV, window.innerWidth / window.innerHeight, 0.05, 700);
+    this.camera = new THREE.PerspectiveCamera(hipVFov(), viewAspect(), 0.05, 700);
     this.camera.rotation.order = 'YXZ';
     this.world = buildWorld(this.scene, r);
     this.staticObjs = new Set(this.scene.children);   // the map: the only shadow casters in a static shadow map
@@ -267,10 +272,7 @@ export class Game {
   // ------------------------------------------------------------------ input
   bind() {
     const on = (t, ev, fn, opt) => { t.addEventListener(ev, fn, opt); (this.unbind ||= []).push(() => t.removeEventListener(ev, fn, opt)); };
-    on(window, 'resize', () => {
-      this.applyResolution();
-      this.camera.aspect = window.innerWidth / window.innerHeight; this.camera.updateProjectionMatrix();
-    });
+    on(window, 'resize', () => this.applyResolution());
     // Esc while the pointer is locked never reaches the page as a keydown in Chrome/Edge: the browser
     // eats it to release the lock and we only get pointerlockchange. Firefox may deliver the keydown as
     // well (before or after the change), so the two paths debounce each other (see escKey()).
@@ -334,7 +336,7 @@ export class Game {
   // turn the view by a mouse movement (counts)
   look(dx, dy) {
     const mx = Math.max(-300, Math.min(300, dx)), my = Math.max(-300, Math.min(300, dy));
-    const zf = Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG);
+    const zf = this.scopeLevel > 0 ? Math.tan(this.camera.fov / 2 * DEG) / Math.tan(BASE_VFOV / 2 * DEG) : 1;   // (the FOV setting leaves the sensitivity alone)
     const k = settings.sens * 0.022 * DEG * zf * (this.scopeLevel > 0 ? settings.zoomSens : 1);
     this.yaw = wrapAngle(this.yaw - mx * k);
     this.pitch = Math.max(-89 * DEG, Math.min(89 * DEG, this.pitch - my * k));
@@ -614,7 +616,9 @@ export class Game {
     const r = this.renderer, Q = quality();
     const pr = Math.max(0.35, Math.min(window.devicePixelRatio || 1, Q.maxPR) * settings.renderScale * this.dynScale);
     if (Math.abs(r.getPixelRatio() - pr) > 1e-3) r.setPixelRatio(pr);
-    r.setSize(window.innerWidth, window.innerHeight, false);
+    const a = viewAspect(), h = window.innerHeight;
+    r.setSize(Math.round(h * a), h, false);   // (the page stretches the canvas over the window)
+    if (this.camera.aspect !== a) { this.camera.aspect = a; this.camera.updateProjectionMatrix(); }
   }
   // (re)apply the quality preset; also used when it is changed mid-match (MSAA excepted)
   applyGraphics(bake = true) {
@@ -1142,7 +1146,7 @@ export class Game {
   updateCamera(dt) {
     const me = this.me, cam = this.camera;
     const wid = this.curWeapon(), W = WEAPONS[wid];
-    let fov = BASE_VFOV;
+    let fov = hipVFov();
     let fp = null;   // player whose first-person view we are showing
     this.rvT = null;   // player the radar follows while dead
     let onSite = false;
@@ -1333,7 +1337,7 @@ export class Game {
     // the view only shows a part of the recoil: the dot of the AUG / SG 553 sight, and optionally the crosshair, move to where the bullets go
     const dot = me.alive ? scoped && !!W.sight : this.specScope === 'sight';
     let ox = 0, oy = 0;
-    if (me.alive && W.recoil && (dot || settings.xh.recoil)) { ox = Math.tan((this.punchY - this.recY - this.jolt[1]) * DEG) * focal; oy = -Math.tan((this.punchP - this.recP - this.jolt[0]) * DEG) * focal; }
+    if (me.alive && W.recoil && (dot || settings.xh.recoil)) { ox = Math.tan((this.punchY - this.recY - this.jolt[1]) * DEG) * focal * (window.innerWidth / window.innerHeight / this.camera.aspect); oy = -Math.tan((this.punchP - this.recP - this.jolt[0]) * DEG) * focal; }
     // Low health is indicated by the red vignette.
     const lowHp = me.alive && me.hp <= 25;
     hud.lowHealth(lowHp ? 1 - me.hp / 30 : 0);
@@ -1416,7 +1420,7 @@ export class Game {
           // bolt-action snipers unscope after a shot and re-zoom; auto snipers and sights stay zoomed
           const out = W.scope && !W.auto && this.scopeLevel > 0;
           if (out) { this.rezoom = this.scopeLevel; this.scopeLevel = 0; this.rezoomAt = t + W.rof * 0.85; }
-          from = this.vm.muzzleWorld(this.camera, new THREE.Vector3(), out ? 'out' : this.scopeLevel > 0 ? 'in' : '', out ? BASE_VFOV : undefined);
+          from = this.vm.muzzleWorld(this.camera, new THREE.Vector3(), out ? 'out' : this.scopeLevel > 0 ? 'in' : '', out ? hipVFov() : undefined);
         } else {
           const m = this.models.get(e.id);
           if (m) m.shot();   // third-person bolt / pump / slide cycle
@@ -1431,7 +1435,7 @@ export class Game {
             from = this.vm.muzzleWorld(this.camera, new THREE.Vector3());
           } else {
             from = m ? m.muzzleWorld(new THREE.Vector3(), e.lh) : new THREE.Vector3(...e.o);
-            this.fx.muzzle(from);
+            this.fx.muzzle(from, e.ends[0], e.w);
           }
           this.sfx.gun(e.w, e.id === this.specViewId && this.specVM ? null : e.o, e.id);
         }

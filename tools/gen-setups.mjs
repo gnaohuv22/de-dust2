@@ -1,0 +1,214 @@
+// Writes public/shared/setups.js: the bots' learned grenade lineups (bot.js "setups"): far throws, bank shots off walls and throws over
+// the roofs, found by trying throws with the real grenade physics from every cell of an area and scoring what each one does:
+//   smoke = the share of sight lines it cuts between the enemies' usual spots and the way in, flash = who it blinds (the enemies'
+//   spots, never the mates waiting for it), fire / he = the enemy spots it reaches.
+// A lineup is kept only if it also works 15 cm off the cell and 0.7 degrees off the aim.
+// Run after any map / grenade-physics / hold-spot change (2-3 minutes, 5 threads):  node tools/gen-setups.mjs
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { Worker, isMainThread, workerData, parentPort } from 'worker_threads';
+const root = new URL('../public/shared/', import.meta.url).href;
+const M = await import(root + 'map.js'), B = await import(root + 'bot.js'), P = await import(root + 'physics.js');
+const { WEAPONS, NADE, throwVelocity } = await import(root + 'weapons.js');
+const { findPath } = await import(root + 'map-nav.js');
+const { heightAt, WALK, SIZE, TACTICS, SPOTS, SITES, SPAWNS, raycast } = M, { HOLDS } = B.BOT_DEBUG;
+const EYE = P.eyeHeight(false), D2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const walk = (x, z) => x >= 0 && z >= 0 && x < SIZE && z < SIZE && WALK[Math.floor(z) * SIZE + Math.floor(x)] === 1;
+const at = (p, dy = 0) => [p[0], heightAt(p[0], p[1]) + dy, p[1]];
+const clear = (a, b) => { const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2], d = Math.hypot(x, y, z); return d < 0.05 || !raycast(a[0], a[1], a[2], x / d, y / d, z / d, d - 0.02); };
+const facing = (p, w) => Math.atan2(-(w[0] - p[0]), -(w[1] - p[1]));
+const pathOf = (a, b) => { const p = findPath(a[0], a[1], b[0], b[1]); return p && p.length ? [a, ...p.map(q => Array.isArray(q) ? q : [q.x, q.z])] : null; };
+const lenOf = (p) => p.reduce((s, q, i) => i ? s + D2(p[i - 1], q) : 0, 0);
+const along = (p, step) => { const out = []; let left = 0; for (let i = 1; i < p.length; i++) { const d = D2(p[i - 1], p[i]); for (let s = left; s < d; s += step) out.push([p[i - 1][0] + (p[i][0] - p[i - 1][0]) * s / d, p[i - 1][1] + (p[i][1] - p[i - 1][1]) * s / d]); left = (left - d) % step; if (left < 0) left += step; } out.push(p[p.length - 1]); return out; };
+
+// ---- the jobs: who throws from where, which enemies matter (foe: [spot, looks at, weight]), whom a flash must spare (mates: [spot, looks at])
+const viaOf = (site, name) => TACTICS.routes[site].find(r => r.name === name).via;
+const holdsOf = (site) => [...(HOLDS[site] || []).map(h => [h.pos, h.watch[0], 1]), ...SPOTS[site].hold.map(h => [h, SPOTS[site].watchCT[0], 0.7])];
+const jobs = [];
+for (const [site, lane, reach, D] of [['A', 'long', 44, [95, 16, 126, 62]], ['A', 'short', 34, [84, 14, 126, 44]], ['B', 'tunnels', 50, [20, 18, 50, 56]], ['B', 'mid', 30, [20, 18, 43, 52]]]) {
+  const via = viaOf(site, lane), last = via[via.length - 1], S = SITES[site], c = [(S.x0 + S.x1) / 2, (S.z0 + S.z1) / 2], foe = holdsOf(site);
+  // the stage: up to five hidden cells before the exposed stretch, nearest to the last point of the route
+  const prev = via[via.length - 2] || SPAWNS.T[0], back = lenOf(pathOf(last, c)), stage = [], hid = (p) => foe.every(f => !clear(at(f[0], EYE), at(p, 1.2)));
+  // from how many cells of the site's side a body there is in view (a CT may stand anywhere, not only on the usual spots); stop at max
+  const eyes = []; for (let z = D[1]; z < D[3]; z++) for (let x = D[0]; x < D[2]; x++) if (walk(x + 0.5, z + 0.5)) eyes.push(at([x + 0.5, z + 0.5], EYE));
+  const seen = (p, max = Infinity) => { let n = 0; const b = at(p, 1.2); for (const e of eyes) if (clear(e, b) && ++n > max) break; return n; };
+  const open = (p) => { let n = 0; for (const [x, z] of [[0, 0], [0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8]]) if (walk(p[0] + x, p[1] + z)) n += seen([p[0] + x, p[1] + z]); return n; };   // (bots stop up to 0.8 m off)
+  const near = [];
+  for (let z = last[1] - 14; z <= last[1] + 14; z += 0.75) for (let x = last[0] - 14; x <= last[0] + 14; x += 0.75) {
+    if (!walk(x, z) || Math.abs(heightAt(x, z) - heightAt(...last)) > 3) continue;
+    if (!walk(x + 0.5, z) || !walk(x - 0.5, z) || !walk(x, z + 0.5) || !walk(x, z - 0.5) || !hid([x, z])) continue;
+    const p = pathOf([x, z], c), l = p ? lenOf(p) : Infinity;
+    if (l < back + 14 && l > 9) near.push([l, [x, z]]);
+  }
+  near.sort((a, b) => a[0] - b[0]);
+  for (const [, p] of near) if (stage.length < 5 && stage.every((q, i) => D2(p, q) > 1.4 && (i || D2(p, q) < 6)) && open(p) === 0) stage.push(p);
+  if (stage.length < 3) for (const [, p] of near.map(n => [n[0] + open(n[1]) * 0.1, n[1]]).sort((a, b) => a[0] - b[0])) if (stage.length < 5 && stage.every((q, i) => D2(p, q) > 1.4 && (i || D2(p, q) < 6))) stage.push(p);   // (none quite hidden: the least seen)
+  if (!stage.length) stage.push(last);
+  const way = along(pathOf(stage[0], c), 1.5).slice(2);
+  // the ways the other defenders come from count as spots too (the smoke that holds the rotation)
+  const rot = TACTICS.lanes[site].filter(l => l.ctIn >= 0.5 && l.name !== (lane === 'short' ? 'short' : lane === 'mid' ? 'doors' : '')).flatMap(l => l.pts.slice(0, 2).map(p => [p, c, 0.6]));
+  jobs.push({ team: 'T', key: site + ':' + lane, site, lane, foe, rot, spots: TACTICS.lanes[site].filter(l => l.ctIn >= 0.5 && l.name !== lane && !(lane === 'mid' && l.name === 'doors')).map(l => l.edge).concat(lane === 'tunnels' ? [[45.3, 44.8]] : []),
+    ok: lane === 'tunnels' ? (p) => p[0] < 45 && p[1] > 57 : lane === 'mid' ? (p) => p[1] < 58 : () => true, way, stage, seen, mates: stage.map(p => [p, way[Math.min(4, way.length - 1)]]), hid,
+    from: lane === 'tunnels' ? [[stage[0], 22]] : [stage[0], lane === 'long' ? 27 : 20], far: lane === 'tunnels' ? 50 : 32, aim: lane === 'tunnels' ? [40, 42] : c, reach, kinds: ['smoke', 'flash', 'fire', 'he'], keep: { smoke: 7, flash: 6, fire: 5, he: 4 } });
+}
+// from outside the tunnels, over their roof, down to the B Doors: a long way off, so tried in finer steps
+{
+  const J = jobs.find(j => j.key === 'B:tunnels');
+  jobs.push({ ...J, key: 'B:far', into: J.key, from: [[[39.5, 89], 5.5]], aim: [45, 45], fine: true, kinds: ['smoke'], keep: { smoke: 5 } });
+}
+// the CTs: what stops a push before it reaches a site, thrown from the site, the CT Spawn or the roads between them
+const ctSpawn = SPAWNS.CT.reduce((a, p) => [a[0] + p[0] / SPAWNS.CT.length, a[1] + p[1] / SPAWNS.CT.length], [0, 0]);
+const E = Object.fromEntries(TACTICS.entries.map(e => [e.name, e]));
+const push = (key, site, way, look, places, guard, spots) => {
+  const pts = along(way, 2.2);
+  jobs.push({ team: 'CT', key, site, lane: key, foe: pts.map((p, i) => [p, i + 1 < pts.length ? pts[i + 1] : look, 1]), rot: [], way: guard || holdsOf(site).slice(0, 8).map(h => h[0]), spots, ok: () => true, stage: [], mates: [], hid: () => true,
+    from: places, aim: pts[pts.length >> 1], reach: 37, kinds: ['smoke', 'flash', 'fire', 'he'], keep: { smoke: 6, flash: 6, fire: 6, he: 5 }, choke: key });
+};
+push('Long Doors', 'A', [E['Long Doors'].pt, [103, 77], [111.8, 79.3]], [118.8, 62], [[ctSpawn, 11], [[108, 50], 9], [[112, 31], 9]], TACTICS.ctPlan.long.holds.concat(TACTICS.ctPlan.long.fall).map(h => h.pos), [E['Long Doors'].smoke, [111.8, 79.3]]);
+push('A Ramp', 'A', [[118.8, 66], [120.3, 58], [120.3, 46.3]], [110, 30], [[ctSpawn, 11], [[106, 30], 9]], null, [[118.8, 60.3]]);
+push('B Tunnel', 'B', [[33.8, 67.3], [32.8, 62], E['B Tunnel'].pt], [35, 33], [[[56, 42], 11], [[36, 33], 10], [[66, 42], 8]], null, [E['B Tunnel'].smoke, E['Upper Tunnels'].smoke]);
+push('Short', 'A', [[76.3, 70], [79.8, 62.3], [91.8, 60]], [92, 50], [[ctSpawn, 11], [[106, 28], 9]], null, [E.Short.smoke, E.Catwalk.smoke]);
+push('Mid Doors', 'mid', [[72.3, 84.8], [71.3, 72], E['Mid Doors'].pt], [70, 50], [[ctSpawn, 11], [[62, 40], 10]], [[66.3, 39.8], [70.3, 55.8], [62, 42], [58, 42]], [E['Mid Doors'].smoke]);
+// the Ts' opening: Mid Doors closed from the T side, so nobody is picked on the way over Top Mid
+{
+  const foe = [...TACTICS.holds.mid.map(h => [h.pos, h.watch[0], 1]), ...TACTICS.peeks.filter(p => p.area === 'mid').map(p => [p.pos, p.watch[0], 1])];
+  jobs.push({ team: 'T', key: 'mid:open', site: 'mid', lane: 'open', foe, rot: [], way: along([[70, 96], [71.5, 86], [71.3, 74]], 2), spots: [E['Mid Doors'].smoke], ok: () => true, stage: [], mates: [], hid: () => true, seen: () => 0,
+    from: [[[74, 114], 14], [[78, 90], 10], [[69, 100], 8]], aim: [70.5, 59], reach: 52, kinds: ['smoke'], keep: { smoke: 6 }, choke: 'open' });
+}
+
+// ---- what a throw does. One flight gives all four: where it is at the fuse (flash, HE), its first floor hit (fire), where it lies (smoke)
+const DT = 1 / 60, fz = (id) => Math.ceil(WEAPONS[id].fuse / DT - 1e-6);
+const FUSE = { flash: fz('flashbang'), he: fz('hegrenade'), fire: fz('molotov') };
+function flight(x, y, z, yaw, pitch, str, want) {
+  const f = P.dirFromAngles(yaw, pitch), v = throwVelocity(yaw, pitch, str, { x: 0, y: 0, z: 0 }), out = {};
+  const wall = raycast(x, y, z, f[0], f[1], f[2], 0.6); if (wall) return out;   // (never with the hand in a wall)
+  const n = { x: x + f[0] * 0.45, y: y + f[1] * 0.45 - 0.05, z: z + f[2] * 0.45, vx: v[0], vy: v[1], vz: v[2], rest: false };
+  for (let k = 1; k <= 360 && !(n.rest && k > FUSE.flash); k++) {
+    const h = P.stepNade(n, DT);
+    if (h && h.ny > 0.7 && !out.fire && k <= FUSE.fire) out.fire = [n.x, n.y, n.z, k * DT];
+    if (k === FUSE.flash) out.flash = [n.x, n.y, n.z, k * DT];
+    if (k === FUSE.he) out.he = [n.x, n.y, n.z, k * DT];
+    if (n.rest && !out.smoke) out.smoke = [n.x, n.y, n.z, Math.max(k * DT, WEAPONS.smokegrenade.fuse)];
+    if (k === 360 && !out.smoke) out.smoke = [n.x, n.y, n.z, 6];   // (sim.js: it pops after 6 s, lying still or not)
+    if (!want.smoke && k >= FUSE.fire) break;
+  }
+  return out;
+}
+const blind = (p, look, g) => {
+  const e = at(p, EYE), dx = g[0] - e[0], dy = g[1] - e[1], dz = g[2] - e[2], d = Math.hypot(dx, dy, dz);
+  if (d > 45 || (d > 0.3 && raycast(e[0], e[1], e[2], dx / d, dy / d, dz / d, d - 0.1))) return 0;
+  const f = P.dirFromAngles(facing(p, look), 0), dot = (f[0] * dx + f[1] * dy + f[2] * dz) / d;
+  return 4.8 * (dot > 0.55 ? 1 : dot > -0.3 ? 0.45 : 0.12) * Math.max(0.25, Math.min(1, 1 - (d - 4) / 40));
+};
+function scorer(J) {
+  const cache = new Map(), lines = [];
+  for (const [s, l, w] of J.foe.concat(J.rot)) for (const q of J.way) { const a = at(s, EYE), b = at(q, 1.3); if (D2(s, q) > 3 && clear(a, b)) lines.push([a, b, w]); }
+  const total = lines.reduce((a, l) => a + l[2], 0) || 1, sumW = J.foe.reduce((a, f) => a + f[2], 0);
+  const cuts = (g) => { const s = { x: g[0], y: g[1] - NADE.radius, z: g[2], born: -99 }; return lines.map(l => P.smokeSegBlocks(l[0], l[1], s) ? l[2] : 0); };
+  const S = {
+    smoke(g) {
+      if (!landed(g)) return 0;
+      const c = cuts(g), sc = c.reduce((a, v) => a + v, 0) / total;
+      const own = J.team === 'T' ? J.way.filter((q, i) => i < 5 && Math.hypot(q[0] - g[0], q[1] - g[2]) < 3.4).length : 0;   // (not onto our own first steps)
+      const sp = Math.max(0, ...(J.spots || []).map(p => Math.abs(heightAt(...p) - g[1]) < 1.6 ? 0.45 * Math.min(1, 1.5 - Math.hypot(p[0] - g[0], p[1] - g[2]) / 2.4) : 0));   // (a way in closed)
+      return Math.max(sc, sp) - own * 0.06;
+    },
+    flash(g) {
+      if (J.mates.some(m => blind(m[0], m[1], g) > 0.7)) return 0;
+      let s = 0; for (const f of J.foe) { const d = blind(f[0], f[1], g); if (d > 1.1) s += f[2] * Math.min(1, d / 3); }
+      return s / sumW;
+    },
+    fire(g) {
+      if (!landed(g)) return 0;
+      let s = 0; for (const f of J.foe) if (Math.hypot(f[0][0] - g[0], f[0][1] - g[2]) < NADE.fireRadius - 0.6 && Math.abs(heightAt(...f[0]) - g[1]) < 0.8 && clear([g[0], g[1] + 0.5, g[2]], at(f[0], 0.6))) s += f[2];
+      if (J.team === 'T' && J.way.some((q, i) => i < 8 && Math.hypot(q[0] - g[0], q[1] - g[2]) < NADE.fireRadius + 0.5)) return 0;   // (not on our way in)
+      return s / sumW * 3;
+    },
+    he(g) {
+      let s = 0; for (const f of J.foe) { const d = Math.hypot(f[0][0] - g[0], heightAt(...f[0]) + 1 - g[1], f[0][1] - g[2]); if (d < 6 && clear([g[0], g[1] + 0.15, g[2]], at(f[0], 1))) s += f[2] * Math.pow(1 - d / WEAPONS.hegrenade.radius, 1.5); }
+      return s / sumW * 3;
+    },
+  };
+  const landed = (g) => { for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (walk(g[0] + dx, g[2] + dz) && Math.abs(g[1] - heightAt(g[0] + dx, g[2] + dz)) < 0.9) return true; return false; };
+  return { cuts, total, score(kind, g) { const k = kind + Math.round(g[0] * 2) + ',' + Math.round(g[1] * 2) + ',' + Math.round(g[2] * 2); let v = cache.get(k); if (v === undefined) cache.set(k, v = S[kind](g)); return v; }, raw: (kind, g) => S[kind](g) };
+}
+const MIN = { T: { smoke: 0.1, flash: 0.22, fire: 0.2, he: 0.2 }, CT: { smoke: 0.08, flash: 0.3, fire: 0.25, he: 0.3 } };
+// (throwing cells have next to no view of the site; Short has no covered ones near enough for its molotov)
+function cellsOf(J) {
+  const zones = Array.isArray(J.from[0][0]) ? J.from : [J.from], out = [], step = J.fine ? 1 : J.team === 'T' ? 1.25 : 1.75;
+  for (const [c, r] of zones) for (let z = c[1] - r; z <= c[1] + r; z += step) for (let x = c[0] - r; x <= c[0] + r; x += step) {
+    const p = [Math.round(x * 4) / 4, Math.round(z * 4) / 4];
+    if (D2(p, c) > r || D2(p, J.aim) < 7 || D2(p, J.aim) > J.reach + 6 || !walk(...p) || !walk(p[0] + 0.4, p[1]) || !walk(p[0] - 0.4, p[1]) || !walk(p[0], p[1] + 0.4) || !walk(p[0], p[1] - 0.4)) continue;
+    if (!J.ok(p)) continue;
+    if (J.stage.length) { const max = J.lane === 'short' ? 70 : J.lane === 'mid' ? 25 : 4; if (J.seen(p, max) > max) continue; const w = pathOf(p, J.stage[0]); if (!w || lenOf(w) > J.far) continue; }
+    if (!out.some(q => D2(p, q) < 1.2)) out.push(p);
+  }
+  return out;
+}
+function search(J, cells) {
+  const Q = scorer(J), res = [], want = { smoke: true };
+  for (const c of cells) {
+    const y = heightAt(...c) + EYE, yaw0 = facing(c, J.aim), best = {};
+    for (const str of J.fine ? [1] : [1, 0.62, 0.3]) for (let py = J.fine ? 0.6 : -0.1; py < (J.fine ? 1.1 : 1.36); py += J.fine ? 0.025 : 0.075) for (let dy = J.fine ? -0.2 : -0.96; dy <= (J.fine ? 0.2 : 0.97); dy += J.fine ? 0.02 : 0.06) {
+      const o = flight(c[0], y, c[1], yaw0 + dy, py, str, want);
+      for (const k of J.kinds) if (o[k]) { const s = Q.score(k, o[k]); if (s > MIN[J.team][k]) (best[k] ||= []).push([s, yaw0 + dy, py, str, o[k]]); }
+    }
+    for (const k in best) {
+      let n = 0; const got = [];
+      for (const b of best[k].sort((a, b) => b[0] - a[0]).slice(0, 60)) {
+        if (n >= 3) break;
+        if (got.some(g => Math.hypot(g[0] - b[4][0], g[2] - b[4][2]) < 2.5)) continue;
+        // still good a little off the cell and the aim?
+        let worst = Infinity, bad = 0;
+        for (const [ox, oz, oy, op] of [[0.15, 0, 0, 0], [-0.15, 0, 0, 0], [0, 0.15, 0, 0], [0, -0.15, 0, 0], [0, 0, 0.012, 0], [0, 0, -0.012, 0], [0, 0, 0, 0.012], [0, 0, 0, -0.012]]) {
+          const o = flight(c[0] + ox, y, c[1] + oz, b[1] + oy, b[2] + op, b[3], want)[k], s = o && Math.hypot(o[0] - b[4][0], o[1] - b[4][1], o[2] - b[4][2]) < (k === 'smoke' ? 2 : 1.6) ? Q.raw(k, o) : 0;
+          if (s < b[0] * 0.55) bad++; else worst = Math.min(worst, s);
+          if (bad > (k === 'smoke' ? 0 : 1)) break;
+        }
+        if (bad > (k === 'smoke' ? 0 : 1)) continue;
+        n++; got.push(b[4]);
+        res.push({ kind: k, s: (b[0] + worst) / 2 - bad * 0.04, from: c, yaw: P.wrapAngle(b[1]), pitch: b[2], str: b[3], end: b[4], walk: J.stage.length ? lenOf(pathOf(c, J.stage[0])) : 0 });
+      }
+    }
+  }
+  return res;
+}
+// the best few per kind, each doing something the others do not (or the same from elsewhere)
+function choose(J, list) {
+  const Q = scorer(J), out = [];
+  for (const kind of J.kinds) {
+    const L = list.filter(l => l.kind === kind), got = [];
+    if (kind === 'smoke') for (const l of L) l.c = Q.cuts(l.end);
+    while (got.length < J.keep[kind] && L.length) {
+      let bi = -1, bs = 0.02;
+      L.forEach((l, i) => {
+        let s = l.s - (l.walk || 0) * 0.002;
+        for (const g of got) { const same = Math.hypot(g.end[0] - l.end[0], g.end[2] - l.end[2]) < 4, close = D2(g.from, l.from) < 3; s *= same ? (close ? 0 : 0.55) : close ? 0.8 : 1; }
+        if (s > bs) { bs = s; bi = i; }
+      });
+      if (bi < 0) break;
+      got.push(L.splice(bi, 1)[0]);
+    }
+    out.push(...got);
+  }
+  return out;
+}
+if (process.argv[2] === 'stages') { for (const J of jobs) if (J.stage.length) { const c = [], z = J.stage[0]; for (let r = 0; r < 21; r += 3) { let a = 0, b = 0, d = 0; for (let k = 0; k < 40; k++) { const p = [z[0] + Math.cos(k) * r, z[1] + Math.sin(k) * r]; if (walk(...p)) { a++; if (J.seen(p) === 0) b++; if (J.seen(p) <= 1) d++; } } c.push([r, a, b, d].join('/')); } console.log(J.key, 'foes', J.foe.length, 'stage', JSON.stringify(J.stage), 'way', J.way.length, 'm', JSON.stringify(J.way.slice(0, 3).map(p => p.map(v => +v.toFixed(1)))), 'cells', cellsOf(J).length, 'r/walk/hidden/<=1', c.join(' ')); } process.exit(0); }
+if (!isMainThread) {
+  const { part, parts } = workerData, res = jobs.map(J => search(J, cellsOf(J).filter((_, i) => i % parts === part)));
+  parentPort.postMessage(res); process.exit(0);
+} else {
+  const t0 = Date.now(), parts = 5; console.log('cells', jobs.map(J => J.key + ' ' + cellsOf(J).length).join(', '));
+  const all = await Promise.all(Array.from({ length: parts }, (_, part) => new Promise((ok, no) => { const w = new Worker(fileURLToPath(import.meta.url), { workerData: { part, parts } }); w.on('message', ok); w.on('error', no); })));
+  const r = (v, n = 2) => +v.toFixed(n), out = {};
+  const rows = (got) => got.map(l => ({ k: l.kind, from: l.from, yaw: r(l.yaw, 4), pitch: r(l.pitch, 4), str: l.str, end: l.end.slice(0, 3).map(v => r(v)), air: r(l.end[3]), s: r(l.s), ...(l.far || l.walk > 24 ? { far: 1 } : null) }));
+  jobs.forEach((J, j) => {
+    const list = all.flatMap(a => a[j]), got = choose(J, list); if (J.into) for (const l of got) l.far = true;
+    if (J.into) { out[J.team][J.into].list.push(...rows(got)); console.log(J.team, J.key, 'found', list.length, 'kept', got.length); return; }
+    (out[J.team] ||= {})[J.key] = { site: J.site, ...(J.stage.length ? { stage: J.stage.map(p => p.map(v => r(v))), first: J.way[2].map(v => r(v)) } : null), list: rows(got) };
+    console.log(J.team, J.key.padEnd(12), 'found', list.length, 'kept', J.kinds.map(k => k + ' ' + got.filter(g => g.kind === k).length + ' (best ' + r(Math.max(0, ...got.filter(g => g.kind === k).map(g => g.s))) + ')').join(', '));
+  });
+  const txt = JSON.stringify(out, null, 1).replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (m, a) => '[' + a.replace(/\s+/g, ' ') + ']').replace(/\{\s+"k"([^}]*?)\s+\}/g, (m, a) => '{ "k"' + a.replace(/\s+/g, ' ') + ' }');
+  fs.writeFileSync(fileURLToPath(new URL('../public/shared/setups.js', import.meta.url)), `// GENERATED by tools/gen-setups.mjs - do not edit by hand. Grenade lineups the bots know by heart (map coordinates): where to stand,\n// the aim and strength, where it pops (end) and after how long (air); T: per site and way in, with the hidden cells the group waits on (stage); CT: per way they block.\nexport const SETUPS = ${txt};\n`);
+  console.log('seconds', ((Date.now() - t0) / 1000) | 0);
+}

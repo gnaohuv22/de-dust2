@@ -1,19 +1,18 @@
 // The character rig, shared by the drawn model (client/models.js) and the hitboxes (physics.js): both are built from the same
 // joints, so what is seen is what can be hit. Metres, feet at the origin, facing -z, x to the right (three.js axes).
-// The rig is a 1.83 m figure; the game draws and hits it BODY times as big (model, capsules, eyes, everything measured on a body),
-// because at the map's real scale a life-size one is too small a target. RIG lengths are before that scale, HITBOX / HEAD_* after it.
-// (1.5 is about the limit: at 1.6 the nav grid starts to lose the low passages)
-export const BODY = 1.5;
-// A crouched body is drawn and hit CROUCH_BODY times as big: with the low pose below, the cap stays under a 64-unit crate (1.63 m).
-export const CROUCH_BODY = 1.35;
-// Running speeds are this many times the CS figures: a body BODY times as big covers as many body lengths per second (and the
-// ground passes by its higher eyes as fast) as in CS. Everything that is a speed goes by it: weapons.js, physics.js, the bots' timings.
+// The rig is a 1.83 m figure; the game draws and hits it BODY times as big (model, capsules, eyes, everything measured on a body).
+// 1 = life-size, as in CS: the map is at its real scale too, so doors, crates, cars and players go together. (It was 1.5 for a while,
+// for bigger targets; everything still follows it. 1.5 is about the limit: at 1.6 the nav grid starts to lose the low passages.)
+export const BODY = 1;
+// A crouched body is drawn and hit CROUCH_BODY times as big. The crouch pose below puts the eyes at CS's 46 units (1.17 m).
+export const CROUCH_BODY = 1;
+// Running speeds are this many times the CS figures. Everything that is a speed goes by it: weapons.js, physics.js, the bots' timings.
 export const MOVE = BODY;
 export const RIG = {
   ANKLE: 0.07, LEG1: 0.43, LEG2: 0.38, HIP_X: 0.12, SPLAY: 0.07,   // ankle height, thigh / shin length, hip joints, legs apart (rad)
   SH_X: 0.28, SH_Y: 0.55, ARM1: 0.31, ARM2: 0.30, NECK: 0.66,     // shoulders and neck above the hips, upper arm / elbow to hand
-  CROUCH_HIP: 0.28, CROUCH_LEAN: 0.5,                              // crouch: hip height, torso lean
-  CROUCH_TH: 1.4, KNEEL: 0.33,                                    // crouch: thigh angle; kneeling: left thigh up, right one down by KNEEL
+  CROUCH_HIP: 0.475, CROUCH_LEAN: 0.35,                             // crouch: hip height, torso lean
+  CROUCH_TH: 0.95, KNEEL: 0.33,                                    // crouch: thigh angle; kneeling: left thigh up, right one down by KNEEL
 };
 // how much thicker than a bare figure the geared-up body is (torso and limbs, sideways and in depth): model parts and capsules
 export const BULK = 1.12;

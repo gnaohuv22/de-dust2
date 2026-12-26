@@ -3,7 +3,7 @@
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
-import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
+import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
 import { PROPS } from './props.js';
@@ -65,8 +65,9 @@ function smokeDropAt(x, y, z) {
 }
 
 // The 1 m cells whose centre a prop stands on, and whether a point is close to a prop at all (fires, below)
+const isProp = m => m >= 40 && m <= 42;
 const propCells = new Set(), nearProp = (x, z) => PROPS.some(p => Math.abs(p.x - x) < 3.2 && Math.abs(p.z - z) < 3.2);
-for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const x = Math.floor(p.x) + i, z = Math.floor(p.z) + k; if (floorLevels(x + 0.5, z + 0.5).some(l => l.material >= 40)) propCells.add(z * SIZE + x); }
+for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const x = Math.floor(p.x) + i, z = Math.floor(p.z) + k; if (floorLevels(x + 0.5, z + 0.5).some(l => isProp(l.material))) propCells.add(z * SIZE + x); }
 
 // a fresh drop flies from the hands to its resting spot (x, y, z are the resting spot from the start; nobody picks it up before it lands)
 const DROP_TOSS_VY = 3;
@@ -941,15 +942,15 @@ export class Sim {
       }
     } else if (g.kind === 'smoke') {
       this.emit(ev);
-      const sy = standHeight(g.x, g.z, g.y - NADE.radius);
+      const sy = nadeFloor(g.x, g.y, g.z);
       effectY = sy;
       const s = { id: g.id, x: g.x, y: sy, z: g.z, dr: smokeDropAt(g.x, sy, g.z), born: t, until: t + NADE.smokeTime };
       this.smokes.push(s);
       for (const f of this.fires) {
-        if (Math.hypot(f.x - s.x, f.z - s.z) < NADE.smokeRadius + NADE.fireRadius * 0.6) f.until = t;
+        if (Math.hypot(f.x - s.x, f.z - s.z) < NADE.smokeRadius + NADE.fireRadius * 0.6 && Math.abs(f.y - s.y) < 3) f.until = t;   // (not from a roof)
       }
     } else if (g.kind === 'fire') {
-      const gy = standHeight(g.x, g.z, g.y - NADE.radius);
+      const gy = nadeFloor(g.x, g.y, g.z);
       const smoked = this.smokes.some(s => Math.hypot(s.x - g.x, s.z - g.z) < NADE.smokeRadius && Math.abs(s.y - gy) < 3);
       if (g.y - gy > 1.5 || smoked) { this.emit({ ...ev, k: 'fizzle' }); return; }
       const cells = this.fireCells(g.x, gy, g.z), fy = this.fireFloor(g.x, gy, g.z);
@@ -966,7 +967,7 @@ export class Sim {
   fireFloor(x, y, z) {
     if (!nearProp(x, z)) return y;
     const levels = floorLevels(x, z), top = levels.findLast(l => l.y < y + 0.05);
-    return top?.material >= 40 ? levels.findLast(l => l.material < 40 && l.y < top.y)?.y ?? y : y;
+    return isProp(top?.material) ? levels.findLast(l => l.material < 40 && l.y < top.y)?.y ?? y : y;
   }
 
   // flood fill floor cells around a molotov: flames stay on one level and don't pass walls (fire on the CT passage's deck spreads over deck
@@ -1239,7 +1240,7 @@ export class Sim {
       const f = dirFromAngles(p.yaw, 0);
       const eyeY = p.pos.y + eyeHeight(p.crouch);
       const h = raycast(x, eyeY - 0.3, z, f[0], 0, f[2], throwDist + 0.5);
-      const low = raycast(x, p.pos.y + 0.3, z, f[0], 0, f[2], throwDist + 0.5), stop = low?.material >= 40 ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
+      const low = raycast(x, p.pos.y + 0.3, z, f[0], 0, f[2], throwDist + 0.5), stop = isProp(low?.material) ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
       const dist = stop !== undefined ? Math.max(0, stop - 0.5) : throwDist;
       let k = dist;   // (short of any spot with no floor under it or inside a prop, where nobody could reach it)
       const bad = () => { const g = meshGround(x + f[0] * k, z + f[2] * k, 0.001, p.pos.y + STEP_HEIGHT); return !Number.isFinite(g) || blockedAt(x + f[0] * k, z + f[2] * k, g, PHYS.stepH, 0.05, 0.3); };
@@ -1467,10 +1468,10 @@ export class Sim {
         if (tm < 1 && wish.speed > 0) wish = { ...wish, speed: wish.speed * tm };
         // crouched: the same speed cap the client gives a human; a wish that is already slower stays
         if (p.crouch && wish.speed > 0) { const cap = moveSpeed(WEAPONS[this.curWeaponId(p)], p.ctl.scoped) * PHYS.crouchMul * tm; if (wish.speed > cap) wish = { ...wish, speed: cap }; }
-        const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch };
+        const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch, hang: p.hang, slips: p.slips, stuck: p.stuck };
         moveBody(b, canMove ? wish : { x: 0, z: 0, speed: 0, jump: false }, dt);
         pushOutOfBodies(b, this.bodiesExcept(p));   // (player collision: no walking through another model)
-        p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam;
+        p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam; p.hang = b.hang; p.slips = b.slips; p.stuck = b.stuck;
       }
       if (p.pos.y < -20) { this.kill(p, null, 'world', false); continue; }
       this.updateProtect(p);

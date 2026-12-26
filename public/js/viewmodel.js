@@ -16,6 +16,7 @@ import { MOVE } from '../shared/body.js';
 import { gunView } from './guns/index.js';
 import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin } from './twirl.js';
 import { swing, swingPose, restView, restElbow } from './knifeswing.js';
+import { MuzzleFlash, flashStyle } from './muzzleflash.js';
 import { armHolds, buildArm, dropArms, freeArms, liveArms, warmArms } from './arms.js';
 
 // Per-gun view-model settings live in the gun's own module (guns/<id>.js, `export const view = {...}`); every field is
@@ -188,23 +189,6 @@ function track(frames, u) {
   return TRK;
 }
 
-function flashTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grd.addColorStop(0, 'rgba(255,255,230,1)'); grd.addColorStop(0.25, 'rgba(255,210,90,0.9)'); grd.addColorStop(1, 'rgba(255,120,0,0)');
-  g.fillStyle = grd;
-  g.beginPath();
-  for (let i = 0; i < 16; i++) {
-    const a = i / 16 * Math.PI * 2, r = i % 2 ? 22 : 64;
-    g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r);
-  }
-  g.fill();
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-export const FLASH_TEX = (() => { try { return flashTexture(); } catch { return null; } })();
-
 // soft warm "desert sky" environment so metal parts get believable reflections
 function makeEnv(renderer) {
   const s = new THREE.Scene();
@@ -334,9 +318,8 @@ export class ViewModel {
     // dual pistols: per-gun shot clock & kick; revolver: chamber index & hammer cocking clock
     this.dual = false; this.gun2 = null; this.shotT2 = 9; this.kick1 = 0; this.kick2 = 0; this.nextLeft = false; this.fireGun = null;
     this.cylIdx = 0; this.cylFrom = 0; this.cockT = 9; this.cockDur = 0.24; this.cockMode = false; this.hamCocked = false;
-    this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: FLASH_TEX, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-    this.flash.visible = false; this.flash.scale.set(0.22, 0.22, 1);
-    this.flashT = 0;
+    this.flash = new MuzzleFlash(true); this.flash2 = new MuzzleFlash(true);   // flash2: the left Beretta's
+    this.holder.add(this.flash, this.flash2);   // (in the scene from the start, for the warm-up draw)
     this.debris = []; this.pool = [];   // ejected shells & dropped mags; spent shell meshes are reused
     this.shellGeo = { rifle: new THREE.CylinderGeometry(0.0055, 0.0055, 0.026, 8), pistol: new THREE.CylinderGeometry(0.0048, 0.0048, 0.018, 8), shell: new THREE.CylinderGeometry(0.009, 0.009, 0.04, 8) };
     this.brass = new THREE.MeshStandardMaterial({ color: '#c9a24a', metalness: 1, roughness: 0.3 });
@@ -370,7 +353,7 @@ export class ViewModel {
   // frees the GPU memory of everything this renderer drew in first person (the shared models, their textures and the arms): the next match
   // has a renderer of its own and uploads them again
   dispose() {
-    freeArms(this); this.envTarget?.dispose(); for (const g of Object.values(LOADS)) g.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+    freeArms(this); this.flash.dispose(); this.flash2.dispose(); this.envTarget?.dispose(); for (const g of Object.values(LOADS)) g.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
     for (const id in WEAPONS) for (const hq of [true, false]) if (hasGunTemplate(id, hq)) warmGun(id, hq).traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { for (const n in m) if (m[n] && m[n].isTexture) m[n].dispose(); m.dispose(); } } });
   }
 
@@ -455,6 +438,7 @@ export class ViewModel {
     }
     gun.add(this.flash);
     this.flash.position.copy(gun.userData.muzzle.position);
+    if (this.gun2) { this.gun2.add(this.flash2); this.flash2.position.copy(this.gun2.userData.muzzle.position); }
     const ud = gun.userData, type = (W && W.type) || k;
     this.magHome = ud.mag ? ud.mag.userData.home : this.foreHome; this.magHand = ud.magHand || MAG_HAND; this.magDirV = ud.magDir || DOWN;
     const R = this.view.reload || RELOAD[id] || (k === 'pistol' && ud.slide ? { rel: 'rack', lock: 1 } : k === 'mag' || (k === 'sniper' && ud.semi) ? { rel: 'rack' } : k === 'sniper' ? { rel: 'bolt' } : { rel: 'none' });
@@ -466,7 +450,7 @@ export class ViewModel {
     this.shotT = 9; this.shotT2 = 9; this.kick1 = 0; this.kick2 = 0; this.nextLeft = false; this.ejectAt = -1;
     this.rk = -1; this.lastRk = -1; this.throwT = 9; this.primed = false; this.melee = null; this.inspT = -1;
     this.hamWas = false; this.cockMode = false; this.hamCocked = false; this.lockK = 0;
-    this.kick = 0; this.kickV = 0; this.kickRoll = 0; this.flashT = 0; this.flash.visible = false; this.muzzleLight.intensity = 0;   // no recoil / flash left over from the previous gun
+    this.kick = 0; this.kickV = 0; this.kickRoll = 0; this.flash.stop(); this.flash2.stop(); this.muzzleLight.intensity = 0;   // no recoil / flash left over from the previous gun
     this.cylIdx = 0; this.cylFrom = 0; this.cylShown = 0; this.cockT = 9;
     this.deploy = (W && W.deploy) || 0.5;
     this.beginDraw(pickup || !fresh);
@@ -681,7 +665,6 @@ export class ViewModel {
       left = e && e.lh !== undefined ? !!e.lh : this.nextLeft;
       this.nextLeft = !left;
       gun = left ? this.gun2 : this.gun;
-      gun.add(this.flash); this.flash.position.copy(gun.userData.muzzle.position);
       if (left) { this.shotT2 = 0; this.kick2 = 1; } else { this.shotT = 0; this.kick1 = 1; }
     } else this.shotT = 0;
     if (!gun) return;
@@ -692,12 +675,9 @@ export class ViewModel {
     this.kickRoll = (Math.random() - 0.5) * 2;
     spinDrop(this);
     this.shotStamp++; this.inspT = -1;   // per-shot effects (sniper/pump ejection) fire once per stamp
-    this.flashT = 0.045;
-    this.flash.visible = true;
-    this.flash.material.rotation = Math.random() * Math.PI;
-    const s = (0.16 + Math.random() * 0.1) * (ud.suppressed ? 0.45 : 1); this.flash.scale.set(s, s, 1);
-    this.flash.getWorldPosition(this.muzzleLight.position);
-    this.muzzleLight.intensity = ud.suppressed ? 0.5 : 1.6;
+    const st = flashStyle(this.id), fl = left ? this.flash2 : this.flash, p = fl.fire(st);
+    this.muzzleLight.position.set(0, 0.02, -st.r * 0.5); fl.localToWorld(this.muzzleLight.position);   // in the fire, just ahead of the muzzle
+    this.muzzleLight.intensity = 1.8 * st.light * p;
     this.hamCocked = true;
     if (ud.cyl) {
       // revolver: the next chamber comes round (already there if the hammer was cocked first)
@@ -1283,7 +1263,7 @@ export class ViewModel {
     if (kind === 'knife' && this.view.swing) swingPose(this); else this.ks = null;
     spinPose(this, kind);
     liveArms(this, kind, dt);
-    if (this.flashT > 0) { this.flashT -= Math.min(dt, 0.04); if (this.flashT <= 0) this.flash.visible = false; }
+    this.flash.update(dt); this.flash2.update(dt);
     this.muzzleLight.intensity *= Math.exp(-Math.min(dt, 0.04) * 40);
     // shells & mags fall out of view
     for (let i = this.debris.length - 1; i >= 0; i--) {

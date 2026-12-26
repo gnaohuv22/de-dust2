@@ -1,8 +1,8 @@
 // Player movement against the imported map mesh. Used by the client for the
 // local player and by the sim for bots, so both move identically.
 import { raycast, standHeight } from './map.js';
-import { meshBlocked, meshGround, meshCeiling, meshRaycast, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
-  aShortCrates, bWindowBankContact, bWallRoofLimit } from './map-mesh.js';
+import { meshBlocked, meshGround, meshCeiling, meshRaycast, meshRayBlocked, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
+  aShortCrates, steepContact, bWallRoofLimit } from './map-mesh.js';
 import { NADE } from './weapons.js';
 import { BODY, CROUCH_BODY, MOVE, HITBOX, HEAD_Y, HEAD_R, RUN_SPEED, rayCapsule } from './body.js';
 
@@ -12,7 +12,7 @@ export const PHYS = {
   gravity: 20.32, jumpV: 7.67, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.05, airStepCrouch: 0.23,
   accel: 5.5, airAccel: 12, airCap: 0.8 * MOVE, friction: 5.2, stopSpeed: 2.0 * MOVE,   // (accel, friction per second: starting and stopping take as long as in CS)
   eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * CROUCH_BODY, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
-  headStand: STAND_HEIGHT, headCrouch: 1.62,   // top of the head above the feet (ceiling collision with the roof slabs)
+  headStand: STAND_HEIGHT, headCrouch: 1.42,   // top of the head above the feet (ceiling collision with the roof slabs)
   // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
   // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops
   stamT: 0.3, stamSlow: 0.45, stamJump: 0.25,
@@ -31,6 +31,10 @@ export function groundAt(x, z, radius = PHYS.radius, feetY = Infinity) {
 export function blockedAt(x, z, feetY, step, radius = PHYS.radius, head = PHYS.headStand) {
   return meshBlocked(x, z, feetY, step, radius, head);
 }
+
+const blockedOnFoot = (x, z, feetY, step, head) => meshBlocked(x, z, feetY, step, PHYS.radius, head);
+// the same for a body in the air: a steep face above its feet is a wall, however low
+const blockedInAir = (x, z, feetY, step, head) => meshBlocked(x, z, feetY, step, PHYS.radius, head, undefined, true);
 
 export function ceilingAt(x, z, feetY, radius = PHYS.radius) {
   return meshCeiling(x, z, radius, feetY);
@@ -90,7 +94,33 @@ function aShortClimb(b, wish) {
   return Math.hypot(dx, dz) <= 0.9 && dx * wish.x + dz * wish.z > 0;
 }
 
-// b: {x,y,z,vx,vy,vz,onGround, crouch?}; wish: {x,z (normalised or 0), speed, jump}
+function unstick(b, step, head) {
+  for (let r = 0.05; r <= 0.6; r += 0.05) for (let i = 0; i < 8; i++) {
+    const x = b.x + r * Math.cos(i * Math.PI / 4), z = b.z + r * Math.sin(i * Math.PI / 4);
+    if (blockedOnFoot(x, z, b.y, step, head) || meshRayBlocked(b.x, b.y + 1, b.z, (x - b.x) / r, 0, (z - b.z) / r, r, 1)) continue;   // (never through to the other side of a wall)
+    const k = Math.min(1, 0.05 / r);   // (a little every step: the view does not jump)
+    b.x += (x - b.x) * k; b.z += (z - b.z) * k; return;
+  }
+}
+
+// A body wedged on a steep face (against a wall, in a groove) hangs in the air: no floor to walk on or jump from. After HANG seconds it
+// slips off by itself, with a push just strong enough towards the nearest place where it drops lower than it is now (never a way up).
+// Each push that did not free it is followed by a stronger one.
+const HANG = 0.3;
+function slipOff(b, head) {
+  const n = b.slips = (b.slips || 0) + 1, step = airStep(b);
+  for (let up = Math.min(4, n - 1) * 0.25; up <= 1.01; up += 0.25) for (let r = 0.2; r <= 1.61; r += 0.2) for (let i = 0; i < 16; i++) {
+    const cx = Math.cos(i * Math.PI / 8), cz = Math.sin(i * Math.PI / 8), x = b.x + r * cx, z = b.z + r * cz, y = b.y + up;
+    if (blockedInAir(x, z, y, step, head) || meshRayBlocked(b.x, y + 1, b.z, cx, 0, cz, r, 1)) continue;
+    const s = steepContact(x, z, PHYS.radius, y);
+    if (Math.max(meshGround(x, z, PHYS.radius, y), s ? s.y : -Infinity) > b.y - 0.15) continue;
+    b.vy = up ? Math.sqrt(2 * PHYS.gravity * (up + 0.1)) : 0;
+    const v = Math.max(1.5, r / (0.15 + b.vy / PHYS.gravity));
+    b.vx = cx * v; b.vz = cz * v; return;
+  }
+}
+
+// b: {x,y,z,vx,vy,vz,onGround, crouch?; hang, slips, stuck: kept here from step to step}; wish: {x,z (normalised or 0), speed, jump}
 // Roof slabs are ceilings: the head (headStand, or headCrouch when b.crouch) never rises through a slab's underside (a jump
 // that touches it loses its upward speed: b.bonk = true for that step) and the body cannot move sideways into a slab.
 export function moveBody(b, wish, dt) {
@@ -118,36 +148,43 @@ export function moveBody(b, wish, dt) {
       b.onGround = false;
     } else if (b.crouch) b.duck = (b.duck || 0) + dt;
   } else {
+    if (b.hang > HANG) { b.hang = 0; slipOff(b, head); }
     if (wish.speed > 0) accelerate(b, wish.x, wish.z, wish.speed, P.airAccel, dt, P.airCap);
     b.vy -= P.gravity * dt;
   }
   const step = b.onGround ? P.stepH : airStep(b);
   const n = Math.max(1, Math.ceil(Math.hypot(b.vx, b.vz) * dt / 0.2));
-  const sdt = dt / n;
+  const sdt = dt / n, blocked = b.onGround ? blockedOnFoot : blockedInAir, x0 = b.x, z0 = b.z;
   for (let s = 0; s < n; s++) {
     const nx = b.x + b.vx * sdt;
-    if (!blockedAt(nx, b.z, b.y, step, P.radius, head)) b.x = nx; else if (!(b.onGround && cornerSlide(b, 0, nx, step, Math.abs(b.vx) * sdt))) b.vx = 0;
+    if (!blocked(nx, b.z, b.y, step, head)) b.x = nx; else if (!(b.onGround && cornerSlide(b, 0, nx, step, Math.abs(b.vx) * sdt))) b.vx = 0;
     const nz = b.z + b.vz * sdt;
-    if (!blockedAt(b.x, nz, b.y, step, P.radius, head)) b.z = nz; else if (!(b.onGround && cornerSlide(b, 1, nz, step, Math.abs(b.vz) * sdt))) b.vz = 0;
+    if (!blocked(b.x, nz, b.y, step, head)) b.z = nz; else if (!(b.onGround && cornerSlide(b, 1, nz, step, Math.abs(b.vz) * sdt))) b.vz = 0;
   }
+  // caught inside a wall after all, for a moment already (not just rising past a step): out to the nearest free spot
+  if (wish.speed > 0 && b.vy <= 0 && b.x === x0 && b.z === z0 && blockedOnFoot(b.x, b.z, b.y, P.stepH, head)) { if ((b.stuck = (b.stuck || 0) + dt) > 0.1) unstick(b, P.stepH, head); }
+  else b.stuck = 0;
   const g = meshGround(b.x, b.z, P.radius, b.y + step);
   if (b.onGround) {
     if (b.y - g > P.stepH) b.onGround = false;
-    else { b.y = g; b.vy = 0; }
+    else { b.hang = b.slips = 0; b.y = g; b.vy = 0; }
   }
   if (!b.onGround) {
     const maxY = Math.min(ceilingAt(b.x, b.z, b.y) - head, bWallRoofLimit(b.x, b.z, P.radius));
     const beforeY = b.y;
     b.y += b.vy * dt;
     if (b.y > maxY) { b.y = Math.max(g, maxY); if (b.vy > 0) b.vy = 0; b.bonk = true; }
+    // the head under a sloped face (the arch of a door) stops there: no ceiling, but going on would put the eyes inside it
+    else if (b.vy > 0 && blockedInAir(b.x, b.z, b.y, step, head) && !blockedInAir(b.x, b.z, beforeY, step, head)) { b.y = beforeY; b.vy = 0; b.bonk = true; }
     if (b.vy < 0) {
-      const bank = bWindowBankContact(b.x, b.z, P.radius, beforeY);
+      const bank = steepContact(b.x, b.z, P.radius, beforeY);
       if (bank && bank.y > g && b.y <= bank.y) {
         b.y = bank.y;
         const into = Math.min(0, b.vx * bank.nx + b.vy * bank.ny + b.vz * bank.nz);
         b.vx -= into * bank.nx;
         b.vy = Math.min(0, b.vy - into * bank.ny);
         b.vz -= into * bank.nz;
+        b.hang = bank.y >= beforeY - 1e-3 && Math.hypot(b.x - x0, b.z - z0) < 0.05 * dt ? (b.hang || 0) + dt : 0;   // it does not slide: wedged
         return;
       }
     }
@@ -229,12 +266,19 @@ export function smokeSegBlocks(a, b, s) {
 // brackets these): age = seconds since the pop, left = seconds until it is gone
 export const smokeSolid = (age, left) => age >= 0.8 && left >= 1.5;
 
+// The floor of a grenade at height y: never the roof over a ceiling it touches from below
+export function nadeFloor(x, y, z) {
+  const g = standHeight(x, z, y - NADE.radius + 0.025);
+  return g > y && meshRayBlocked(x, y, z, 0, 1, 0, g - y + 0.01, 1) ? standHeight(x, z, y - STEP_HEIGHT) : g;
+}
+
 // Grenade projectile step: gravity, bounces off the map mesh, comes to rest on floors.
 // n: {x,y,z,vx,vy,vz,rest}. Returns the strongest impact this step ({spd, ny}) or null.
 export function stepNade(n, dt) {
   if (n.rest) return null;
   const R = NADE.radius;
   let impact = null, t = dt;
+  const x0 = n.x, y0 = n.y, z0 = n.z;
   n.vy -= NADE.gravity * dt;
   for (let k = 0; k < 4 && t > 1e-5; k++) {
     const s = Math.hypot(n.vx, n.vy, n.vz);
@@ -255,7 +299,7 @@ export function stepNade(n, dt) {
     if (h.ny > 0.7 && Math.hypot(n.vx, n.vy, n.vz) < 1.0) { n.vx = n.vy = n.vz = 0; n.rest = true; break; }
   }
   // never sink into the floor (skip if we somehow ended up inside a wall column)
-  const g = standHeight(n.x, n.z, n.y - R + 0.025);
+  const g = nadeFloor(n.x, n.y, n.z);
   if (n.y < g + R + 0.01 && g - n.y < 0.6 && n.vy <= 0.5) {
     // touching down through this clamp (the ray missed a grazing floor) is still a floor impact, however shallow,
     // and wins over a wall hit in the same step: molotovs burst on it
@@ -266,6 +310,9 @@ export function stepNade(n, dt) {
     if (sp < 0.3) { n.vx = n.vy = n.vz = 0; n.rest = true; }
     else { const k = Math.max(0, sp - (4 + 3 * sp) * dt) / sp; n.vx *= k; n.vz *= k; }   // rolling drag grows with speed: a landed grenade skids ~2 m, not 10+
   } else if (n.y > g + R + 0.01) n.air = true;   // airborne: the next floor touch counts as an impact
+  // wedged between two faces, no floor under it: it lies there
+  n.still = Math.hypot(n.x - x0, n.y - y0, n.z - z0) < 0.05 * dt ? (n.still || 0) + dt : 0;
+  if (n.still > 0.3) { n.vx = n.vy = n.vz = 0; n.rest = true; }
   return impact;
 }
 

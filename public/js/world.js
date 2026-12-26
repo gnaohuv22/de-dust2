@@ -25,6 +25,7 @@ function buildMesh(part, materialFor) {
   const geometry = new THREE.BufferGeometry(), used = [];
   const positions = [], normals = [], uv = [], uv1 = [], height = [];
   for (const [id, group] of geometryGroups) {
+    if (!!group.top !== (part === 'top')) continue;   // (the roofs: a mesh of their own, the inspector hides it)
     const data = part === 'roof' ? group.roof : group;
     if (!data.positions.length) continue;
     geometry.addGroup(positions.length / 3, data.positions.length / 3, used.length);
@@ -37,7 +38,7 @@ function buildMesh(part, materialFor) {
       const flat = Math.abs(ny) > 0.6 || L < 1e-6, foot = Math.min(p[1], p[4], p[7]);
       for (let k = 0; k < 9; k += 3) {   // metres along the face: x / z on the ground, to the viewer's right / up on a wall
         const x = p[k], y = p[k + 1], z = p[k + 2];
-        if (flat) { uv.push(x, -z); height.push(0); } else { uv.push((x * nz - z * nx) / L, y); height.push(y - groundBefore(x, y, z, nx / L, nz / L, foot)); }
+        if (flat) { uv.push(x, -z); height.push(0); } else { uv.push((x * nz - z * nx) / L, y); height.push(part === 'top' ? 6 : y - groundBefore(x, y, z, nx / L, nz / L, foot)); }
       }
     }
   }
@@ -53,8 +54,8 @@ function buildMesh(part, materialFor) {
 }
 
 export function buildWorld(scene, renderer) {
-  const look = mapMaterials(renderer), surface = buildMesh('surface', look.of), roof = buildMesh('roof', look.of);
-  scene.add(surface, roof);
+  const look = mapMaterials(renderer), surface = buildMesh('surface', look.of), roof = buildMesh('roof', look.of), top = buildMesh('top', look.of);
+  scene.add(surface, roof, top);
   const props = buildProps(scene, renderer);
   // tone mapping + grade: exactly linear below 0.8 (shade and mid-tones keep their colour, unlike the
   // built-in curves that crush and saturate darks), a soft hue-preserving shoulder above that turns
@@ -130,10 +131,10 @@ void main() {
   // Free the GPU memory (about 170 MB of textures): the match's canvas keeps its context, so nothing else would. Before renderer.dispose().
   const dispose = () => {
     look.dispose(); skyMap.dispose(); sky.material.dispose(); sun.dispose();
-    for (const mesh of [surface, roof, sky, ...props]) mesh.geometry.dispose();
+    for (const mesh of [surface, roof, top, sky, ...props]) mesh.geometry.dispose();
     for (const mesh of props) { mesh.material.map?.dispose(); mesh.material.userData.normalMap?.dispose(); mesh.material.normalMap?.dispose(); mesh.material.dispose(); mesh.dispose?.(); }
   };
-  return { sun, roof, dispose };
+  return { sun, roof, top, dispose };
 }
 
 const radarCache = new Map();

@@ -1,10 +1,12 @@
 // Visual effects: tracers, bullet holes, particles (dust/blood/sparks), muzzle lights,
 // explosions, grenade smoke clouds and molotov fires, dropped magazines.
 import * as THREE from 'three';
-import { FLASH_TEX } from './viewmodel.js';
+import { MuzzleFlash, flashStyle } from './muzzleflash.js';
 import { raycast, standHeight, wallSurface } from '../shared/map.js';
 import { SMOKE, smokeCeil, smokeDepthAt, smokeSolid, smokeDrop } from '../shared/physics.js';
 import { NADE } from '../shared/weapons.js';
+
+const FLASH_WORLD = 1.7, BARREL = new THREE.Vector3(0, 0, -1);   // other players' muzzle flashes are drawn a bit larger than your own: they are seen from afar
 
 function dotTex(soft = true) {
   const c = document.createElement('canvas'); c.width = c.height = 64;
@@ -406,13 +408,13 @@ export class Effects {
     // world muzzle flashes
     this.flashes = [];
     for (let i = 0; i < 12; i++) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: FLASH_TEX, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+      const s = new MuzzleFlash(); s.scale.setScalar(FLASH_WORLD); scene.add(s);
       // warm glow halo around each flash: fakes the muzzle light on quality levels without point lights
       const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex || (this.glowTex = dotTex()), color: '#ffaa55', blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.35 }));
       glow.visible = false; scene.add(glow);
-      s.visible = false; s.scale.set(0.5, 0.5, 1); scene.add(s); this.flashes.push({ s, glow, life: 0 });
+      this.flashes.push({ s, glow, life: 0, glow0: 0 });
     }
-    this.fi = 0;
+    this.fi = 0; this.flashV = new THREE.Vector3();
     this.shake = { age: 0, time: 0, power: 0, heavy: false };
     this.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     this.flameFrames = flameFrames();
@@ -480,12 +482,14 @@ export class Effects {
     const u = this.trMesh.material.uniforms, H = Math.max(1, innerHeight);
     u.uTime.value = this.trClock; u.uPx.value = 2 / H; u.uHalf.value = 2 / H * TRACER_PX * Math.max(1, H / 720);
   }
-  muzzle(pos) {
-    const f = this.flashes[this.fi++ % this.flashes.length];
-    f.s.position.copy(pos); f.life = 0.05; f.s.visible = true; f.s.material.rotation = Math.random() * 6;
-    const sc = 0.4 + Math.random() * 0.25; f.s.scale.set(sc, sc, 1);
-    f.glow.position.copy(pos); f.glow.visible = true; f.glow.scale.set(1.3, 1.3, 1); f.glow.material.opacity = 0.35;
-    this.light.position.copy(pos); this.light.intensity = 6; this.lightT = 0.05;
+  // end: where the bullet went ([x, y, z]), which turns the flash along the barrel; id: the weapon
+  muzzle(pos, end, id) {
+    const f = this.flashes[this.fi++ % this.flashes.length], st = flashStyle(id), v = this.flashV;
+    f.s.position.copy(pos);
+    if (end && v.fromArray(end).sub(pos).lengthSq() > 1e-4) f.s.quaternion.setFromUnitVectors(BARREL, v.normalize());
+    f.s.hot = 0; const p = f.s.fire(st); f.life = 0.05; f.glow0 = 0.22 * p * Math.min(1, st.light);
+    f.glow.position.copy(pos); f.glow.visible = true; f.glow.scale.setScalar(0.35 + 0.95 * st.light); f.glow.material.opacity = f.glow0;
+    this.light.position.copy(pos); this.light.intensity = 6 * st.light * p; this.lightT = 0.05;
   }
   impact(p, n, kind) {
     if (kind === 1) {
@@ -927,9 +931,10 @@ export class Effects {
       if (g.life <= 0) g.m.visible = false;
     }
     for (const f of this.flashes) if (f.life > 0) {
-      f.life -= Math.min(dt, 0.04); f.glow.material.opacity = 0.35 * Math.max(0, f.life / 0.05);
-      if (f.life <= 0) { f.s.visible = false; f.glow.visible = false; }
+      f.life -= Math.min(dt, 0.04); f.glow.material.opacity = f.glow0 * Math.max(0, f.life / 0.05);
+      if (f.life <= 0) f.glow.visible = false;
     }
+    for (const f of this.flashes) f.s.update(dt);   // (its smoke outlives the light)
     if (this.lightT > 0) { this.lightT -= Math.min(dt, 0.04); if (this.lightT <= 0) { this.light.intensity = 0; this.light.distance = 9; } else if (this.light.intensity > 10) this.light.intensity *= Math.exp(-dt * 4); }
     this.shake.age += dt;
     this.clock += dt;
@@ -948,6 +953,7 @@ export class Effects {
   }
   dispose() {
     this.syncFires([], 0);
+    for (const f of this.flashes) f.s.dispose();
     for (const texture of this.flameFrames) texture.dispose();
     this.fireGlowPlane.dispose();
     this.waveMap.dispose();

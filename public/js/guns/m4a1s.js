@@ -10,7 +10,7 @@
 import { makeKit, palette } from './geom.js';
 import { ar, both, finer, loft, turn, BORE } from './m4a4.js';
 
-export const view = { pos: [0.19, -0.2, -0.46], rot: [0, 0, 0] };
+export const view = { pos: [0.19, -0.18, -0.46], rot: [0, 0, 0] };
 export const dims = { overall: 0.925, barrel: 0.37 };
 
 const S = [-1, 1], HG = -0.373, TIP = -0.696;   // front of the handguard, tip of the suppressor

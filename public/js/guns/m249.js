@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { makeKit, palette, boxUV } from './geom.js';
 
-export const view = { pos: [0.2, -0.24, -0.53] };
+export const view = { pos: [0.2, -0.21, -0.53] };
 export const dims = { overall: 1.06, barrel: 0.47 };
 
 const BORE = 0.06;   // m; everything below is in mm from the bore line (y) and the grip (z)

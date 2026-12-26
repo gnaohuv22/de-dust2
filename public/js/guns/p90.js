@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { makeKit, palette } from './geom.js';
 
-export const view = { pos: [0.19, -0.185, -0.465] };
+export const view = { pos: [0.19, -0.15, -0.465] };
 export const dims = { overall: 0.5, barrel: 0.263 };
 
 const RAISE = -0.024;   // the outlines below have the bore at y = 0; the grip's centre comes to the usual y = -0.065

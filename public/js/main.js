@@ -1,5 +1,5 @@
 // Menu wiring: offline (in-tab simulation) or LAN (server.js) games.
-import { Game, settings, saveSettings, QUALITY, WARM_GUNS } from './game.js';
+import { Game, settings, saveSettings, QUALITY, WARM_GUNS, hipVFov, viewAspect } from './game.js';
 import { warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
 import { loadSounds } from './audio.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
@@ -71,6 +71,7 @@ $('playOffline').onclick = () => playLocal({
 $('inspectMap').onclick = async () => {
   if (await playLocal({ quota: 0, difficulty: 'easy', maxRounds: 30, roundTime: 1e6 })) game.startInspector = true;
 };
+$('openModels').onclick = () => { location.href = 'models.html'; };
 
 let joining = false, joinToken = 0, joinConn = null;
 // dismissing the LAN sheet (or starting another match) abandons a connection that is still being set up
@@ -132,6 +133,11 @@ const SHOW = {
   cm360: () => `≈ ${(360 / (settings.sens * 0.022) / settings.dpi * 2.54).toFixed(1)} cm / 360° at ${settings.dpi} DPI`,
   renderScale: () => Math.round(settings.renderScale * 100) + '%',
   vmFov: () => settings.vmFov,
+  fov: () => settings.fov + '°',
+  aspectInfo: () => {
+    const a = viewAspect(), k = innerWidth / innerHeight / a;
+    return k > 1.005 ? `players look ${Math.round(k * 100 - 100)}% wider; ${Math.round(2 * Math.atan(Math.tan(hipVFov() * Math.PI / 360) * a) * 180 / Math.PI)}° seen across` : settings.aspect === 'native' ? '4:3 makes players look wider, but shows less at the sides' : 'no effect: the window is not wider than that';
+  },
   qualityInfo: () => {
     const aaNow = game && game.renderer.getContextAttributes().antialias;
     const aaNote = game && aaNow !== QUALITY[settings.quality].aa ? ' · anti-aliasing changes from the next match' : '';
@@ -143,6 +149,7 @@ const APPLY = {
   quality: () => game && game.applyGraphics(),
   playerContrast: () => setPlayerContrast(settings.playerContrast),
   renderScale: () => game && game.applyResolution(),
+  aspect: () => game && game.applyResolution(),
   dynRes: () => { if (game && !settings.dynRes) { game.dynScale = 1; game.applyResolution(); } },
 };
 const setCtrls = [...document.querySelectorAll('[data-set]')];

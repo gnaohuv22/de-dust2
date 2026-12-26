@@ -116,6 +116,9 @@ export function mapMaterials(renderer) {
     { ...(pave && { uB: tex('pave_d', 1), uBn: tex('pave_n', 1) }), ...(path && { uM: tex('path') }), ...(over && { uO: tex(over) }) }, GROUND_COLOR, blendNormal(pave ? 'wm * PAVE' : '', false));
   const make = (id, part) => {
     const k = kind(id);
+    if (id === 43) return ground(3.4, false);   // the roofs, flat and upright (map-mesh.js)
+    if (id === 44) return wall();
+    if (id === 45) return new THREE.MeshLambertMaterial({ map: tex('plank_d'), normalMap: tex('plank_n'), shadowSide: THREE.DoubleSide });
     if (k === 'wall') return id === 1 ? wall() : id === 4 ? wall('window4_d', 'window4_n') : GATES.includes(id) ? wall(`gate${id}_d`, 'gate_n') : wall(`mark${id}_d`);
     if (id === 10 && part === 'roof') return new THREE.MeshLambertMaterial({ map: tex('plaster_d', PLASTER_M), normalMap: tex('plaster_n', PLASTER_M), shadowSide: THREE.DoubleSide });   // ceilings
     if (k === 'ground') return id === 5 || id === 25 ? ground(1.9, true, id === 25 && 'mark25_d') : id === 10 || id === 15 ? ground(3.4, false, id === 15 && 'mark15_d') : ground();

@@ -36,7 +36,7 @@ export const inRect = (r, x, z) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z
 export function heightAt(x, z) {
   if (!inBounds(x, z)) return 0;
   const cell = index(x, z);
-  const levels = floorLevels(x, z);
+  const levels = floorLevels(x, z).filter(level => level.material < 43);   // (streets and floors, not the roofs over them)
   if (!WALK[cell]) return levels[0]?.y ?? 0;
   const ref = H[cell];
   let height = ref, best = Infinity;
