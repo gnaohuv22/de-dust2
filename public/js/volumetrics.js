@@ -607,7 +607,7 @@ void main() { float e = 1.0 - smoothstep(vK > 0.0 ? 0.1 : 0.7, 1.0, abs(vP.y)); 
   }
   update(dt, cam) {
     if (!this.mesh.visible) return;
-    this.t += Math.min(dt, 0.05); if (this.t > this.end) { this.mesh.visible = false; this.t = this.end = 0; this.b.array.fill(0); this.b.clearUpdateRanges(); this.b.needsUpdate = true; return; }
+    this.t += Math.min(dt, 0.05); if (this.t > this.end) { this.mesh.visible = false; return; }   // (the clock never goes back: the old bits are still on the graphics card and would fly again)
     const u = this.mesh.material.uniforms; u.uTime.value = this.t; u.uPx.value = 2 * Math.tan((cam.fov || 60) * Math.PI / 360) / Math.max(1, innerHeight);
   }
   dispose() { this.geo.dispose(); this.mesh.material.dispose(); }
