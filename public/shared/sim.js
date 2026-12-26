@@ -9,7 +9,7 @@ import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js
 import { PROPS } from './props.js';
 import { reloadTable, insertTime, shellsFor, SHELL, SHELL_IN } from './reload.js';
 import { LAB_MAX, LAB_DEFAULTS, LabBrain, labGuns, labEquip, labWhole, labPlace, labSpot, labHit, labSnap } from './lab.js';
-import { Bot, teamBrain, teamIntel, botKillHook, BOT_TUNING } from './bot.js';
+import { Bot, teamBrain, teamIntel, botKillHook, botFlashHook, BOT_TUNING, DIFFICULTIES } from './bot.js';
 
 const DEG = Math.PI / 180;
 const BOT_NAMES = ['Albert', 'Crusher', 'Dusty', 'Elvis', 'Finn', 'Gunner', 'Hank', 'Ivan', 'Jojo', 'Kurt', 'Lazlo', 'Moe',
@@ -463,7 +463,7 @@ export class Sim {
       case 'addbot': this.cfg.quota = Math.min(10, this.cfg.quota + 1); this.fillBots(); break;
       case 'kickbot': this.cfg.quota = Math.max(0, this.cfg.quota - 1); this.fillBots(); break;
       case 'difficulty':
-        if (['easy', 'normal', 'hard'].includes(m.v)) {
+        if (DIFFICULTIES.includes(m.v)) {
           this.cfg.difficulty = m.v;
           for (const q of this.players.values()) if (q.brain) q.brain.setSkill(m.v);
         }
@@ -948,6 +948,7 @@ export class Sim {
         if (dur < 0.3) continue;
         q.flashUntil = Math.max(q.flashUntil, t + dur);
         this.emit({ type: 'flashed', v: q.id, dur: r2(dur), by: g.owner });
+        if (!this.lab()) botFlashHook(this, q, this.players.get(g.owner), dur);
       }
     } else if (g.kind === 'smoke') {
       this.emit(ev);
@@ -1395,7 +1396,7 @@ export class Sim {
       let candidate = null;
       for (const q of this.players.values()) {
         if (q.alive && q.team === 'CT' && q.ctl.use && q.onGround && dist3(q.pos, b) < 1.8 &&
-            (!candidate || (this.cfg.difficulty !== 'easy' && candidate.brain && q.brain && !candidate.defuser && q.defuser))) candidate = q;
+            (!candidate || (this.cfg.difficulty !== 'beginner' && candidate.brain && q.brain && !candidate.defuser && q.defuser))) candidate = q;
       }
       if (candidate) {
         const q = candidate;

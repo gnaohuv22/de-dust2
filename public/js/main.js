@@ -69,7 +69,7 @@ $('playOffline').onclick = () => playLocal({
 
 // map inspector: an empty offline match with a free camera
 $('inspectMap').onclick = async () => {
-  if (await playLocal({ quota: 0, difficulty: 'easy', maxRounds: 30, roundTime: 1e6 })) game.startInspector = true;
+  if (await playLocal({ quota: 0, difficulty: 'beginner', maxRounds: 30, roundTime: 1e6 })) game.startInspector = true;
 };
 $('openModels').onclick = () => { location.href = 'models.html'; };
 
@@ -342,7 +342,7 @@ function syncTeam() {
 for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () => { $('teamSel').value = b.dataset.v; syncTeam(); };
 $('teamSel').addEventListener('change', syncTeam);
 
-const DIFF = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+const DIFF = { beginner: 'Beginner', easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' };
 const DM_MIN = { 6: 5, 16: 10, 24: 12, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
 const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 24: 'Competitive (MR12 · 24 rounds)', 30: 'Long (MR15 · 30 rounds)' };
 function syncSummary() {

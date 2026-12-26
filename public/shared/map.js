@@ -614,6 +614,15 @@ TACTICS.pistolMid.CT = {
   offLane: post(44.4, 31.5),
   goAfter: 18,
 };
+// Mid Doors from the CT side: right behind the leaves a player is in view from Catwalk and sees nothing but the first metres of Mid. deep = far back in line with the gap (Mid and Top Mid
+// through it, a thin view the other way); hide = beside the lane, out of every T view; look = steps from there into the lane, each with another slice of Mid / Top Mid.
+TACTICS.midGap = {
+  deep: [[68.25, 41.25], [67.25, 38.75], [69.25, 39.75]],
+  hide: [[73.75, 44.75], [74.25, 46.25]],
+  look: [[70.75, 45.25], [70.25, 42.75], [69.25, 42.25], [69.25, 45.25], [71.75, 43.75]],
+  watch: TACTICS.pistolMid.CT.watch,
+};
+TACTICS.holds.mid[1] = { pos: TACTICS.midGap.deep[0], watch: TACTICS.midGap.watch };   // (the forecourt spot before it saw no part of Mid)
 // Rally on the CT side of Mid Doors before the group crosses the gap.
 TACTICS.roam.mid.legs[0] = { pos: post(46.75, 36.25), alt: post(45.75, 35.75), watch: [fromLegacy(46.6, 38.65), fromLegacy(47.2, 39.2)] };
 // Nearby posts for squads responding to a confirmed attack on a site.
