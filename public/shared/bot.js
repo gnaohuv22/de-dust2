@@ -256,6 +256,8 @@ export const BOT_TUNING = { kitPlan: true, kitFetch: true, rushPlays: true, fall
   // rtFlash = the group's flash goes first, the others swing on the pop (off: 7 of 10 orders found no throwing line from cover, no gain measured); rtClear = the common post-plant spots are pre-aimed and cleared on the way in (rtLook); rtDefuse = a defuse the clock
   // has no second try for, or a mate covers, is held through a fight (rtStick). Counters BOT_STATS.beh pp2.* / rt2.*
   ppClock: true, ppDeny: true, rtTogether: true, rtFlash: false, rtClear: true, rtDefuse: true,
+  // rtUtil: the CTs throw what they carry onto the site before they go in, from learned lineups behind cover (SETUPS.R); no grenade is started in view of a common post-plant spot
+  rtUtil: true,
   // wallBotMin: what another bot's wall rounds (0.4 of the damage) must take within 1.5 s before the place is left; answering every one of them cost 2 points of round wins between bots, a human's always count
   wallEvade: true, wallBotMin: 30, wallSafeHold: true,   // shot at through a wall: step out of the line / duck, then to cover it does not get through (wallSignal); wallSafeHold: a hold seen or used for a kill behind thin cover moves a little
   defPlay: true, defJiggle: false, defStage: true, siteSweep: true, sweepClear: false,
@@ -1248,7 +1250,7 @@ class TeamBrain {
     this.supN = 0; this.supAt = {}; this.lurkAt = -1; this.lurkDone = false; this.msAt = -9; this.msList = []; this.awpT = null; this.c4Pass = null;   // batch B: support rotates, the lurk roll, mid smokes, the T AWP plan, the C4 pass
     this.coverIntel = { A: [], B: [] }; this.coverUntil = 0;
     this.sfLast = -99; this.sfDone = false; this.sfSupT = -99; this.sfT = null;   // smoke-on-fire: the last event (CT), the T team's one roll per round, the last support request, the T branch in progress
-    this.hk = {}; this.rkPlan = null; this.rt = null; this.rtPts = null; this.ctbAt = {}; this.rotLog = [];   // batch C: ctHoldSites bump gate, the split retake plan, the anti-bait return gate, the rotation log
+    this.hk = {}; this.rkPlan = null; this.rt = null; this.rtPts = null; this.rtu = null; this.ctbAt = {}; this.rotLog = [];   // batch C: ctHoldSites bump gate, the split retake plan, the anti-bait return gate, the rotation log
     this.coSaid = new Map(); this.coNext = 0; this.hsOn = false;   // callouts: what was called per place (time, count), the next allowed call
     this.earlyCT = { A: new Set(), B: new Set() }; this.tStart = null; this.plantedSite = null;   // tSiteMemory: CTs seen per site early in the round, the score at the start, the site the bomb went down on
     if (this.team === 'T') this.chooseSiteT();
@@ -3819,9 +3821,30 @@ class TeamBrain {
       n++;
       if (!g.at && dist2(q.pos.x, q.pos.z, g.pt[0], g.pt[1]) < 3.5) { g.at = t; if (!S.first) S.first = t; }
       if (g.at) ready++;
+      if (q.brain.rtuBusy()) S.busyAt = t;
+    }
+    if (BOT_TUNING.rtUtil && this.tac() >= 1) {
+      // the grenades first: the team goes when they are out, behind a flash (two when they have them)
+      if (S.fl) {
+        const F = S.fl, on = (J) => J.done === 'thrown' || F.some(f => f.J === J && f.b.p.alive && f.b.rtuBusy());
+        for (const f of F) if (f.J.done === 'thrown') S.out ??= t;
+        if (n && t < S.dl + 3 && this.aliveEnemies() > 0 && t - S.flAt < 5 && (S.out ? t - S.out < 0.8 : F.some(f => on(f.J)))) return;
+        bump(S.out ? 'rtu.flash.pop' : 'rtu.flash.none');
+      } else if (n && this.aliveEnemies() > 0 && t < S.dl && S.first && t - S.first < 7 && ready && t - (S.busyAt ?? S.first) < 0.7) return;
     }
     const why = !n ? 'none' : ready >= n ? 'ready' : t >= S.dl ? 'clock' : S.first && t - S.first > 7 && ready >= 2 ? 'wait' : this.aliveEnemies() === 0 ? 'clear' : null;
     if (!why) return;
+    if (BOT_TUNING.rtUtil && !S.fl && why !== 'none' && why !== 'clear' && t < S.dl + 1) {
+      const F = [];
+      for (const [id, g] of S.G) { const q = sim.players.get(id), f = g.at && adv(q.brain.sk) && q.brain.rtuFlash(bomb); if (f) F.push([f, q.brain]); }
+      F.sort((a, b) => b[0].s - a[0].s);
+      if (F.length) {
+        S.flAt = t; const [f, b] = F[0]; S.fl = [{ b, J: b.rtuStart(f.l, 'flashbang', f.d, { go: true }) }];
+        for (const [, c] of F.slice(1)) { const f2 = c.rtuFlash(bomb, f.l); if (f2) { S.fl.push({ b: c, J: c.rtuStart(f2.l, 'flashbang', f2.d, { go: true }) }); break; } }
+        bump('rtu.flash.order' + S.fl.length);
+        return;
+      }
+    }
     // the flash goes first: the holder of one nearest to the site throws it from cover, the rest wait for the pop (2.6 s at most) and swing out behind it
     if (BOT_TUNING.rtFlash && why !== 'clear' && S.th === undefined && t < S.dl + 3) {
       S.th = 0; let bd = Infinity;
@@ -6636,7 +6659,7 @@ export class Bot {
     const p = this.p, sim = this.sim, t = sim.time;
     if (this.utilGoal && this.utilGoal.setup) {   // on its way to a lineup; a goal nobody follows any more (the bomb is down, saving) ends here
       const u = this.utilGoal;
-      if (u.setup.done || t > u.until || sim.bomb) this.utilGoal = null; else return;
+      if (u.setup.done || t > u.until || (sim.bomb && !u.setup.rt)) this.utilGoal = null; else return;
     }
     if (t < this.nadeCd || !Object.keys(p.nades).length || t - sim.liveStart < 2) return;
     if (p.team === 'T' && this.team.hit && this.team.hit.live === sim.liveStart && this.team.hitPending(p) && this.team.hit.ids?.has(p.id) && !this.team.hit.go) return;   // (the hit is being set up: the grenades are for that)
@@ -7056,7 +7079,7 @@ export class Bot {
     J.tries++;
     if (!s) { bump('setup.miss.' + l.k); if (J.tries >= 2) { J.done = 'miss'; this.utilGoal = null; this.nadeCd = t + 1; return null; } return { goal: u.pos, mode: 'move', tol: 0.05, precise: true, look }; }
     this.utilGoal = null;
-    this.throwing = { id: u.id, target: u.target, yaw: s[0], pitch: s[1], t0: t, primed: 0, why: u.why, str: l.str, crouch: false, exact: true, settled: true, setup: J, pos: [p.pos.x, p.pos.z] };
+    this.throwing = { id: u.id, target: u.target, yaw: s[0], pitch: s[1], t0: t, primed: 0, why: u.why, str: l.str, crouch: false, exact: true, settled: true, setup: J, pos: [p.pos.x, p.pos.z], ...(J.rt ? { peek: false } : null) };
     return { goal: [p.pos.x, p.pos.z], mode: 'move', tol: 50 };
   }
   // the lineup's aim, or a touch beside it, that ends where it should from where the body really stands (at most 5 flights)
@@ -7274,6 +7297,7 @@ export class Bot {
   // throw first, then a high lob over whatever is in the way.
   startThrow(id, target, why) {
     const p = this.p, t = this.sim.time;
+    if (p.team === 'CT' && this.sim.bomb && !this.sim.bomb.done && !(why === 'CT bomb smoke' && dist2(p.pos.x, p.pos.z, target.x, target.z) < 11 * MK && !this.team.recent(2).some(c => c.id)) && this.rtuSeen(this.sim.bomb)) { this.nadeCd = t + 0.5; bump('rtu.exposed'); return false; }
     const sol = planThrow(id, p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z, target, (a, b) => this.sim.los(a, b));
     if (sol && this.fireVetoSol(id, sol, p.pos.y + eyeHeight(p.crouch))) { this.nadeCd = t + 1.5; return false; }
     if (sol) {
@@ -7288,6 +7312,7 @@ export class Bot {
     const T = this.throwing, p = this.p, c = p.ctl, sim = this.sim, t = sim.time;
     if (!T.primed && T.contact && !this.isLiveContact(T.contact)) { this.throwing = null; return; }
     if (!T.primed && T.longExec && !sim.players.get(T.longExec.entry)?.alive) { this.throwing = null; return; }
+    if (!T.primed && T.setup && T.setup.rt && this.enemy && this.visible) { this.throwing = null; return; }
     c.slot = 4; c.nt = T.id; c.scoped = false;
     if (!(p.nades[T.id] > 0) && !T.primed) { this.throwing = null; return; }
     const yaw = T.yaw, pitch = T.pitch;
@@ -7350,7 +7375,7 @@ export class Bot {
     if (T.eu) {   // an early "take space" throw left the hand: the next step of that plan (1.5-3 s) is not held back by the usual 3-6 s pause
       T.eu.done = true; T.eu.doneAt = t; this.team.markUtil(T.eu.key); bump('ctUtil.' + T.eu.ctr); this.nadeCd = t + 0.8;
     }
-    if (T.setup) { T.setup.done = 'thrown'; T.setup.at = t; bump('setup.thrown.' + p.team + '.' + T.setup.l.k); this.nadeCd = t + 1; }
+    if (T.setup) { T.setup.done = 'thrown'; T.setup.at = t; bump((T.setup.rt ? 'rtu.' : 'setup.') + 'thrown.' + p.team + '.' + T.setup.l.k); this.nadeCd = t + (T.setup.rt ? 0.2 : 1); }
     if (T.why) stat(T.why);
   }
 
@@ -11436,6 +11461,11 @@ export class Bot {
     const R = team.retake;
     const dB = dist2(p.pos.x, p.pos.z, bomb.x, bomb.z);
     const go = !R || R.go || team.aliveEnemies() === 0;
+    if (this.utilGoal && this.utilGoal.setup && this.utilGoal.setup.rt) {
+      const J = this.utilGoal.setup;
+      if (bomb.defuser || team.aliveEnemies() === 0 || (team.rt && team.rt.go && !J.go) || (this.enemy && this.visible)) this.utilGoal = null;
+      else { const g = this.setupGoal(); if (g) return g; }
+    } else if (this.rtuNext(bomb, dB)) { const g = this.setupGoal(); if (g) return g; }
     if (!go) {
       // on site already (hidden anchor): stay put until the team arrives
       if (dB < 14 * MK) return { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [[bomb.x, bomb.z]], tol: 5 };
@@ -11484,6 +11514,85 @@ export class Bot {
       } }
     if (cover && R.defuser && R.defuser !== p.id) return { goal: cover.pos, mode: 'hold', watch: cover.watch, tol: 0.8 };
     return { goal: [bomb.x, bomb.z], gy: bomb.y, mode: 'defuse' };
+  }
+
+  // ---- rtUtil: the grenades of a retake
+  // is this CT in view of a place where a T may wait after the plant (not cleared yet)? Then it is no moment to have a grenade in hand
+  rtuSeen(bomb) {
+    if (!BOT_TUNING.rtUtil || !adv(this.sk)) return false;
+    const p = this.p, team = this.team, t = this.sim.time, S = this.rtuS;
+    if (S && S.b === bomb && t - S.t < 0.4 && dist2(p.pos.x, p.pos.z, S.x, S.z) < 0.6) return S.v;
+    let R = team.rtPts;
+    if (!R || R.bomb !== bomb) R = team.rtPts = { bomb, l: rtSpots(this.ppList(bomb.site), bomb), aim: new Map() };
+    const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
+    const v = team.aliveEnemies() > 0 && R.l.some(s => t >= s.clr && dist2(s.x, s.z, eye[0], eye[2]) < 40 * MK && this.sim.los([s.x, s.y + 1.25 * BK, s.z], eye));
+    this.rtuS = { b: bomb, t, x: p.pos.x, z: p.pos.z, v };
+    return v;
+  }
+  // the time by which it must be done with its grenades
+  rtuEnd(bomb, dB) {
+    const S = this.team.rt, p = this.p, cfg = this.sim.cfg;
+    return S ? S.dl : bomb.explodeAt - (p.defuser ? cfg.defuseKitTime : cfg.defuseTime) - dB * 1.4 / (5 * MOVE) - 6;
+  }
+  // a lineup is taken by the one who walks to it; it is free again when the throw did not happen
+  rtuTaken() {
+    const team = this.team, bomb = this.sim.bomb;
+    if (!team.rtu || team.rtu.bomb !== bomb) team.rtu = { bomb, l: [] };
+    return team.rtu.l = team.rtu.l.filter(c => c.J.done === 'thrown' || (c.b.p.alive && ((c.b.utilGoal && c.b.utilGoal.setup === c.J) || (c.b.throwing && c.b.throwing.setup === c.J))));
+  }
+  // the next grenade from cover: the best lineup near here for one of those it carries (a flash goes when the team goes: rtuFlash)
+  rtuNext(bomb, dB) {
+    const p = this.p, team = this.team, t = this.sim.time;
+    if (!BOT_TUNING.rtUtil || !adv(this.sk) || t < (this.rtuAt || 0) || t < this.nadeCd || this.utilGoal || this.throwing || !SETUPS.R) return false;
+    this.rtuAt = t + 0.25;
+    if (!team.retake || t < team.retake.t0 + 0.8 || (team.rt && (team.rt.go || team.rt.fl || (team.rt.first && t - team.rt.first > 4))) || dB < 12 * MK || bomb.defuser || this.saving || p.reloadEnd || team.aliveEnemies() === 0 || (this.enemy && this.visible) || t - this.lastDamaged < 1.2) return false;
+    if (!(this.has('incgrenade') || this.has('hegrenade') || this.has('smokegrenade'))) return false;
+    const left = this.rtuEnd(bomb, dB) - t, taken = this.rtuTaken(), hot = team.recent(6).filter(c => c.id), L = [];
+    if (left < 2.5) return false;
+    for (const key in SETUPS.R) if (key[0] === bomb.site) for (const l of SETUPS.R[key].list) {
+      if (l.k === 'flash') continue;
+      const id = l.k === 'smoke' ? 'smokegrenade' : l.k === 'fire' ? 'incgrenade' : 'hegrenade', d = dist2(p.pos.x, p.pos.z, l.from[0], l.from[1]);
+      if (!this.has(id) || d > 13 || Math.abs(p.pos.y - heightAt(l.from[0], l.from[1])) > 2 || d / (4 * MOVE) + 2 > left) continue;
+      const pt = [l.end[0], l.end[2]], dE = dist2(pt[0], pt[1], bomb.x, bomb.z);
+      if (l.k === 'smoke' && ((team.rt && !team.rt.first) || (team.retake.defuser === p.id && dE > 3.4))) continue;   // (18 s of cover: not before the team gathers; the one who defuses keeps his for the bomb)
+      if (l.k === 'fire' && (dE < FIRE_CLEAR || this.onRetakeWay(pt, bomb))) continue;
+      if (dE > 26 * MK || taken.some(c => { const e = c.J.l.end, dd = dist2(e[0], e[2], pt[0], pt[1]); return c.J.l.k === l.k ? dd < (l.k === 'he' ? 2.5 : 5) : (c.J.l.k === 'smoke' || l.k === 'smoke') && (c.J.l.k === 'fire' || l.k === 'fire') && dd < 6.5; })) continue;
+      let s = l.s * (1 - d / 22) * (0.6 + 0.8 * Math.random());
+      if (l.k === 'smoke') { if (dE < 3.4) s *= 1.6; } else { if (hot.some(c => dist2(c.x, c.z, pt[0], pt[1]) < 4.5)) s *= 3; s *= 1.3; }   // (known Ts first; the cloud stands the longest, so it goes last)
+      L.push([s, l, id, d]);
+    }
+    for (const [, l, id, d] of L.sort((a, b) => b[0] - a[0]).slice(0, 3)) {
+      const pt = [l.end[0], l.end[2]];
+      if ((l.k === 'fire' && this.fireTargetVeto(pt, true)) || (l.k === 'smoke' && this.smokeTargetVeto(pt))) continue;
+      if (l.k !== 'smoke' && team.members(false).some(q => q !== p && dist2(q.pos.x, q.pos.z, pt[0], pt[1]) < 6)) continue;
+      const w = pathLenVia([p.pos.x, p.pos.z, p.pos.y], [], l.from);
+      if (w > d * 1.6 + 3 || w / (4 * MOVE) + 2 > left) continue;
+      this.rtuStart(l, id, w);
+      return true;
+    }
+    this.rtuAt = t + 0.6;
+    return false;
+  }
+  rtuStart(l, id2, w, more) {
+    const J = { l, id2, tries: 0, done: null, at: 0, rt: true, key: 'rtu', why: 'CT retake lineup ' + l.k, until: this.sim.time + w / (3.5 * MOVE) + 3, ...more };
+    this.rtuTaken().push({ J, b: this });
+    this.setupGo(J); bump('rtu.go.' + l.k);
+    return J;
+  }
+  rtuBusy() { const u = this.utilGoal; return !!(this.throwing || (u && u.setup && u.setup.rt && this.sim.time <= u.until)); }
+  // the flash the team goes in behind: the nearest lineup of this CT (null: none), not where another one already pops
+  rtuFlash(bomb, not) {
+    const p = this.p;
+    if (!this.has('flashbang') || (this.enemy && this.visible) || this.rtuBusy() || this.blind()) return null;
+    let best = null, bs = 0;
+    for (const key in SETUPS.R) if (key[0] === bomb.site) for (const l of SETUPS.R[key].list) {
+      if (l.k !== 'flash' || (not && dist2(l.end[0], l.end[2], not.end[0], not.end[2]) < 4)) continue;
+      const d = dist2(p.pos.x, p.pos.z, l.from[0], l.from[1]);
+      if (d > 9 || Math.abs(p.pos.y - heightAt(l.from[0], l.from[1])) > 2) continue;
+      const s = l.s * (1 - d / 12);
+      if (s > bs && pathLenVia([p.pos.x, p.pos.z, p.pos.y], [], l.from) < d * 1.6 + 2) { bs = s; best = l; }
+    }
+    return best && { l: best, s: bs, d: dist2(p.pos.x, p.pos.z, best.from[0], best.from[1]) };
   }
 
   // rtTogether: this CT's way to its gathering point (its entry's via points first), the wait there (watching the way in) and null once the team goes
@@ -11819,4 +11928,4 @@ export class Bot {
   }
 }
 // internals for the headless test tooling (never used by the game)
-export const BOT_DEBUG = { ctWays, SKILLS, coarse, hideCellsGen, HIDEC, thrRoute, fanAt, apprPts, spawnDist, exposure, laneHid, laneSeen, conceal, plantCells, LANES, HOLDS, saveNooks, nookApproach };
+export const BOT_DEBUG = { rtWay, RETAKE_ENTRIES, ctWays, SKILLS, coarse, hideCellsGen, HIDEC, thrRoute, fanAt, apprPts, spawnDist, exposure, laneHid, laneSeen, conceal, plantCells, LANES, HOLDS, saveNooks, nookApproach };
