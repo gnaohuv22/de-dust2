@@ -208,7 +208,7 @@ void main() {
         float sm = smoothstep(0.52, 0.8, texture(uNoise, vec3(p.x, p.y - uTime * 1.0, p.z) * 0.23 + bend * 0.2 + uSeed.yzx).r + 0.1) * smoothstep(0.5, 1.2, up) * (1.0 - smoothstep(1.7, 3.0, up)) * m.r * uG.x;
         if (sm > 0.003) { float a = 1.0 - exp(-sm * h * 0.55), wgt = T * a; if (front < 0.0) front = t; C += wgt * (vec3(0.16, 0.14, 0.12) * SKYCOL + lamps(p) * 0.03); mean += wgt * t; T -= wgt; }
       }
-      heat += h * m.r * uG.x * (1.0 - smoothstep(0.8, 3.0, up)) * 0.28;
+      heat += h * m.r * uG.x * (1.0 - smoothstep(0.8, 3.0, up)) * 0.09;   // (how much the air over it bends the picture)
     }
     t += h;
   }
@@ -303,13 +303,16 @@ void main() {
   gl_FragColor.rgb = gl_FragColor.rgb * v.a + (1.0 - exp(-g * 0.28)) * (1.0 - v.a * 0.6);
 }`;
 const HAZE_FS = `
-varying vec2 vUv; uniform sampler2D uPic, uInfo; uniform vec2 uStep; uniform float uTime, uAsp;
+varying vec2 vUv; uniform sampler2D uPic, uInfo, uBody; uniform vec2 uStep, uDot; uniform float uTime, uAsp;
+// a player at the point or right beside it (his edge is smoothed over the neighbours)
+bool body(vec2 p) { return texture2D(uBody, p).r + texture2D(uBody, p + uDot).r + texture2D(uBody, p - uDot).r + texture2D(uBody, p + uDot * vec2(1.0, -1.0)).r + texture2D(uBody, p - uDot * vec2(1.0, -1.0)).r > 0.5; }
 void main() {
-  float h = texture2D(uInfo, vUv).b; if (h < 0.01) discard;
+  float h = texture2D(uInfo, vUv).b; if (h < 0.01 || body(vUv)) discard;
   vec2 g = vec2(texture2D(uInfo, vUv + vec2(uStep.x, 0.0)).b - texture2D(uInfo, vUv - vec2(uStep.x, 0.0)).b, texture2D(uInfo, vUv + vec2(0.0, uStep.y)).b - texture2D(uInfo, vUv - vec2(0.0, uStep.y)).b);
   vec2 p = vUv * vec2(uAsp, 1.0) * 34.0;
   vec2 s = vec2(sin(p.y * 2.1 - uTime * 13.0 + sin(p.x * 1.7 + uTime * 3.0) * 1.6), cos(p.y * 1.6 - uTime * 11.0 + p.x * 2.3)) * vec2(0.0017, 0.0011) * min(h, 1.0);
-  gl_FragColor = vec4(texture2D(uPic, vUv + s - clamp(g, -1.0, 1.0) * 0.018).rgb, 1.0);
+  vec2 q = vUv + s - clamp(g, -1.0, 1.0) * 0.018; if (body(q)) discard;   // (players keep their shape: neither bent nor smeared over what is beside them)
+  gl_FragColor = vec4(texture2D(uPic, q).rgb, 1.0);
 }`;
 
 // ---------------------------------------------------------------- other effects behind and inside the smoke
@@ -347,9 +350,9 @@ const BLAST = {
 
 export class Volumetrics {
   static able(r) { return r.capabilities.isWebGL2 !== false && (r.extensions.has('EXT_color_buffer_float') || r.extensions.has('EXT_color_buffer_half_float')); }
-  // root: the group of the transparent effects (hidden while the depth is drawn); extras: () => other things to hide then; still: the map's meshes
-  constructor(renderer, scene, root, sun, { extras, still }) {
-    this.r = renderer; this.scene = scene; this.root = root; this.sun = sun; this.extras = extras; this.still = still;
+  // root: the group of the transparent effects (hidden while the depth is drawn); extras: () => other things to hide then; bodies: () => the players' models; still: the map's meshes
+  constructor(renderer, scene, root, sun, { extras, bodies, still }) {
+    this.r = renderer; this.scene = scene; this.root = root; this.sun = sun; this.extras = extras; this.bodies = bodies; this.still = still;
     this.scale = 0.5; this.steps = 56; this.traces = 8; this.clock = 0; this.used = false; this.hot = false;
     this.smokes = new Map(); this.fires = new Map(); this.blasts = []; this.lights = [];
     const half = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
@@ -363,6 +366,7 @@ export class Volumetrics {
     this.white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); this.white.needsUpdate = true;
     this.flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1); this.tri = quadGeo(); this.full = new THREE.Mesh(this.tri); this.full.frustumCulled = false;
     this.depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+    this.bodyMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false, fog: false, toneMapped: false });
     this.distMat = new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: `varying vec3 vW;\n#include <common>\nvoid main() {\n#include <begin_vertex>\n#include <project_vertex>\n vW = mvPosition.xyz; }`,
       fragmentShader: 'varying vec3 vW;\nvoid main() { gl_FragColor = vec4(min(length(vW), 900.0), 0.0, 0.0, 1.0); }' });
     // uniforms every pass shares
@@ -377,7 +381,7 @@ export class Volumetrics {
     this.cubeCam = new THREE.CubeCamera(0.05, 700, this.cubes[0].rt);
     this.lightMat = quad(LIGHT_FS, { uInv: { value: new THREE.Matrix4() }, uVP: { value: new THREE.Matrix4() }, uTexel: { value: new THREE.Vector2() }, uTraces: { value: 8 }, ...Object.fromEntries(this.cubes.map((c, i) => ['uCube' + i, { value: c.rt.texture }])) });
     this.glowMat = quad(GLOW_FS, { uTex: { value: null }, uStep: { value: new THREE.Vector2() }, uFirst: { value: 1 } });
-    this.hazeMat = quad(HAZE_FS, { uPic: { value: null }, uInfo: { value: this.volRT.textures[1] }, uStep: { value: new THREE.Vector2() }, uAsp: { value: 1 } });
+    this.hazeMat = quad(HAZE_FS, { uPic: { value: null }, uInfo: { value: this.volRT.textures[1] }, uStep: { value: new THREE.Vector2() }, uAsp: { value: 1 }, uBody: { value: this.depthRT.texture }, uDot: { value: new THREE.Vector2() } });
     // in the scene, under every other transparent effect but the marks on the walls
     const put = (m, order) => { const q = new THREE.Mesh(this.tri, m); q.frustumCulled = false; q.renderOrder = order; q.visible = false; root.add(q); return q; };
     this.litQuad = put(quad(LIT_FS, { uLight: { value: this.lightRT.texture } }, { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.OneFactor }), -1.6);
@@ -532,8 +536,19 @@ export class Volumetrics {
     const hide = [this.root, ...this.extras(), ...this.leaves.map(l => l.o)].filter(o => o && o.visible), mat = S.overrideMaterial, fog = S.fog; for (const o of hide) o.visible = false;
     S.overrideMaterial = this.depthMat; r.setRenderTarget(this.depthRT); r.clear(); r.render(S, cam); S.overrideMaterial = mat; for (const o of hide) o.visible = true;
     for (const { o, m } of this.leaves) if (o.visible) { const was = o.material; o.material = m; r.render(o, cam); o.material = was; }
-    // 2: volumes
     const col = this.oldCol || (this.oldCol = new THREE.Color()), alpha = r.getClearAlpha(); r.getClearColor(col); r.setClearColor(0, 0);
+    const burning = this.fires.size > 0 || this.blasts.some(b => b.age < b.B.fire * 1.6);
+    // where the players are seen, in the colour of the depth picture: the hot air leaves them alone
+    if (burning) {
+      r.clear(true, false, false); const B = new Set(this.bodies().filter(o => o.visible));
+      if (B.size) {
+        const off = S.children.filter(o => o.visible && !o.isLight && !B.has(o)), labels = this.extras().filter(o => o && o.visible), bg = S.background, sh = r.shadowMap.autoUpdate;
+        for (const o of off) o.visible = false; for (const o of labels) o.visible = false;
+        S.background = null; r.shadowMap.autoUpdate = false; S.overrideMaterial = this.bodyMat; r.render(S, cam);
+        S.overrideMaterial = mat; r.shadowMap.autoUpdate = sh; S.background = bg; for (const o of off) o.visible = true; for (const o of labels) o.visible = true;
+      }
+    }
+    // 2: volumes
     r.setRenderTarget(this.volRT); r.clear(); r.render(this.volScene, cam);
     // 3: light on the scene
     this.litQuad.visible = best.length > 0;
@@ -542,7 +557,7 @@ export class Volumetrics {
       r.setRenderTarget(this.lightRT); r.clear(); this.pass(this.lightMat, this.lightRT);
     }
     // 4: glow (smoke alone has none)
-    const G = this.glowMat.uniforms, g = this.glowRT, burning = this.fires.size > 0 || this.blasts.some(b => b.age < b.B.fire * 1.6);
+    const G = this.glowMat.uniforms, g = this.glowRT;
     if (burning) {
       G.uTex.value = this.volRT.textures[0]; G.uFirst.value = 1; G.uStep.value.set(1.6 / g[0].width, 0); this.pass(this.glowMat, g[0]);
       G.uTex.value = g[0].texture; G.uFirst.value = 0; G.uStep.value.set(0, 1.6 / g[0].height); this.pass(this.glowMat, g[1]);
@@ -556,7 +571,7 @@ export class Volumetrics {
     const r = this.r, W = this.size.x, H = this.size.y;
     if (!this.pic || this.pic.image.width !== W || this.pic.image.height !== H) { this.pic?.dispose(); this.pic = new THREE.FramebufferTexture(W, H); this.pic.minFilter = this.pic.magFilter = THREE.LinearFilter; }
     r.copyFramebufferToTexture(this.pic);
-    const u = this.hazeMat.uniforms; u.uPic.value = this.pic; u.uStep.value.set(3 / this.volRT.width, 3 / this.volRT.height); u.uAsp.value = W / H;
+    const u = this.hazeMat.uniforms; u.uPic.value = this.pic; u.uStep.value.set(3 / this.volRT.width, 3 / this.volRT.height); u.uAsp.value = W / H; u.uDot.value.set(1 / W, 1 / H);
     this.pass(this.hazeMat, null);
   }
   // compile and draw everything once while the match loads
@@ -569,7 +584,7 @@ export class Volumetrics {
     this.clear(); cover.uCovA.value = cover.uCovI.value = null;
     for (const t of [this.depthRT, this.volRT, this.lightRT, ...this.glowRT, this.noise, ...this.cubes.map(c => c.rt)]) t.dispose();
     this.depthRT.depthTexture.dispose(); this.pic?.dispose(); this.white.dispose(); this.box.dispose(); this.tri.dispose();
-    for (const m of [this.depthMat, this.distMat, this.lightMat, this.glowMat, this.hazeMat, this.litQuad.material, this.putQuad.material, ...Object.values(this.volMats), ...(this.leaves || []).map(l => l.m)]) m.dispose();
+    for (const m of [this.depthMat, this.bodyMat, this.distMat, this.lightMat, this.glowMat, this.hazeMat, this.litQuad.material, this.putQuad.material, ...Object.values(this.volMats), ...(this.leaves || []).map(l => l.m)]) m.dispose();
     this.root.remove(this.litQuad, this.putQuad);
   }
 }

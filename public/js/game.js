@@ -640,7 +640,7 @@ export class Game {
     const vol = Q.vol && Volumetrics.able(r);
     if (!vol) this.fx.setVolumetrics(null);
     else {
-      if (!this.fx.vol) this.fx.setVolumetrics(new Volumetrics(r, this.scene, this.fx.scene, sun, { still: this.staticObjs, extras: () => { const a = []; for (const m of this.models.values()) if (m.label) a.push(m.label); for (const b of this.lab?.boards.values() || []) a.push(b.s); return a; } }));
+      if (!this.fx.vol) this.fx.setVolumetrics(new Volumetrics(r, this.scene, this.fx.scene, sun, { still: this.staticObjs, bodies: () => [...this.models.values()].map(m => m.root), extras: () => { const a = []; for (const m of this.models.values()) if (m.label) a.push(m.label); for (const b of this.lab?.boards.values() || []) a.push(b.s); return a; } }));
       this.fx.vol.setQuality(...Q.vol);
     }
     this.scene.traverse(o => {
