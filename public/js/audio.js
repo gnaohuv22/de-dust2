@@ -177,6 +177,7 @@ export class Sfx {
   smokeHiss(pos) { this.play('smoke', pos, 1, { far: true }); }
   fireIgnition(pos, glass) { if (glass) this.play('glass', pos, 1, { far: true }); this.play('ignite', pos, 1, { far: true }); }
   fireFizzle(pos) { this.play('fizzle', pos); }
+  burning(pos) { this.play('burn', pos, pos ? 1.5 : 1, { vary: 0.08 }); }   // fire on a body (mine: pos null)
   fireCrackle(pos) { this.play('fire', pos, 1, { vary: 0.08 }); }
   // footstep on a surface ('sand' | 'tile' | 'wood' | 'metal', see map.js floorSurfaceAt): a teammate's steps are quieter,
   // like CS, so the loud ones are the enemies
@@ -190,7 +191,7 @@ export class Sfx {
   pickup(pos) { this.play('pickup', pos); }
   beep(pos, hi = false) { this.play(hi ? 'beephi' : 'beep', pos, 1, { far: true, vary: 0 }); }
   keypad(pos) { const o = this.out(pos); for (let i = 0; i < 7; i++) this.play('key', null, 1, { dest: o, t: i * 0.3 + Math.random() * 0.06, vary: 0 }); }
-  defuse(pos) { this.play('defuse', pos); }
+  defuse(pos) { this.play('defuse', pos, 1, { far: true }); }   // (loud: the one sign that the defuse has begun)
   explosion(pos) { this.play('c4', pos, 1, { far: true, vary: 0 }); }
   roundSting(win) { this.play(win ? 'stingwin' : 'stinglose', null, 1, { vary: 0 }); }
   // a bullet into a wall / the floor near the listener ('stone' | 'sand' | 'wood' | 'metal'); at most one in 45 ms (shotguns)

@@ -1367,11 +1367,6 @@ export class Game {
     const canBuy = me.alive && buyLeft > 0 && (dm || this.inLab() || s.phase === 'freeze' || inBuyZone(me.team, this.body.x, this.body.z));
     hud.protect(me.alive ? me.im || 0 : 0, me.ie);
     let hint = '';
-    // once per plant, when the fuse hits 10 s: a short red banner for everyone (the clock keeps pulsing after it)
-    if (s.phase === 'live' && s.bomb && s.bomb.st === 'planted' && s.bomb.left <= 10 && !this.c4Warned) {
-      this.c4Warned = true;
-      this.hud.center('<span style="color:#ff5040">10 SECONDS!</span>', 1.5, this.time);
-    }
     if (!me.alive) hint = '';
     else if (s.phase === 'live' && me.c4 && site) hint = wid === 'c4' ? 'Hold LMB to plant the bomb' : 'You are in the bombsite — press 5 for C4';
     else if (s.phase === 'live' && me.c4 && wid === 'c4') hint = 'Move to a marked X to plant';
@@ -1497,11 +1492,15 @@ export class Game {
         else if (e.v === this.myId && e.a && e.a !== this.myId) { acc(this.dmgTaken, e.a); this.panelDirty = true; }
         if (e.dir) this.hitDir.set(e.v, e.dir); else this.hitDir.delete(e.v);   // (the last one is the killing one: the body falls with it)
         if ((e.k === 'knife' || e.k === 'he') && e.dir) { const q = this.players.get(e.v); if (q) this.blood([q.x, q.y + 1.15, q.z], e.dir); }   // (bullets bleed from their 'shot')
+        if (e.k === 'fire') {   // (5 ticks a second: every other one is heard, each body on its own)
+          const B = this.burnAt ||= new Map();
+          if (t - (B.get(e.v) ?? -9) > 0.36 || t < B.get(e.v)) { B.set(e.v, t); this.sfx.burning(e.v === this.myId ? null : this.posOf(e.v)); }
+        }
         if (e.v === this.myId) {
           hud.damageFlash(e.d, e.k === 'fire' ? 'fire' : 'hit');
           if (e.k === 'fall') { this.landDip = Math.max(this.landDip, Math.min(0.45, 0.12 + e.d / 120)); }   // hard landing: the view dips
           else if (e.part === 'head') this.sfx.headshot(null);
-          else if (e.k !== 'fire') this.sfx.hitFlesh(null);   // fire ticks 5x a second: the crackle is enough
+          else if (e.k !== 'fire') this.sfx.hitFlesh(null);   // (fire: above)
           const a = this.players.get(e.a);
           if (a && me && e.dir && e.a !== this.myId) { const rel = wrapAngle(Math.atan2(-(a.x - this.body.x), -(a.z - this.body.z)) - this.yaw); hud.damageDir(-rel); }
           // aim punch and tagging exactly as the sim applied them (the sim adds the same punch to my next shot)
@@ -1618,8 +1617,8 @@ export class Game {
       }
       case 'plant_start': this.sfx.keypad(mine ? null : this.posOf(e.id)); break;
       case 'planted': if (e.post) { const q = this.players.get(e.id); hud.chat(`<i style="color:#aaa">${escapeHtml(q ? q.name : '?')} planted the bomb after the round</i>`); break; }
-        this.planter = e.id; this.c4Warned = false; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.lastBombBeep = Infinity; break;
-      case 'defuse_start': this.sfx.defuse(mine ? null : this.posOf(e.id)); if (!mine && me && me.team === 'T') hud.center('<small>The bomb is being defused!</small>', 1.5, t); break;
+        this.planter = e.id; hud.center('<span style="color:#ff5040">THE BOMB HAS BEEN PLANTED</span>', 3, t); if (voice) say('The bomb has been planted'); this.lastBombBeep = Infinity; break;
+      case 'defuse_start': this.sfx.defuse(mine ? null : this.posOf(e.id)); break;
       case 'defused': this.defuser = e.id; hud.center('<span style="color:#7fb8ff">THE BOMB HAS BEEN DEFUSED</span>', 3, t); if (voice) say('The bomb has been defused'); break;
       case 'explode': {
         const p = new THREE.Vector3(e.x, e.y, e.z);

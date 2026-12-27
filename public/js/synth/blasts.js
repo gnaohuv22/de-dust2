@@ -132,6 +132,14 @@ R.fire = { len: 1.25, n: 5, loud: -14, out: { hp: 60, drive: 0 }, make(s) {
   flames(s, [[0, -50], [0.12, -8], [0.32, 0], [0.86, 0], [1.06, -8], [1.2, -70]], 0.5, s.rnd(0.85, 1.2));
   crackles(s, 0.10, 0.98, 14 + Math.floor(s.rnd(0, 5)), 1.3); s.grains('mech', { t: 0.1, dur: 0.95, n: 24, f: [2000, 7000], vol: 0.16, fall: 1, decay: 0 });
 } };
+// a body on fire: the flame slaps onto the clothes and sears, spitting; made anew every few ticks while it burns
+R.burn = { len: 0.62, n: 5, loud: -6, out: { hp: 110, drive: 0.6 }, make(s) {
+  const k = s.rnd(0.88, 1.14);
+  air(s, 'low', { pts: [[0, -30, 260 * k], [0.03, 0, 330 * k], [0.14, -7, 210 * k], [0.4, -24, 150], [0.58, -70, 130]], q: 0.7, vol: 2.4, rate: 14, depth: 7, drift: 0.3, hp: 80 });
+  air(s, 'body', { pts: [[0, -26, 900 * k], [0.035, 0, 1250 * k], [0.16, -5, 800 * k], [0.42, -20, 520], [0.6, -70, 420]], q: 0.7, vol: 1.2, rate: 22, depth: 8, drift: 0.35 });
+  air(s, 'tail', { pts: [[0, -18, 4200 * k], [0.05, 0, 5200 * k], [0.24, -4, 4400 * k], [0.46, -18, 3600], [0.61, -70, 3200]], q: 0.8, vol: 0.42, rate: 46, depth: 11, drift: 0.25 });
+  crackles(s, 0.02, 0.42, 8 + Math.floor(s.rnd(0, 4)), 1.2); s.grains('crack', { t: 0.02, dur: 0.46, n: 26, f: [2600, 8500], q: 1.6, len: [0.002, 0.008], vol: 0.5, fall: 1.2, decay: 2 });
+} };
 // Old: 2400 -> 1000 Hz for 0.95 s
 R.fizzle = { len: 1.22, n: 1, loud: -11, out: { hp: 80, drive: 0 }, make(s) {
   air(s, 'low', { pts: [[0, -6, 420], [0.05, 0, 380], [0.2, -8, 260], [0.5, -70, 160]], type: 'lowpass', vol: 1.8, rate: 14, depth: 7, drift: 0.3, hp: 70 });
@@ -154,7 +162,7 @@ R.key = { len: 0.17, n: 7, loud: -14, out: { hp: 200, drive: 0 }, make(s, v) {
   s.tone(l, { t: 0.006, dur: 0.085, f, type: 'square', vol: 0.20, attack: 0.003, linger: 0.8 }); s.noise('crack', { t: 0.105 + s.rnd(0, 0.01), dur: 0.010, f: 2400, q: 0.8, vol: 0.22 });
 } };
 // work on the bomb: cover pried open, wires cut, a screw turned. Old: a click every 0.35 s
-R.defuse = { len: 2.2, n: 1, loud: -15, out: { hp: 130, drive: 0 }, make(s) {
+R.defuse = { len: 2.2, n: 1, loud: -4, out: { hp: 130, drive: 0 }, make(s) {
   air(s, 'body', { pts: [[0, -14, 1500], [0.05, -4, 1800], [0.15, 0, 2600], [0.17, -70, 2600]], q: 0.9, vol: 0.45, rate: 95, depth: 13, drift: 0.25 }); snap(s, 0.17, 0.8, { rate: 0.75, parts: PLASTIC }); snap(s, 0.23, 0.25, { rate: 0.9, parts: PLASTIC });
   for (const [t, r] of [[0.58, 1], [0.95, 1.12]]) { air(s, 'body', { t: t - 0.06, pts: [[0, -20, 3000], [0.05, 0, 3600], [0.06, -70, 3600]], q: 1.2, vol: 0.12, rate: 80, depth: 9 }); snap(s, t, 0.62, { rate: r }); s.ring('mech', { t: t + 0.028, parts: STEEL, vol: 0.13, rate: r * 1.3 }); }
   for (let i = 0; i < 3; i++) for (let k = 0, x = 1.27 + i * 0.19; k < 8; k++, x += s.rnd(0.010, 0.013) + 0.0012 * (k - 3) ** 2) {   // three turns of a screw: rows of clicks, quickest in the middle
