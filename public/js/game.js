@@ -9,7 +9,8 @@ import { ViewModel } from './viewmodel.js';
 import { Effects, SMOKE_FULL } from './effects.js';
 import { Volumetrics } from './volumetrics.js';
 import { Sfx, say } from './audio.js';
-import { Hud, XH_DEFAULT, gearText } from './hud.js';
+import { Hud, XH_DEFAULT } from './hud.js';
+import { NameTags } from './nametags.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, viewJolt, joltFirst } from '../shared/weapons.js';
@@ -18,7 +19,7 @@ import { Lab } from './lab.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface, SPAWNS } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
 import { BODY, MOVE } from '../shared/body.js';
-import { PICKUP_RADIUS } from '../shared/sim.js';
+import { dropYaw } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
 
 const DEG = Math.PI / 180;
@@ -70,12 +71,14 @@ function roomReverb(pos) {
 }
 
 export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, fov: 106, aspect: 'native', vmFov: 62, vol: 0.5, voice: true, name: '',
-  quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60' },
+  quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60', fullscreen: true },
   JSON.parse(localStorage.getItem('csd2settings') || '{}'));
 delete settings.shadows;   // replaced by the graphics quality presets
 // crosshair settings (older saves only stored a colour in `ch`)
 settings.xh = { ...XH_DEFAULT, ...(settings.ch ? { color: settings.ch } : {}), ...(settings.xh || {}) };
 delete settings.ch;
+// the keys the page takes from the browser in full screen (not Tab nor the Windows key: Alt+Tab keeps working)
+const HELD_KEYS = ['Escape', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(c => 'Key' + c), ...'0123456789'.split('').map(c => 'Digit' + c)];
 export const saveSettings = () => localStorage.setItem('csd2settings', JSON.stringify(settings));
 
 // Graphics presets. shadows: 'dynamic' = soft sun shadows redrawn shadowHz times a second (players cast a simplified
@@ -192,7 +195,7 @@ export class Game {
     const vmGuns = new THREE.Group(), tp = new THREE.Group();
     // every gun, first- and third-person (~0.4 s on a desktop): building them later, mid-round, is what made the first rounds stutter
     for (const id of [...WARM_NOW, ...WARM_IDLE]) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
-    const pms = ['T', 'CT'].map((team) => { const pm = new PlayerModel(team, '', false); pm.setWeapon('ak47'); tp.add(pm.root); return pm; });   // the characters
+    const pms = ['T', 'CT'].map((team) => { const pm = new PlayerModel(team, ''); pm.setWeapon('ak47'); tp.add(pm.root); return pm; });   // the characters
     try { sets.push(r.compile(this.scene, this.camera)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(tp, this.camera, this.scene)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(vmGuns, this.vm.camera, this.vm.scene)); } catch (e) { console.warn(e); }
@@ -290,6 +293,7 @@ export class Game {
     on(this.canvas, 'mousedown', (e) => {
       this.sfx.resume();
       if (document.pointerLockElement !== this.canvas) { if (!this.ui || this.ui === 'pause') this.lock(); return; }
+      this.holdKeys();   // (full screen left while the mouse stayed locked)
       this.mouseButton(e.button);
     });
     on(window, 'mouseup', (e) => this.mouseUp(e.button));
@@ -300,8 +304,13 @@ export class Game {
     on(window, 'wheel', (e) => {
       if (document.pointerLockElement !== this.canvas) return;
       if (this.inspector.on) { this.inspector.wheel(e.deltaY); return; }
+      const board = document.getElementById('sbPanel');   // a leaderboard taller than the window (a big Deathmatch): the wheel scrolls it
+      if (!this.sbEl.classList.contains('hidden') && board.scrollHeight > board.clientHeight) { board.scrollTop += Math.sign(e.deltaY) * 75; return; }
       this.cycleSlot(e.deltaY > 0 ? 1 : -1);
     }, { passive: true });
+    // Ctrl is crouch: no browser shortcut may fire during a match (Ctrl+S / D / R / W…), nor Ctrl+wheel zoom. Text boxes keep copy and paste.
+    on(window, 'keydown', (e) => { if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || !e.target.matches?.('input[type=number], input[type=text]'))) e.preventDefault(); }, true);
+    on(window, 'wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false, capture: true });
     on(window, 'keydown', (e) => this.keyDown(e));
     on(window, 'keyup', (e) => this.keyUp(e));
     on(window, 'beforeunload', (e) => { if (this.running) { e.preventDefault(); e.returnValue = ''; } });
@@ -365,9 +374,12 @@ export class Game {
     const now = performance.now();
     // the browser already spent this Esc on releasing the pointer lock (pointerlockchange handled it)
     if (now - this.lockLostAt < ESC_DEBOUNCE) return;
-    // still locked: the browser is about to release it and pointerlockchange will open the menu
-    if (document.pointerLockElement === this.canvas) return;
-    this.escAt = now;
+    // still locked: the browser is about to release it and pointerlockchange will open the menu; in full screen the
+    // page holds Esc (holdKeys), so it releases the mouse itself
+    const locked = document.pointerLockElement === this.canvas;
+    if (locked && !(this.held && document.fullscreenElement)) return;
+    this.escAt = now;   // (before the release: its pointerlockchange must not open the menu a second time)
+    if (locked) document.exitPointerLock();
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     if (this.ui === 'chat') this.closeChat();
     else if (this.ui) this.resume();   // pause (any tab: match / crosshair / settings) or buy menu
@@ -381,8 +393,6 @@ export class Game {
     if (e.code === 'Escape') { this.escKey(e); return; }
     if (this.ui === 'chat') return;
     if (e.target.matches && e.target.matches('input[type=number], input[type=text]')) return;   // typing in a settings box
-    // crouching with Ctrl must not trigger browser shortcuts (Ctrl+D/S/A…)
-    if (e.ctrlKey && document.pointerLockElement === this.canvas) e.preventDefault();
     if (['Tab', 'Space', 'KeyB', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'KeyQ', 'KeyR', 'KeyG', 'KeyE', 'KeyY', 'KeyM', 'KeyF', 'KeyN', 'F2'].includes(e.code)) e.preventDefault();
     if (e.code === 'Tab') { document.getElementById('scoreboard').classList.remove('hidden'); return; }
     if (e.code === 'KeyB' && (!this.ui || this.ui === 'buy')) { this.ui === 'buy' ? this.resume() : this.openBuy(); return; }
@@ -418,6 +428,20 @@ export class Game {
       const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
       if (p && p.catch) p.catch(() => { try { const q = this.canvas.requestPointerLock(); if (q && q.catch) q.catch(() => {}); } catch { /* no gesture */ } });
     } catch { /* pointer lock unavailable */ }
+    this.holdKeys();
+  }
+  // Ctrl+W closes the tab, and a page gets that key only in full screen with the keyboard locked (Chrome / Edge on localhost
+  // or https; elsewhere the "leave site?" question is all there is). Esc is held too, so pausing stays in full screen.
+  holdKeys() {
+    const kb = navigator.keyboard;
+    if (!kb?.lock) return;
+    if (!settings.fullscreen) {
+      if (this.held) { this.held = false; kb.unlock(); document.exitFullscreen?.().catch(() => {}); }
+      return;
+    }
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});   // (needs a click or a key)
+    this.held = true;
+    kb.lock(HELD_KEYS).catch(() => {});
   }
   openPause() {
     this.ui = 'pause';
@@ -439,6 +463,7 @@ export class Game {
     this.fireHeld = false;
     this.hud.buySelect(-1);
     this.hud.setRefundMode(false);
+    this.hud.infoId = null;
   }
   // CS-style number keys in the buy menu: first a category, then an item; 0 / Backspace goes back
   // (Esc closes the whole menu, see escKey)
@@ -456,45 +481,27 @@ export class Game {
     } else if (e.code === 'KeyR' && !e.repeat) { e.preventDefault(); this.rebuy(); }
     else if (e.code === 'KeyJ' && !e.repeat) { e.preventDefault(); this.requestDrop(); }
   }
-  // the gun the sim's pick-up would take: the nearest within reach (sim.updatePickups), not reserved for someone else
-  nearDrop() {
-    const s = this.snap, b = this.body;
-    let best = null, bd = Infinity;
-    for (const d of s.drops) {
-      if (d.kind !== 'gun' || d.ft || (d.f && d.f !== this.myId) || Math.abs(d.y - b.y) > 1.5) continue;
-      const dist = Math.hypot(d.x - b.x, d.z - b.z);
-      if (dist <= PICKUP_RADIUS && dist < bd) { bd = dist; best = d; }
-    }
-    return best;
-  }
-  // floating labels over the guns on the floor near me (name, ammo, who it is for), in sight only
-  updateDropTags(cam) {
-    const box = this.dropTagBox || (this.dropTagBox = document.getElementById('dropTags'));
-    if (!box) return;
-    const s = this.snap, me = this.me, pool = this.dropTagPool || (this.dropTagPool = []);
-    let n = 0;
-    if (s && me && me.alive && !this.ui) {
-      const e = cam.position, w = window.innerWidth, h = window.innerHeight, v = this.tmpTag || (this.tmpTag = new THREE.Vector3());
-      const names = new Map(s.players.map(p => [p.id, p.name]));
-      for (const d of s.drops) {
-        if ((d.kind !== 'gun' && d.kind !== 'kit') || d.ft || n >= 8) continue;
-        const dx = d.x - e.x, dy = d.y + 0.25 - e.y, dz = d.z - e.z, dist = Math.hypot(dx, dy, dz);
-        if (dist > 7 || dist < 0.3) continue;
-        v.set(d.x, d.y + 0.25, d.z).project(cam);
-        if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
-        if (raycast(e.x, e.y, e.z, dx / dist, dy / dist, dz / dist, dist - 0.2)) continue;
-        let el = pool[n];
-        if (!el) { el = document.createElement('div'); el.className = 'dropTag'; box.appendChild(el); pool[n] = el; }
-        const W = WEAPONS[d.w];
-        const who = d.f ? (d.f === this.myId ? '<em class="mine">for you</em>' : `<em>for ${escapeHtml(names.get(d.f) || '?')}</em>`) : '';
-        const html = `${escapeHtml(d.kind === 'kit' ? 'Defuse Kit' : W ? W.name : d.w)}${d.mag != null && W && W.slot <= 2 ? ` <small>${d.mag}/${d.res}</small>` : ''}${who}`;
-        if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
-        el.style.transform = `translate(${((v.x + 1) / 2 * w).toFixed(0)}px, ${((1 - v.y) / 2 * h).toFixed(0)}px) translate(-50%, -100%)`;
-        el.style.opacity = String(Math.min(1, (7 - dist) / 2));
-        el.hidden = false; n++;
+  // over the teammates' heads (nametags.js); nobody is a teammate in Deathmatch
+  updateNameTags(cam) {
+    const tags = this.nameTags || (this.nameTags = new NameTags(document.getElementById('nameTags')));
+    tags.begin();
+    const s = this.snap, me = this.me;
+    if (s && me && !this.dm()) {
+      const w = window.innerWidth, h = window.innerHeight, v = this.tmpName || (this.tmpName = new THREE.Vector3());
+      const zoom = Math.tan(cam.fov * DEG / 2) / 0.74;
+      for (const p of s.players) {
+        const m = p.team === me.team && p.id !== this.myId && p.alive ? this.models.get(p.id) : null;
+        if (!m || !m.root.visible) continue;
+        const d = m.root.position.distanceTo(cam.position);
+        v.copy(m.root.position); v.y += 2.04 * BODY;
+        v.applyMatrix4(cam.matrixWorldInverse);
+        if (v.z > -0.2) continue;   // behind the eyes
+        v.applyMatrix4(cam.projectionMatrix);
+        if (Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.3) continue;
+        tags.show(p, (v.x + 1) / 2 * w, (1 - v.y) / 2 * h, d * zoom);
       }
     }
-    for (let i = n; i < pool.length; i++) pool[i].hidden = true;
+    tags.end();
   }
   // ask the team for a primary (sim.requestDrop): the gun is the last primary I bought, else the team rifle
   requestDrop() {
@@ -640,7 +647,7 @@ export class Game {
     const vol = Q.vol && Volumetrics.able(r);
     if (!vol) this.fx.setVolumetrics(null);
     else {
-      if (!this.fx.vol) this.fx.setVolumetrics(new Volumetrics(r, this.scene, this.fx.scene, sun, { still: this.staticObjs, bodies: () => [...this.models.values()].map(m => m.root), extras: () => { const a = []; for (const m of this.models.values()) if (m.label) a.push(m.label); for (const b of this.lab?.boards.values() || []) a.push(b.s); return a; } }));
+      if (!this.fx.vol) this.fx.setVolumetrics(new Volumetrics(r, this.scene, this.fx.scene, sun, { still: this.staticObjs, bodies: () => [...this.models.values()].map(m => m.root), extras: () => { const a = []; for (const b of this.lab?.boards.values() || []) a.push(b.s); return a; } }));
       this.fx.vol.setQuality(...Q.vol);
     }
     this.scene.traverse(o => {
@@ -785,7 +792,6 @@ export class Game {
     }
     if (this.smokeK > 0 && !insp) {
       this.smokeQuad.material.opacity = this.smokeK; r.render(this.smokeQuad, this.smokeCam);
-      for (const m of this.models.values()) if (m.label && m.label.visible && m.root.visible) r.render(m.label, this.camera);
     }
     // flashbang afterimage: grab this frame while the drawing buffer is still valid
     if (this.captureFlash) {
@@ -975,7 +981,7 @@ export class Game {
       let m = this.models.get(p.id);
       if (!m || m.team !== p.team) {
         if (m) { this.scene.remove(m.root); m.dispose(); }
-        m = new PlayerModel(p.team, p.name, p.team === me.team && p.id !== this.myId && !this.dm());
+        m = new PlayerModel(p.team, p.name);
         m.root.position.set(p.x, p.y, p.z);
         this.models.set(p.id, m); this.scene.add(m.root);
         m.stepAcc = 0;
@@ -1008,7 +1014,6 @@ export class Game {
       if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
       m.setWeapon(p.w); m.setSafe(p.alive && p.im > 0);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, dry: !!p.re, shells: p.rn, primed: p.pr, hp: p.hp });
-      if (m.label && p.team === me.team && !this.dm()) { m.setInfo(gearText(p), p.alive ? p.hp : 0); m.sizeLabel(m.root.position.distanceTo(this.camera.position), Math.tan(this.camera.fov * DEG / 2) / 0.74); }
       if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
         m.stepAcc += speed * dt;
         if (m.stepAcc > STRIDE) { m.stepAcc %= STRIDE; this.sfx.step([p.x, p.y + 0.1, p.z], 0.55, floorSurfaceAt(p.x, p.z, p.y), p.team === me.team); }
@@ -1023,19 +1028,28 @@ export class Game {
       let mesh = this.dropMeshes.get(d.id);
       if (!mesh) {
         mesh = gunInstance(d.w);
-        const yaw = Math.random() * 6.28, roll = d.kind === 'gun' ? Math.PI / 2 : 0;   // guns lie on their side, the C4 and the kit flat
-        mesh.rotation.set(0, yaw, roll);
-        if (d.ft) mesh.userData.fly = { t: Math.max(0, s.time - d.t0), T: d.ft, x: d.fx, y: d.fy, z: d.fz, yaw, roll };
+        if (d.kind === 'nade') mesh.scale.setScalar(1.3);   // (as big as in flight: easier to spot)
+        const b = this.dropBox(d.w);
+        mesh.userData.mid = (b.min.z + b.max.z) / 2 * mesh.scale.z;   // its middle lies on (x, z), where the sim aims E
         this.scene.add(mesh); this.dropMeshes.set(d.id, mesh);
       }
-      const rest = d.y + (d.kind === 'c4' ? 0.04 : d.kind === 'kit' ? 0.025 : 0.05), F = mesh.userData.fly;
-      if (!F) { mesh.position.set(d.x, rest, d.z); continue; }
-      // thrown from the hands: an arc to the resting spot with one tumble, ending in the resting pose
+      const U = mesh.userData;
+      if (U.x !== d.x || U.z !== d.z || (d.ft && U.t0 !== d.t0)) {   // new on the floor, or thrown again by an HE
+        U.x = d.x; U.z = d.z; U.t0 = d.ft ? d.t0 : U.t0;
+        const yaw = dropYaw(d.id), roll = d.kind === 'gun' || d.kind === 'nade' ? Math.PI / 2 : 0;   // guns and grenades lie on their side, the C4 and the kit flat
+        U.yaw = yaw; mesh.rotation.set(0, yaw, roll);
+        U.lie = d.kind === 'gun' ? this.dropLie(d, yaw) : null;
+        U.fly = d.ft ? { t: Math.max(0, s.time - d.t0), T: d.ft, x: d.fx, y: d.fy, z: d.fz, yaw, roll } : null;
+      }
+      const lie = U.lie, rest = d.y + (d.kind === 'c4' ? 0.04 : d.kind === 'kit' ? 0.025 : d.kind === 'nade' ? 0.045 : 0.05) + (lie ? lie.up : 0), F = U.fly;
+      const put = (x, y, z, yaw) => mesh.position.set(x - Math.sin(yaw) * U.mid, y, z - Math.cos(yaw) * U.mid);
+      if (!F) { put(d.x, rest, d.z, U.yaw); if (lie && lie.tilt) { mesh.quaternion.premultiply(lie.tilt); lie.tilt = null; } continue; }
+      // thrown (from the hands, or by a blast): an arc to the resting spot with one tumble, ending in the resting pose
       F.t += dt;
       const k = Math.min(1, F.t / F.T), u = 1 - k;
-      mesh.position.set(F.x + (d.x - F.x) * k, F.y + (rest - F.y) * k + PHYS.gravity * F.T * F.T / 2 * k * u, F.z + (d.z - F.z) * k);
+      put(F.x + (d.x - F.x) * k, F.y + (rest - F.y) * k + PHYS.gravity * F.T * F.T / 2 * k * u, F.z + (d.z - F.z) * k, F.yaw + u * 3);
       mesh.rotation.set(u * Math.PI * 2, F.yaw + u * 3, F.roll);
-      if (k >= 1) mesh.userData.fly = null;
+      if (k >= 1) U.fly = null;
     }
     for (const [id, m] of this.dropMeshes) if (!dseen.has(id)) { this.scene.remove(m); this.dropMeshes.delete(id); }
 
@@ -1203,13 +1217,13 @@ export class Game {
           else cam.position.set(target.x, target.y + this.specEye, target.z);
           cam.rotation.set(this.specPitch + this.jolt[0] * DEG, yaw - this.jolt[1] * DEG, this.jolt[2] * DEG);
         }
-        this.hud.spectate(`Spectating ${target.name}  ·  ${target.hp} HP  ·  ${tname}  ·  LMB / RMB: next player  ·  V: ${this.specChase ? 'first-person' : 'chase'} view`);
+        this.hud.spectate(`Spectating ${target.name}  ·  ${target.hp} HP  ·  ${tname}`);
       } else if (moveOn && this.siteBomb()) {
         this.siteCamera(cam, this.snap.bomb); onSite = true;
         this.hud.spectate(`Bombsite ${this.snap.bomb.site}${this.snap.bomb.st === 'planted' ? '  ·  C4 planted' : ''}`);
       } else {
         this.deathCamera(cam, since);
-        this.hud.spectate(this.dm() || this.inLab() ? 'Respawning…' : since < DEATH_LOCK || !this.snap.round ? null : this.specCandidates().length ? 'LMB: spectate your team' : this.siteBomb() ? 'LMB: watch the bombsite' : 'No one to spectate');
+        this.hud.spectate(this.dm() || this.inLab() ? 'Respawning…' : since < DEATH_LOCK || !this.snap.round ? null : this.specCandidates().length || this.siteBomb() ? null : 'No one to spectate');
       }
     }
     // the line from my body towards the shooter, while the camera is on the body
@@ -1238,7 +1252,7 @@ export class Game {
     cam.updateMatrixWorld();
     const fwd = this.tmpV.set(0, 0, -1).applyQuaternion(cam.quaternion);
     this.sfx.setListener(cam.position, fwd);
-    this.updateDropTags(cam);
+    this.updateNameTags(cam);
     this.lab.update(cam);
     // view model
     if (me.alive) {
@@ -1328,7 +1342,7 @@ export class Game {
     else if (this.panelUntil && t >= this.panelUntil) { this.panelUntil = 0; hud.deathPanel(null); }
     // dead: the HUD shows the watched player (spectating): their health, armour, weapons and ammo; the money stays mine
     const sp = !me.alive && this.rvT && this.rvT.alive ? this.rvT : null;
-    if (sp) hud.vitals(sp.team === me.team ? sp : { ...sp, money: me.money }, s, t, { slot: sp.slot, wid: sp.w, nade: sp.ng, burst: !!sp.fm }, true);
+    if (sp) hud.vitals(sp.team === me.team ? sp : { ...sp, money: me.money }, s, t, { slot: sp.slot, wid: sp.w, nade: sp.ng, burst: !!sp.fm }, true, this.myId);
     else hud.vitals(me, s, t, { slot: this.slot, wid, nade: this.nadeSel, burst });
     const scoped = this.scopeLevel > 0;
     // current inaccuracy in screen pixels (crosshair spread, scope blur); a burst-mode Glock opens it up
@@ -1368,19 +1382,7 @@ export class Game {
     hud.protect(me.alive ? me.im || 0 : 0, me.ie);
     let hint = '';
     if (!me.alive) hint = '';
-    else if (s.phase === 'live' && me.c4 && site) hint = wid === 'c4' ? 'Hold LMB to plant the bomb' : 'You are in the bombsite — press 5 for C4';
-    else if (s.phase === 'live' && me.c4 && wid === 'c4') hint = 'Move to a marked X to plant';
-    // (no defuse / blast-distance helpers: "Hold E to defuse", "Not enough time to defuse", "Get clear of the bomb")
-    else if (canBuy) hint = this.inLab() ? (this.nearDrop() ? 'E: pick up · ' : '') + 'N: bots and dummies · B: buy' : 'Press B to buy';   // (the buy timer lives in the shop)
-    else {
-      const d = this.nearDrop();
-      if (d) {
-        const W = WEAPONS[d.w], held = me['i' + W.slot];
-        hint = held ? `Press E to swap your ${WEAPONS[held[0]]?.name || 'gun'} for the ${W.name}${d.mag != null ? ` (${d.mag}/${d.res})` : ''}` : `Press E to pick up the ${W.name}`;
-      }
-    }
-    if (s.phase === 'freeze' && me.alive) hint = 'Press B to buy';
-    if (canBuy && !dm && !this.inLab() && me.alive && !me.i1 && me.money < 2700) hint += ' · J to ask for a drop';
+    else if (this.inLab() && canBuy) hint = 'N: bots and dummies · B: buy';
     if (document.pointerLockElement !== this.canvas && !this.ui) hint = 'Click to play';
     hud.hint(hint);
     if (me.pl >= 0) hud.progress('Planting the bomb…', me.pl);
@@ -1409,6 +1411,22 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ events
+  // how a dropped gun lies on uneven ground (stairs, a ramp): like a stick, on the two highest points either side of its middle
+  dropBox(w) {
+    let b = (this.gunEnds ||= new Map()).get(w);
+    if (!b) this.gunEnds.set(w, b = new THREE.Box3().setFromObject(gunInstance(w)));
+    return b;
+  }
+  dropLie(d, yaw) {
+    const b = this.dropBox(d.w), c = (b.min.z + b.max.z) / 2;
+    const dx = Math.sin(yaw), dz = Math.cos(yaw), P = [];   // (its long axis, local z, on the ground)
+    for (let i = 0; i <= 16; i++) { const s = b.min.z + (b.max.z - b.min.z) * i / 16, g = groundAt(d.x + dx * (s - c), d.z + dz * (s - c), 0.001, d.y + 0.2); if (Math.abs(g - d.y) < 0.66) P.push([s, g - d.y]); }
+    if (P.length < 2 || P.every(q => Math.abs(q[1]) < 0.02)) return { up: 0, tilt: null };
+    let m = 0, up = 0, top = -Infinity;
+    for (const A of P) for (const B of P) if (A[0] <= c && B[0] > c) { const k = (B[1] - A[1]) / (B[0] - A[0]), h = A[1] + k * (c - A[0]); if (h > top + 1e-6) { top = h; m = k; up = h - k * c; } }
+    if (top === -Infinity) return { up: 0, tilt: null };
+    return { up, tilt: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(-dz, 0, dx), Math.atan(m)) };
+  }
   posOf(id) { const p = this.players.get(id); return p ? [p.x, p.y + PHYS.eyeStand, p.z] : null; }
   onEvent(e) {
     const me = this.me, t = this.time, hud = this.hud, mine = e.id === this.myId;
@@ -1527,7 +1545,7 @@ export class Game {
         if (dir && vp) this.blood([vp.x, vp.y + (e.hs ? 1.6 : 1.1), vp.z], dir, true);
         if (e.v === this.myId) {
           const by = e.k && e.k !== e.v ? kp : null;
-          const text = by ? `Killed by <span class="${by.team}">${escapeHtml(by.name)}</span> · ${WEAPONS[e.w]?.name || e.w}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}` : e.w === 'fall' ? 'You fell to your death' : 'You died';
+          const text = by ? `Killed by <span class="${by.team}">${escapeHtml(by.name)}</span> · ${WEAPONS[e.w]?.name || e.w}${e.ns ? ' · no scope' : ''}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}` : e.w === 'fall' ? 'You fell to your death' : 'You died';
           // where it came from: against the flight of the bullet; the line runs a few metres that way
           const info = this.deathInfo = { id: by ? e.k : 0, text, from: null, pos: this.camera.position.clone(), quat: this.camera.quaternion.clone() };
           if (flat) {
@@ -1538,7 +1556,7 @@ export class Game {
           this.panelDirty = true; this.panelUntil = 0; this.specPicked = false;
           this.deathT = t; this.specId = 0; this.specChase = false; this.fireHeld = false; this.altHeld = false; this.scopeLevel = 0; this.flashDur = 0;
           const k = this.players.get(e.k);
-          hud.center(k && e.k !== e.v ? `Killed by <span style="color:${k.team === 'T' ? '#f0c060' : '#7fb8ff'}">${escapeHtml(k.name)}</span><small>${WEAPONS[e.w]?.name || e.w}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}</small>` : e.w === 'fall' ? 'You fell to your death' : 'You died', 3, t);
+          hud.center(k && e.k !== e.v ? `Killed by <span style="color:${k.team === 'T' ? '#f0c060' : '#7fb8ff'}">${escapeHtml(k.name)}</span><small>${WEAPONS[e.w]?.name || e.w}${e.ns ? ' · no scope' : ''}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}</small>` : e.w === 'fall' ? 'You fell to your death' : 'You died', 3, t);
         }
         break;
       }
@@ -1594,8 +1612,8 @@ export class Game {
         }
         break;
       case 'lab': if (mine) hud.notice(e.text, t); break;
-      case 'match_start': this.newStreak(); if (this.inLab()) break; this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED<small>de_dust2 · first to ' + (Math.floor((this.snap?.maxRounds || 16) / 2) + 1) + ' rounds</small>', 3, t); break;
-      case 'round_start': this.newStreak(); this.hitDir.clear(); if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(this.inLab() ? 'PRACTICE RANGE<small>N: place bots and dummies · B: buy, everything is free</small>' : this.dm() ? `DEATHMATCH · PHASE 1: PISTOLS<small>Everyone is an enemy · everything free · press B to buy (15 s after each spawn)</small>` : `ROUND ${e.round}<small>Buy time — press B</small>`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
+      case 'match_start': this.newStreak(); if (this.inLab()) break; this.sbStats.clear(); this.lastAliveRound = 0; hud.center('MATCH STARTED', 3, t); break;
+      case 'round_start': this.newStreak(); this.hitDir.clear(); if (this.roundBuys && this.roundBuys.length) this.lastBuys = this.roundBuys; this.roundBuys = []; this.dmgGiven.clear(); this.dmgTaken.clear(); this.dmgOn.clear(); this.roundKills.clear(); this.planter = this.defuser = 0; if (!(t < this.bannerUntil)) hud.center(this.inLab() ? 'PRACTICE RANGE' : this.dm() ? 'DEATHMATCH' : `ROUND ${e.round}`, 3, t); this.fx.clearHoles(); this.rezoom = 0; break;
       case 'live': if (this.inLab()) break; hud.center('GO GO GO!', 1.5, t); if (voice) say('Go go go'); break;
       case 'round_end': {
         if (this.snap) this.lastAliveRound = this.snap.round;   // no "last one alive" over the win banner (the C4 blast kills come after round_end)
@@ -1637,7 +1655,7 @@ export class Game {
         break;
       }
       case 'dmphase':
-        hud.center(`PHASE ${e.n + 1}: ${escapeHtml(e.name.toUpperCase())}<small>Unlocked: ${escapeHtml(e.note)} · press B to buy (15 s)</small>`, 4, t);
+        hud.center(`PHASE ${e.n + 1}: ${escapeHtml(e.name.toUpperCase())}<small>${escapeHtml(e.note)}</small>`, 4, t);
         this.bannerUntil = t + 4;
         if (voice) say(e.name);
         break;
@@ -1680,10 +1698,15 @@ export class Game {
   sbStat(id) { let r = this.sbStats.get(id); if (!r) this.sbStats.set(id, r = { a: 0, mvp: 0 }); return r; }
   countKill(e) {
     const team = (id) => this.players.get(id)?.team;
-    const vt = team(e.v), dmg = this.dmgOn.get(e.v);
-    if (dmg) for (const [id, d] of dmg) if (id !== e.k && d >= 41 && team(id) && team(id) !== vt) this.sbStat(id).a++;
+    const vt = team(e.v), dmg = this.dmgOn.get(e.v), dm = this.dm(), foe = (id) => !!team(id) && id !== e.v && (dm || team(id) !== vt);
+    if (dmg) for (const [id, d] of dmg) if (id !== e.k && d >= 41 && foe(id)) this.sbStat(id).a++;
+    if (e.k && foe(e.k)) {
+      const r = this.sbStat(e.k); r.run = (r.run || 0) + 1;
+      if (WEAPONS[e.w] || e.w === 'knife') { r.wk ||= {}; r.wk[e.w] = (r.wk[e.w] || 0) + 1; }
+    }
+    this.sbStat(e.v).run = 0;
     this.dmgOn.delete(e.v);
-    if (e.k && e.k !== e.v && team(e.k) !== vt) this.roundKills.set(e.k, (this.roundKills.get(e.k) || 0) + 1);
+    if (e.k && foe(e.k)) this.roundKills.set(e.k, (this.roundKills.get(e.k) || 0) + 1);
   }
   // a shot at my end: the bullet passing my head, and the wall or floor it hits near me; for my own sniper rifle also the empty case
   bulletSounds(e, own) {
@@ -1743,7 +1766,9 @@ export class Game {
     this.running = false;
     for (const u of this.unbind || []) u();
     this.conn.close();
+    navigator.keyboard?.unlock?.();   // (the menu keeps the browser's keys)
     this.hud.show(false);
+    document.getElementById('nameTags').replaceChildren();   // (the next match starts with none)
     this.hud.deathPanel(null); this.hud.deathArrow(null);
     this.closeUi();
     document.getElementById('scoreboard').classList.add('hidden');

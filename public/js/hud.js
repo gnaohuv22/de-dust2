@@ -2,6 +2,7 @@
 // canvas crosshair (customisable), sniper scope overlay, flash / smoke screen overlays.
 import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed, spareAmmo, accurateRange } from '../shared/weapons.js';
 import { makeRadarCanvas } from './world.js';
+import { iconHtml } from './icons.js';
 import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
 
@@ -25,34 +26,60 @@ const kcSvg = (d, c) => `<svg viewBox="0 0 24 24"${c ? ` class="${c}"` : ''}>${d
 const KF_SIGN = {
   bl: ['killer was flashed', '<path fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" d="M2 12.500C4.500 8 8 6 12 6s7.500 2 10 6.500C19.500 17 16 19 12 19S4.500 17 2 12.500z"/><circle cx="12" cy="12.500" r="3.200"/><path stroke="#000" stroke-width="5" d="M4.500 21.500l15-18"/><path stroke="currentColor" stroke-width="2.400" stroke-linecap="round" d="M4.500 21.500l15-18"/>'],
   air: ['in the air', '<path d="M23.500 2C16 1.500 7 2.500.5 8c4.500 1 9 .7 13-.8C10.500 9.700 7 11.200 3 12c3.700 1.500 8 1.200 11.800-.8C12.600 13.700 10 15.400 6.800 16.500c3.300 1 7 .4 10-1.800-1.200 2.500-2.800 4.500-5.300 6.300C18.500 20 23.500 13 23.500 2z"/>'],
+  ns: ['no scope', '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2.200"/><path fill="none" stroke="currentColor" stroke-width="1.900" d="M12 .8v8M12 15.200v8M.8 12h8M15.200 12h8"/><path stroke="#000" stroke-width="5" d="M3.500 20.500l17-17"/><path stroke="currentColor" stroke-width="2.400" stroke-linecap="round" d="M3.500 20.500l17-17"/>'],
   sm: ['through smoke', '<circle cx="6" cy="15.500" r="4.800"/><circle cx="11" cy="8.500" r="5.500"/><circle cx="17.500" cy="11" r="4.500"/><circle cx="18.500" cy="16.500" r="4.200"/><circle cx="12" cy="16.500" r="5"/><path fill="none" stroke="#000" stroke-width="1.700" stroke-linecap="round" d="M8 9.500a3.200 3.200 0 1 1 4.500 2.500M14.500 17.500a3 3 0 1 1 3.500-3M4.500 16.500a2.300 2.300 0 1 1 3.500 1.500"/>'],
   wb: ['through a wall', '<path d="M4.500 1h6.700v4H4.500zM12.800 1h6.700v4h-6.700zM4.500 6.500h3v2.700h-3zM9 6.500h6.500v2.700H9zM17 6.500h2.500v2.700H17zM4.500 16.300h3v1.700h-3zM9 16.300h6.500v1.700H9zM17 16.300h2.500v1.700H17zM4.500 19.500h6.700v3.500H4.500zM12.800 19.500h6.700v3.500h-6.700z"/><path d="M0 11.600h18V9.300l6 3.400-6 3.400v-2.300H0z"/>'],
   hs: ['headshot', KC_HEAD],
 };
+// Deathmatch standing: the most kills first, ties by the fewer deaths (as sim.dmEnd picks the winner)
+const dmRank = (players) => [...players].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || a.id - b.id);
+// scoreboard, round history: how a round was won (24 x 24)
+const ROUND_WHY = {
+  elim: ['the enemy team eliminated', KC_HEAD],
+  bomb: ['the bomb went off', '<path d="M12 1l2.200 6 5.800-3-2 6.200 5.500 2.300-5.700 2 2.700 6-6-2.700L12 23l-2.300-5.400-6.200 2.900 2.900-6.200L1 12.200l5.600-2.200L4 4l5.900 3z"/>'],
+  defuse: ['the bomb defused', '<path d="M5 1.500l4 1 4 9.500 1.500-1.500L18 2.500l3 1-3 9.500-3 2.500 4 6-3.500 2.500-4-7.500-4 7.500L4 21.500l4.500-7L7 12z"/>'],
+  time: ['time ran out', '<path fill-rule="evenodd" d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm-1.300 4v7l5.200 3.200 1.400-2.200-4-2.400V6z"/>'],
+};
+const TEAM_NAME = { CT: 'Counter-Terrorists', T: 'Terrorists' };
+// one column per round, a team's row has a sign in the rounds it won (in the colour of the side it then played); gaps
+// where the sides swap and where overtime starts
+function roundHistory(snap, order) {
+  const hist = snap.hist || [], len = snap.maxRounds, ot = snap.otLen || 6, n = Math.max(len + (snap.ot || 0) * ot, hist.length);
+  const gapAfter = (r) => r < len ? r === Math.floor(len / 2) : (r - len) % Math.floor(ot / 2) === 0;
+  let cols = '';
+  for (let r = 1; r <= n; r++) {
+    const h = hist[r - 1], sign = (t) => h && h[0] === t ? `<svg class="${h[1]}" viewBox="0 0 24 24">${ROUND_WHY[h[2]][1]}</svg>` : '';
+    const tip = h ? ` title="Round ${r} · ${TEAM_NAME[h[1]]} · ${ROUND_WHY[h[2]][0]}"` : '';
+    cols += `<div class="${r === snap.round && !h ? 'now' : ''}${r < n && gapAfter(r) ? ' gap' : ''}"${tip}><span>${sign(order[0])}</span><em>${r}</em><span>${sign(order[1])}</span></div>`;
+  }
+  return `<div class="sbHist">${cols}</div>`;
+}
+// what a player carries, as icons: main gun and pistol, grenades, then bomb, kit and armour
+function loadout(p) {
+  const name = (id) => esc(WEAPONS[id]?.name || id);
+  const guns = [p.i1, p.i2].map((w, i) => w ? iconHtml(w[0], i ? 13 : 17, i && p.i1 ? '#9c9584' : '#eee7d6', name(w[0])) : '').join('');
+  let nades = '';
+  if (p.g) for (const id of GRENADES) for (let i = 0; i < (p.g[id] || 0); i++) nades += iconHtml(id, 15, NADE_COLOR[id], name(id));
+  const gear = (p.c4 ? iconHtml('c4', 15, '#ff6a4a', 'carrying the bomb') : '') + (p.defuser ? iconHtml('kit', 15, '#7fc0ff', 'defuse kit') : '') +
+    (p.armor > 0 ? iconHtml(p.helmet ? 'helmet' : 'vest', 14, '#c9d2da', p.helmet ? 'kevlar and helmet' : 'kevlar') : '');
+  return [guns, nades, gear];
+}
+// shop items whose icon goes by another name
+const SHOP_ICON = { kevlar: 'vest', helmet: 'helmet', defuser: 'kit' };
+function itemCard({ id, it, price, why }) {
+  const bar = (label, v, max, text) => `<span>${label}</span><i style="--v:${Math.round(100 * Math.min(1, v / max))}%"></i><b>${text}</b>`;
+  let st = '';
+  if (it.mag) st = bar('Damage', it.damage * (it.pellets || 1), 120, it.pellets ? `${it.damage}×${it.pellets}` : it.damage) + bar('Fire rate', 60 / it.rof, 1000, Math.round(60 / it.rof) + ' rpm') +
+    bar('Armor pen', it.pen, 1, Math.round(it.pen * 100) + '%') + bar('Range', accurateRange(it), 60, Math.round(accurateRange(it)) + ' m') +
+    bar('Magazine', it.mag, 60, `${it.mag} / ${spareAmmo(it, it.reserve)}`) + bar('Kill reward', it.reward, 900, '$' + it.reward);
+  else if (it.nade === 'he') st = bar('Damage', it.damage, 120, it.damage) + bar('Radius', it.radius, 12, it.radius.toFixed(1) + ' m');
+  const art = iconHtml(SHOP_ICON[id] || id, it.mag ? 40 : 46, '#f3ead8');
+  return `<div class="art">${art}<span>${it.name}${price ? ' · $' + price : ''}</span>${why ? `<span style="color:${why === 'Owned' ? '#8ee07a' : '#ff8a70'};font-weight:400">${why}</span>` : ''}</div><div class="st">${st}</div>`;
+}
 const kfSign = (e, k) => e[k] ? `<i class="ks ${k}" title="${KF_SIGN[k][0]}">${kcSvg(KF_SIGN[k][1])}</i>` : '';
 const KC_MAX = 5, KC_STEP = 12;   // cards side by side at most, degrees between two
 const NADE_SHORT = { hegrenade: 'HE', flashbang: 'Flash', smokegrenade: 'Smoke', molotov: 'Molotov', incgrenade: 'Incendiary' };
 const NADE_COLOR = { hegrenade: '#9fbf4a', flashbang: '#e8ecf0', smokegrenade: '#b9bfb0', molotov: '#ff8c3a', incgrenade: '#ff6a4a' };
-
-// what a teammate has bought: main gun, armour and kit (scoreboard and head labels)
-export function gearText(p) {
-  const gun = p.i1 ? WEAPONS[p.i1[0]].name : p.i2 ? WEAPONS[p.i2[0]].name : '';
-  const parts = [gun];
-  if (p.armor > 0) parts.push(p.helmet ? 'Kevlar+Helmet' : 'Kevlar');
-  if (p.defuser) parts.push('Kit');
-  const n = p.g ? Object.values(p.g).reduce((a, b) => a + b, 0) : 0;
-  if (n) parts.push(n + (n > 1 ? ' nades' : ' nade'));
-  return parts.filter(Boolean).join(' · ');
-}
-
-// buy-menu tooltip: the key stats of a gun
-function buyTip(it) {
-  if (!it.mag) return it.name;
-  const dmg = it.pellets ? `${it.damage}×${it.pellets}` : it.damage;
-  const extra = [it.burst && 'RMB: burst mode', it.revolver && 'RMB: fan the hammer', (it.scope || it.sight) && 'RMB: zoom', it.silenced && 'silenced'].filter(Boolean);
-  return `${it.name} · ${dmg} dmg · accurate to ${Math.round(accurateRange(it))} m · armor pen ${Math.round(it.pen * 100)}% · ${Math.round(60 / it.rof)} RPM · ${it.mag} + ${spareAmmo(it, it.reserve)} ${it.shells ? 'shells' : 'mags'} · ` +
-    `kill reward $${it.reward}${extra.length ? ' · ' + extra.join(' · ') : ''}`;
-}
 
 export const XH_DEFAULT = { style: 'classic', color: '#4cff4c', size: 6, thick: 2, gap: 3, dot: true, dotSize: 3, outline: true, alpha: 1, tstyle: false, recoil: false };
 
@@ -105,7 +132,7 @@ export class Hud {
   show(v) { this.el.classList.toggle('hidden', !v); if (!v) this.burnOff(); }
   setCrosshair(xh) { this.xh = { ...XH_DEFAULT, ...xh }; this.xhKey = JSON.stringify(this.xh); this.chKey = ''; }
 
-  vitals(me, snap, now, cur, watching = false) {   // watching: me is the player the death cam / spectator view follows
+  vitals(me, snap, now, cur, watching = false, myId = me.id) {   // watching: me is the player the death cam / spectator view follows
     if ((!me.alive || watching) && this.burnT) this.burnOff();   // no flames over the death cam / spectating
     setText('hp', me.alive ? me.hp : 0);
     setWidth('hpBar', (me.alive ? me.hp : 0) + '%');
@@ -122,6 +149,7 @@ export class Hud {
     if (now > this.moneyDeltaUntil && this.moneyDeltaUntil !== -1) { $('moneyDelta').textContent = ''; this.moneyDeltaUntil = -1; }
     this.lastMoney = me.money;
     setText('money', this.lab ? '∞' : me.money);
+    setClass('moneyBox', 'hidden', !!snap.cfg && snap.cfg.mode === 'dm');   // (Deathmatch: everything is free)
     this.ammo(me, cur, !!snap.cfg && (snap.cfg.mode === 'dm' || this.lab));
     const ic = [];
     if (me.c4) ic.push('<span class="c4">C4</span>');
@@ -147,10 +175,18 @@ export class Hud {
       $('slots').innerHTML = sl.join('');
     }
     // top bar
-    setText('sT', snap.score.T); setText('sCT', snap.score.CT);
-    let aT = 0, aCT = 0;
-    for (const p of snap.players) if (p.alive) p.team === 'T' ? aT++ : aCT++;
-    setText('aliveT', '●'.repeat(aT)); setText('aliveCT', '●'.repeat(aCT));
+    const dm = !!snap.cfg && snap.cfg.mode === 'dm';
+    setClass('topBar', 'dm', dm);
+    if (dm) {
+      const ranked = dmRank(snap.players), at = ranked.findIndex(p => p.id === myId), mine = ranked[at], other = ranked[at === 0 ? 1 : 0];
+      setText('aliveCT', mine ? '#' + (at + 1) : ''); setText('sCT', mine ? mine.kills : '');
+      setText('sT', other ? other.kills : ''); setText('aliveT', other ? other.name : '');
+    } else {
+      setText('sT', snap.score.T); setText('sCT', snap.score.CT);
+      let aT = 0, aCT = 0;
+      for (const p of snap.players) if (p.alive) p.team === 'T' ? aT++ : aCT++;
+      setText('aliveT', '●'.repeat(aT)); setText('aliveCT', '●'.repeat(aCT));
+    }
     const tm = $('timer');
     if (snap.bomb && snap.bomb.st === 'planted' && snap.phase === 'live') {
       // last 10 s: the clock shows the countdown with one decimal (no 'C4' label) and pulses red (CS hides the fuse until then)
@@ -185,7 +221,7 @@ export class Hud {
       $('rounds').className = W.mag > 25 ? 'thin' : '';
     } else if (W.type === 'grenade') {
       $('ammo').innerHTML = `<span>${me.g ? me.g[cur.wid] || 0 : 0}</span><small> ×</small>`;
-      $('rounds').innerHTML = '<em>LMB throw · RMB lob · both = medium</em>';
+      $('rounds').innerHTML = '';
     } else { $('ammo').innerHTML = ''; $('rounds').innerHTML = ''; }
     $('reloadLbl').textContent = !reloading && W.mag && mag === 0 && res > 0 ? 'PRESS R' : '';
   }
@@ -360,10 +396,10 @@ export class Hud {
     div.className = 'kf' + (e.k === myId || e.v === myId ? ' mine' : '');
     const fell = e.w === 'fall' || e.w === 'world', vic = v ? `<span class="${v.team}">${esc(v.name)}</span>` : '';
     const wname = e.w === 'c4' ? 'C4' : e.w === 'suicide' ? 'suicide' : (WEAPONS[e.w]?.name || e.w);
-    // "Victim fell to death" for falls; signs before the weapon: the killer flashed / in the air; after it: through smoke / a wall, headshot
+    // "Victim fell to death" for falls; signs before the weapon: the killer flashed / in the air; after it: no scope, through smoke / a wall, headshot
     div.innerHTML = fell ? `${vic}<span class="w">fell to death</span>` :
       (k && e.k !== e.v ? `<span class="${k.team}">${esc(k.name)}</span>` : '') +
-      `${kfSign(e, 'bl')}${kfSign(e, 'air')}<span class="w">${esc(wname)}</span>${kfSign(e, 'sm')}${kfSign(e, 'wb')}${kfSign(e, 'hs')}` + vic;
+      `${kfSign(e, 'bl')}${kfSign(e, 'air')}<span class="w">${e.w === 'c4' || WEAPONS[e.w] || e.w === 'knife' ? iconHtml(e.w, e.w === 'knife' ? 22 : GRENADES.includes(e.w) ? 19 : 16, '#eee7d6', esc(wname)) : esc(wname)}</span>${kfSign(e, 'ns')}${kfSign(e, 'sm')}${kfSign(e, 'wb')}${kfSign(e, 'hs')}` + vic;
     const kf = $('killfeed');
     kf.appendChild(div);
     while (kf.children.length > 6) kf.firstChild.remove();
@@ -573,8 +609,6 @@ export class Hud {
       g.beginPath(); g.moveTo(0, -10 * dpr); g.lineTo(7 * dpr, 7 * dpr); g.lineTo(-7 * dpr, 7 * dpr); g.closePath(); g.fill(); g.stroke();
       g.restore();
     }
-    g.font = `${12 * dpr}px Bahnschrift, Segoe UI, Arial`; g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillStyle = '#bbb';
-    g.fillText('M: close map  ·  numbers are metres (x east, z south)', S - pad, S - 6 * dpr);
   }
 
   // ------------------------------------------------------------------ buy menu
@@ -590,13 +624,17 @@ export class Hud {
   setRefundMode(active) {
     this.refundMode = active;
     $('buyRefund').setAttribute('aria-pressed', String(active));
-    $('buyHint').textContent = active
-      ? 'Click an eligible purchase from this round to refund it during buy time.'
-      : 'Right-click an item to refund it, or choose Refund and click the item.';
+  }
+
+  // the strip under the shop: the item pointed at (else the gun in hand) with its figures
+  buyInfo() {
+    const x = this.shop && (this.shop[this.infoId] || this.shop[this.ownGun]), el = $('buyInfo');
+    const html = !x ? '' : itemCard(x);
+    if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
   }
 
   renderBuy(me, canBuy, buyLeft, onBuy, onSell, reason = '', dmPh = -1) {   // dmPh: the Deathmatch phase (everything free, some guns locked), -1 otherwise
-    $('buyMoney').textContent = this.lab ? '∞' : me.money;
+    $('buyMoney').textContent = this.lab || dmPh >= 0 ? '∞' : me.money;
     if ($('buyReason').textContent !== reason) $('buyReason').textContent = reason;
     const tb = $('buyTimerBox'), left = Math.ceil(buyLeft);
     $('buyTimer').textContent = this.lab ? '∞' : canBuy ? left : '-'; tb.classList.toggle('low', canBuy && left <= 5); tb.classList.toggle('off', !canBuy);
@@ -607,6 +645,8 @@ export class Hud {
     grid.innerHTML = '';
     const nadeTotal = me.g ? Object.values(me.g).reduce((a, b) => a + b, 0) : 0;
     this.buyLists = [];
+    this.shop = {};
+    this.ownGun = me.i1 ? me.i1[0] : me.i2 ? me.i2[0] : null;
     const menu = dmPh < 0 ? BUY_MENU : BUY_MENU.filter(c => c.cat !== 'Grenades');   // (Deathmatch: guns only)
     grid.style.gridTemplateColumns = `repeat(${menu.length}, minmax(0, 1fr))`;
     menu.forEach((cat, ci) => {
@@ -627,14 +667,17 @@ export class Hud {
           (id === 'helmet' && me.helmet && me.armor >= 100) || (id === 'defuser' && me.defuser);
         const owned = held || nadeFull;
         const canRefund = canBuy && (held || have > 0);
-        const b = document.createElement('button');
-        b.className = 'buyItem' + (owned ? ' owned' : '');
-        b.innerHTML = `<b>${list.length}</b><i class="n">${it.name}${have ? ` <em>×${have}</em>` : ''}</i><span>${locked ? 'LOCKED' : dmPh >= 0 || this.lab ? '' : '$' + price}</span>`;
         const canPurchase = canBuy && me.money >= price && !owned && !locked;
-        // why it can not be bought, first line of the tooltip
-        const why = this.refundMode || canPurchase ? '' : owned ? (it.type === 'grenade' ? 'Grenade limit reached' : 'Already owned') : !canBuy ? '' : locked ? `Unlocks in a later phase (now: ${DM_PHASES[dmPh].name})` : `Need $${price - me.money} more`;
-        b.title = (why ? why + '\n' : '') + buyTip(it);
-        if (!(this.refundMode ? canRefund : canPurchase)) b.classList.add('off');
+        // why it can not be bought (shown with its figures)
+        const why = this.refundMode || canPurchase ? '' : owned ? (it.type === 'grenade' ? 'Grenade limit reached' : 'Owned') : !canBuy ? '' : locked ? `Locked (now: ${DM_PHASES[dmPh].name})` : `Need $${price - me.money} more`;
+        this.shop[id] = { id, it, price, why };
+        const tag = locked ? 'LOCKED' : have && it.type === 'grenade' ? '✓' + (it.max > 1 ? ' ×' + have : '') : held ? '✓' : dmPh >= 0 || this.lab ? '' : '$' + price;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'buyItem' + (held || have ? ' owned' : '');
+        b.innerHTML = `<b>${list.length}</b><em>${it.name}</em><span>${tag}</span>` +
+          iconHtml(SHOP_ICON[id] || id, it.mag ? (it.slot === 1 ? 24 : 22) : 25, '#f3ead8');
+        if (!(this.refundMode ? canRefund : canPurchase || held)) b.classList.add('off');
         b.onclick = () => {
           if (this.refundMode) { if (canRefund) onSell(id); }
           else if (canPurchase) onBuy(id);
@@ -645,35 +688,41 @@ export class Hud {
           e.preventDefault();
           if (canRefund) onSell(id);
         };
+        b.onmouseenter = b.onfocus = () => { this.infoId = id; this.buyInfo(); };
         col.appendChild(b);
       }
       this.buyLists.push(list);
       grid.appendChild(col);
     });
+    this.buyInfo();
   }
 
-  // Team economy under the shop: each teammate's money and primary, the team total, and what a loss pays next round
-  // (snap.loss, from the sim's economy for this match length).
+  // Beside the figures: each teammate's money and what they carry, the team total and what a loss pays next round
+  // (snap.loss, from the sim's economy for this match length). Deathmatch: the phase; practice range: nothing.
   renderBuyTeam(snap, me) {
     const mates = snap.players.filter(p => p.team === me.team);
     const lossPay = (snap.loss && snap.loss[me.team]) || 0;
     const dm = snap.cfg && snap.cfg.mode === 'dm';
     $('buyDropReq').classList.toggle('hidden', dm || this.lab);   // (Deathmatch: no teammates to drop a gun)
-    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0]]), lossPay, dm, snap.dmPh]);
+    const sig = JSON.stringify([mates.map(p => [p.id, p.money, p.alive, p.i1 && p.i1[0], p.i2 && p.i2[0], p.g, p.armor > 0, p.helmet, p.defuser, p.c4]), lossPay, dm, snap.dmPh, this.lab]);
     const el = $('buyTeam');
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
-    if (this.lab) { el.innerHTML = '<span class="sum">Practice range · all free, both sides\' weapons, no time limit</span>'; return; }
+    if (this.lab) { el.innerHTML = ''; return; }
+    if (dm) { const ph = snap.dmPh || 0; el.innerHTML = `<span class="sum">Phase ${ph + 1}/4 · ${DM_PHASES[ph].name}</span>`; return; }
     const total = mates.reduce((a, p) => a + p.money, 0);
-    if (dm) { const ph = snap.dmPh || 0; el.innerHTML = `<span class="sum">Phase ${ph + 1}/4: ${DM_PHASES[ph].name} (${DM_PHASES[ph].note}) · all free · buy for 15 s after each respawn or phase change</span>`; return; }
-    el.innerHTML = mates.map(p => `<span class="tm${p.alive ? '' : ' dead'}"><b>${esc(p.name)}</b><span class="mo">$${p.money}</span>` +
-      `${p.i1 ? `<span class="gun">${esc(WEAPONS[p.i1[0]]?.name || p.i1[0])}</span>` : ''}</span>`).join('') +
-      `<span class="sum">Team $${total} · a loss pays +$${lossPay}</span>`;
+    el.innerHTML = mates.map(p => {
+      const [guns, nades, gear] = p.alive ? loadout(p) : ['', '', ''];
+      return `<div class="tm${p.alive ? '' : ' dead'}"><b>${esc(p.name)}</b><span class="mo">$${p.money}</span><span>${guns}</span><span>${nades}</span><span>${gear}</span></div>`;
+    }).join('') + `<span class="sum">Team $${total} · a loss pays +$${lossPay}</span>`;
   }
 
   // CS:GO-style Tab scoreboard. sbStats: Map id -> { a: assists, mvp } counted by the client from events;
   // net: connection.stats() for my own ping. Rendered through setHtml, so the DOM only changes with the data.
   renderScoreboard(snap, myId, sbStats, net) {
+    const dm = !!snap.cfg && snap.cfg.mode === 'dm';
+    setClass('sbPanel', 'dm', dm);
+    if (dm) return this.renderDmBoard(snap, myId, sbStats, net);
     const me = snap.players.find(q => q.id === myId);
     const myTeam = me && me.team;
     const st = (id) => (sbStats && sbStats.get(id)) || { a: 0, mvp: 0 };
@@ -685,24 +734,23 @@ export class Hud {
       const rows = list.map(p => {
         const s = st(p.id);
         // teammates' money, gear, bomb and kit are visible, enemies' are not (like CS)
-        const icons = (mine && p.c4 ? '<i class="sbC4" title="carrying the bomb">C4</i>' : '') +
-          (mine && p.defuser && p.alive ? '<i class="sbKit" title="defuse kit">KIT</i>' : '');
+        const [guns, nades, gear] = mine && p.alive ? loadout(p) : ['', '', ''];
         const mvp = s.mvp ? `<span class="sbMvp" title="round MVPs">★${s.mvp > 1 ? s.mvp : ''}</span>` : '';
         return `<tr class="${p.alive ? '' : 'dead'}${p.id === myId ? ' me' : ''}">` +
-          `<td class="st">${p.alive ? '' : '✖'}</td>` +
-          `<td class="nm"><span class="n">${esc(p.name)}</span>${icons}${mvp}</td>` +
-          `<td class="gear">${mine && p.alive ? esc(gearText(p)) : ''}</td>` +
+          `<td class="st">${p.alive ? '' : kcSvg(KC_HEAD)}</td>` +
+          `<td class="nm"><span class="n">${esc(p.name)}</span>${mvp}</td>` +
+          `<td class="wp">${guns}</td><td class="ut">${nades}</td><td class="gr">${gear}</td>` +
           `<td class="mo">${mine ? '$' + p.money : ''}</td>` +
-          `<td>${p.kills}</td><td>${s.a}</td><td>${p.deaths}</td>` +
+          `<td class="k">${p.kills}</td><td>${s.a}</td><td>${p.deaths}</td>` +
           `<td class="ex">${p.kills > 0 ? Math.min(100, Math.round(100 * (p.hk || 0) / p.kills)) + '%' : '–'}</td>` +   // team kills lower K, not HS
-          `<td class="ex">${p.adr || 0}</td><td class="ex">${p.dr || 0}</td><td class="pg">${ping(p)}</td></tr>`;
-      }).join('') || '<tr class="empty"><td colspan="11">no players</td></tr>';
-      const name = t === 'CT' ? 'Counter-Terrorists' : 'Terrorists';
-      return `<div class="sbTeam ${t}"><div class="sbBar"><b class="sc">${snap.score[t]}</b><span class="tn">${name}</span>` +
-        `<span class="al">${alive}/${list.length} alive</span></div>` +
-        `<table class="sb"><thead><tr><th class="st"></th><th class="nm">Name</th><th class="gear">Equipment</th><th class="mo">Money</th>` +
+          `<td class="ex">${p.adr || 0}</td><td class="pg">${ping(p)}</td></tr>`;
+      }).join('') || '<tr class="empty"><td colspan="12">no players</td></tr>';
+      const money = mine ? `<span class="ec">Team $${list.reduce((a, p) => a + p.money, 0)}${snap.loss ? ` · a loss pays +$${snap.loss[t]}` : ''}</span>` : '';
+      return `<div class="sbTeam ${t}"><div class="sbBar"><b class="sc">${snap.score[t]}</b><span class="tn">${TEAM_NAME[t]}</span>` +
+        `${money}<span class="al">${alive}/${list.length} alive</span></div>` +
+        `<table class="sb"><thead><tr><th class="st"></th><th class="nm">Name</th><th class="wp">Weapons</th><th class="ut">Utility</th><th class="gr">Gear</th><th class="mo">Money</th>` +
         `<th>K</th><th>A</th><th>D</th><th class="ex" title="headshot kills">HS%</th><th class="ex" title="average damage per round">ADR</th>` +
-        `<th class="ex" title="damage dealt this round">DMG</th><th class="pg">Ping</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        `<th class="pg">Ping</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     };
     const live = snap.phase === 'freeze' || snap.phase === 'live';
     const clock = this.lab ? '∞' : snap.bomb && snap.bomb.st === 'planted' && snap.phase === 'live' ? '<span class="c4">C4</span>' : fmtTime(live ? snap.left : 0);
@@ -712,8 +760,47 @@ export class Hud {
     setHtml('sbPanel',
       `<div class="sbTop"><span class="sCT">${snap.score.CT}</span><div class="mid"><div class="clk">${clock}</div>` +
       `<div class="rd">${roundLabel(snap)}${phase ? ' · ' + phase : ''}</div></div><span class="sT">${snap.score.T}</span></div>` +
-      team(order[0]) + team(order[1]) +
+      (this.lab ? '' : roundHistory(snap, order)) + team(order[0]) + team(order[1]) +
       `<div class="sbFoot">de_dust2${this.lab ? '' : ` · bots ${snap.cfg.quota}/team · ${esc(snap.cfg.difficulty)}`}</div>`);
+  }
+
+  // Deathmatch leaderboard (Tab, and the whole time after the match): one list for everybody, the phases of the match on a
+  // bar, and at the end the three best on a podium. best weapon / streak: counted from the kill events (sbStats)
+  renderDmBoard(snap, myId, sbStats, net) {
+    const st = (id) => (sbStats && sbStats.get(id)) || {};
+    const ranked = dmRank(snap.players), over = snap.phase === 'gameover', top = ranked[0];
+    const at = ranked.findIndex(p => p.id === myId), me = ranked[at];
+    const weapon = (p, h) => {
+      const wk = st(p.id).wk, id = wk && Object.keys(wk).sort((a, b) => wk[b] - wk[a])[0];
+      if (!id) return '';
+      return iconHtml(id, h, '#e9e2d0', esc((WEAPONS[id]?.name || 'Knife') + ' · ' + wk[id] + (wk[id] > 1 ? ' kills' : ' kill')));
+    };
+    const kd = (p) => (p.kills / Math.max(1, p.deaths)).toFixed(2);
+    const len = (snap.cfg && snap.cfg.dmTime) || 0, ph = snap.dmPh || 0;
+    const done = over ? DM_PHASES.length : len && snap.phase === 'live' ? (len - snap.left) / len * DM_PHASES.length : 0;
+    const phases = DM_PHASES.map((P, i) => `<div class="${!over && i === ph ? 'on' : ''}"><i style="width:${Math.round(100 * Math.max(0, Math.min(1, done - i)))}%"></i><span>${esc(P.name)}</span></div>`).join('');
+    const podium = !over ? '' : `<div class="dmPodium">${[1, 0, 2].filter(i => ranked[i]).map(i => {
+      const p = ranked[i];
+      return `<div class="p${i + 1}${p.id === myId ? ' me' : ''}"><b class="rk">${i + 1}</b><span class="n">${esc(p.name)}</span><strong>${p.kills}<small>kills</small></strong><span class="w">${weapon(p, 18)}</span><em>K/D ${kd(p)}</em></div>`;
+    }).join('')}</div>`;
+    const rows = ranked.map((p, i) => {
+      const s = st(p.id), ping = p.bot ? 'BOT' : p.id !== myId || !net ? '' : net.local ? '0' : net.ping == null ? '' : Math.round(net.ping);
+      const share = top && top.kills > 0 ? Math.max(0, p.kills) / top.kills * 100 : 0;
+      return `<tr class="${p.alive || over ? '' : 'dead'}${p.id === myId ? ' me' : ''}">` +
+        `<td class="rk"><b class="r${i + 1}">${i + 1}</b></td>` +
+        `<td class="nm" style="--share:${share.toFixed(0)}%">${esc(p.name)}${s.run >= 3 ? `<i title="kills without dying">${s.run} streak</i>` : ''}</td>` +
+        `<td class="wp">${weapon(p, 15)}</td><td class="k">${p.kills}</td><td>${p.deaths}</td><td class="ex">${s.a || 0}</td><td>${kd(p)}</td>` +
+        `<td class="ex">${p.kills > 0 ? Math.min(100, Math.round(100 * (p.hk || 0) / p.kills)) + '%' : '–'}</td><td class="pg">${ping}</td></tr>`;
+    }).join('');
+    const gap = me && top ? top.kills - me.kills : 0, next = ranked[1];
+    const standing = !me ? '' : at === 0 ? (over ? 'You won' : !next || me.kills > next.kills ? `You lead${next ? ' by ' + (me.kills - next.kills) : ''}` : `Level with ${esc(next.name)}`) : `You: #${at + 1} of ${ranked.length} · ${gap ? gap + (gap > 1 ? ' kills' : ' kill') + ' behind ' : 'level with '}${esc(top.name)}`;
+    setHtml('sbPanel',
+      `<div class="dmHead"><div><h2>Deathmatch</h2><small>de_dust2 · ${ranked.length} players</small></div>` +
+      `<div class="dmClk">${over ? (top ? `${esc(top.name)} wins` : 'Match over') : fmtTime(snap.phase === 'live' ? snap.left : 0)}<small>${over ? 'final standings' : 'time left'}</small></div></div>` +
+      `<div class="dmPhases">${phases}</div>${podium}` +
+      `<table class="dmT"><thead><tr><th class="rk">#</th><th class="nm">Player</th><th class="wp" title="the weapon with the most kills">Best weapon</th><th>K</th><th>D</th><th class="ex">A</th><th>K/D</th>` +
+      `<th class="ex" title="headshot kills">HS%</th><th class="pg">Ping</th></tr></thead><tbody>${rows}</tbody></table>` +
+      `<div class="dmFoot">${standing}</div>`);
   }
 }
 // "Round 7 / 30", "OT2 · Round 2 / 6" (overtime periods count their own rounds), with the last-round-of-half note

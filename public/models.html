@@ -89,13 +89,19 @@
     #figs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } #figs dd { font-size: 14px; }
   }
 </style>
+<script>
+  // nothing on the page can be selected or dragged (Ctrl+A, the mouse held down and moved), except inside text boxes
+  const inBox = (t) => (t.closest ? t : t.parentElement)?.closest('input, textarea');
+  window.addEventListener('selectstart', (e) => { if (!inBox(e.target)) e.preventDefault(); }, true);
+  window.addEventListener('dragstart', (e) => e.preventDefault(), true);
+  window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA' && !inBox(e.target)) e.preventDefault(); }, true);
+</script>
 </head>
 <body>
 <div id="app">
   <header>
     <a class="back" href="./index.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Main menu</a>
     <h1>Model viewer</h1>
-    <p class="keys"><kbd>Drag</kbd> turn <kbd>Wheel</kbd> zoom <kbd>Right drag</kbd> move <kbd>&larr; &rarr;</kbd> model <kbd>Shift + arrows</kbd> turn <kbd>R</kbd> reset</p>
   </header>
   <nav class="list" aria-label="Models">
     <div class="find"><input id="find" type="search" placeholder="Search models" aria-label="Search models" autocomplete="off" spellcheck="false"></div>

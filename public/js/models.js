@@ -1379,7 +1379,7 @@ function solveArm(upper, fore, side, tx, ty, tz) {
 }
 
 export class PlayerModel {
-  constructor(team, name, showName) {
+  constructor(team, name) {
     this.root = new THREE.Group();
     this.team = team;
     this.build(team);
@@ -1388,7 +1388,6 @@ export class PlayerModel {
     this.drawT = 1; this.deploy = 0.5; this.shotT = 9; this.rl = -1; this.rlEmpty = true; this.rel = 'none'; this.lh = new THREE.Vector3(-0.31, 0.02, -0.04);
     this.setTable('', 1);
     this.name = name;
-    if (showName) this.setInfo('', 100);
   }
   // the reload's phase table, shared with the first-person view: the same rhythm (n: the shells to load, one by one)
   setTable(id, n) {
@@ -1453,45 +1452,8 @@ export class PlayerModel {
     this.safe = on;
     for (const m of this.skin) m.material = (on ? safeMats : bodyMats)[this.team];
   }
-  // teammate label: name, what they bought (gun / armour / kit) and a health bar
-  setInfo(gear, hp) {
-    const key = gear + '|' + hp;
-    if (this.labelKey === key) return;
-    this.labelKey = key;
-    if (!this.label) {
-      this.labelCanvas = document.createElement('canvas'); this.labelCanvas.width = 512; this.labelCanvas.height = 160; this.labelCanvas.getContext('2d').scale(2, 2);
-      const tex = new THREE.CanvasTexture(this.labelCanvas); tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
-      // (always plain to see: over walls and smoke, untouched by the haze)
-      this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false }));
-      this.label.renderOrder = 890; this.sizeLabel(0, 1);
-      this.root.add(this.label);
-    }
-    const c = this.labelCanvas, g = c.getContext('2d'), col = this.team === 'T' ? '#ffcf6b' : '#8cc7ff';
-    g.clearRect(0, 0, 256, 80);
-    g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.8)';
-    g.font = 'bold 26px Arial';
-    g.strokeText(this.name, 128, 26);
-    g.fillStyle = col; g.fillText(this.name, 128, 26);
-    if (gear) {
-      let fs = 19;
-      g.font = `bold ${fs}px Arial`;
-      while (g.measureText(gear).width > 246 && fs > 11) g.font = `bold ${--fs}px Arial`;
-      g.strokeText(gear, 128, 50);
-      g.fillStyle = '#f1ead8'; g.fillText(gear, 128, 50);
-    }
-    g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(68, 62, 120, 9);
-    g.fillStyle = hp > 50 ? '#7be07a' : hp > 25 ? '#f0c35a' : '#ff5a4a'; g.fillRect(70, 64, 116 * Math.max(0, hp) / 100, 5);
-    this.label.material.map.needsUpdate = true;
-  }
-  // d: how far the camera is, zoom: 1 without a scope. From about 8 m on the label keeps its size on the screen
-  sizeLabel(d, zoom) {
-    const w = Math.max(1.8, d * 0.22 * zoom), h = w * 80 / 256;
-    this.label.scale.set(w, h, 1); this.label.position.y = 2.08 * BODY + h / 2;
-  }
-  // free what is per instance (the body geometry is shared and stays)
-  dispose() {
-    if (this.label) { this.label.material.map.dispose(); this.label.material.dispose(); this.label = null; }
-  }
+  // free what is per instance (the body geometry is shared and stays; the name tag is the HUD's: nametags.js)
+  dispose() {}
   attack(heavy) { this.atk = { t: 0, heavy, dur: heavy ? 0.7 : 0.35, dir: (this.atkDir = -(this.atkDir || 1)) }; }
   // the killing shot came from direction (dx, dz) (killer -> victim, world XZ): the body falls that way
   deathInfo(dx, dz, headshot) {
@@ -1708,7 +1670,6 @@ export class PlayerModel {
     this.legL.rotation.set(0, 0, 0); this.legR.rotation.set(0, 0, 0); this.hips.rotation.set(0, 0, 0);
     this.gunMount.visible = true;
     this.flinch = 0; this.cr = 0; this.push = null;
-    if (this.label) this.label.visible = true;
   }
   // collapse: the knees buckle and the body staggers away from the shot, then falls the way the bullet was flying, on its face
   // or its back (random without that information), limbs splayed, ends flat on the floor
@@ -1726,7 +1687,6 @@ export class PlayerModel {
       // the body turns while it falls, so that falling on the face or the back carries it exactly the way it was pushed
       this.twist = Math.atan2(-ps * this.fd, pf * this.fd);
       this.gunMount.visible = false; if (this.c4back) this.c4back.visible = false;
-      if (this.label) this.label.visible = false;
       this.atk = null;
     }
     this.deadT = Math.min(1, this.deadT + dt / (this.pushHs ? 1.0 : 1.3));

@@ -8,6 +8,11 @@
 <script>
   if (/[?&]autostart=offline(&|$|#)/.test(location.search)) document.documentElement.classList.add('autostart');
   window.addEventListener('contextmenu', (event) => event.preventDefault(), { capture: true });
+  // nothing on the page can be selected or dragged (Ctrl+A, the mouse held down and moved), except inside text boxes
+  const inBox = (t) => (t.closest ? t : t.parentElement)?.closest('input, textarea');
+  window.addEventListener('selectstart', (e) => { if (!inBox(e.target)) e.preventDefault(); }, true);
+  window.addEventListener('dragstart', (e) => e.preventDefault(), true);
+  window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA' && !inBox(e.target)) e.preventDefault(); }, true);
   // boot progress: the modules register each asset they wait for (boot.add) and tick it off (boot.done); the menu removes the screen
   window.boot = {
     n: 0, d: 0, last: '',
@@ -116,7 +121,7 @@
   #killfeed { position: absolute; right: 14px; top: 12px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
   .kf { background: rgba(0,0,0,0.55); padding: 3px 10px; font-size: 14px; border-radius: 3px; }
   .kf.mine { border: 2px solid #c33; }
-  .kf .T { color: #f0c060; } .kf .CT { color: #7fb8ff; } .kf .w { color: #ddd; margin: 0 8px; font-size: 12px; }
+  .kf .T { color: #f0c060; } .kf .CT { color: #7fb8ff; } .kf .w { color: #ddd; margin: 0 8px; font-size: 12px; } .kf .w .ic { vertical-align: -3px; }
   .kf .ks { display: inline-block; margin-right: 7px; vertical-align: -4px; color: #fff; } .kf .ks svg { display: block; width: 19px; height: 19px; fill: currentColor; }
   .kf .bl, .kf .air { margin: 0 0 0 7px; } .kf .hs { color: #ff7060; }
   #center { position: absolute; top: 24%; left: 50%; transform: translateX(-50%); font-size: 30px; font-weight: 800; text-align: center; letter-spacing: 1px; }
@@ -204,34 +209,41 @@
   #labMenu button:hover { background: rgba(255,255,255,0.15); } #labMenu button:focus-visible { border-color: #f0c674; } #labMenu button[aria-pressed=true] { background: rgba(240,198,116,0.22); }
   #labMenu button b { color: #f0c674; min-width: 10px; } #labMenu select { width: 100%; padding: 6px; font-size: 14px; }
   /* ---------- buy menu / scoreboard */
-  #buyMenu .panel { width: min(1240px, 97vw); max-width: 97vw; min-width: 0; padding: 18px 20px; }
+  #buyMenu .panel { width: min(1180px, 97vw); max-width: 97vw; min-width: 0; max-height: 96vh; padding: 14px 16px 12px; background: rgba(14,13,11,0.94); border-color: rgba(240,200,130,0.28); }
+  .buyHead { display: flex; align-items: center; gap: 16px; margin-bottom: 10px; }
+  .buyCash { font: 800 32px/1 Bahnschrift, 'Segoe UI', Arial; color: #8ee07a; font-variant-numeric: tabular-nums; }
+  #buyReason { flex: 1; color: #ff8a70; font-size: 13px; }
   /* the shop's buy timer: the number alone, big; amber, red in the last 5 s, grey when you cannot buy */
-  #buyTimerBox { min-width: 96px; text-align: center; padding: 0 14px; border: 2px solid #ffd27a; border-radius: 4px; background: rgba(255,210,122,0.08); color: #ffd27a; font-size: 38px; line-height: 46px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  #buyTimerBox.low { color: #ff5040; border-color: #ff5040; background: rgba(255,80,64,0.1); }
-  #buyTimerBox.off { color: #777; border-color: #555; background: none; }
-  .buyGrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
-  .buyCat { border-radius: 4px; padding: 4px; }
+  #buyTimerBox { min-width: 76px; text-align: center; padding: 0 12px; border-bottom: 3px solid #ffd27a; color: #ffd27a; font-size: 32px; line-height: 36px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #buyTimerBox.low { color: #ff5040; border-color: #ff5040; }
+  #buyTimerBox.off { color: #777; border-color: #555; }
+  .buyGrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; align-items: start; }
+  .buyCat { border-radius: 3px; padding: 3px; }
   .buyCat.sel { background: rgba(240,198,116,0.12); outline: 1px solid rgba(240,198,116,0.5); }
-  .buyCat h3 { margin: 0 0 6px; font-size: 13px; color: #d9b36c; text-transform: uppercase; white-space: nowrap; }
-  .buyCat h3 b, .buyItem b { display: inline-block; min-width: 13px; margin-right: 5px; color: #8a8f98; font-size: 11px; font-weight: 700; }
-  .buyItem { display: flex; align-items: baseline; width: 100%; margin-bottom: 5px; text-align: left; background: #2b2f36; color: #eee; font-weight: 600; padding: 7px 7px; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
-  .buyItem span { margin-left: auto; padding-left: 6px; color: #8ee07a; flex: none; }
-  .buyItem i.n { font-style: normal; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .buyItem b { flex: none; }
-  .buyItem em { color: #f0c674; font-style: normal; font-size: 11px; }
-  .buyItem:hover { background: #3d4450; }
-  .buyItem:disabled span, .buyItem.off span { color: #a55; }
-  .buyItem.off { background: #333; color: #777; cursor: default; }
-  .buyItem.off.owned { color: #bbb; }
-  .buyItem.owned { outline: 1px solid #8ee07a; }
+  .buyCat h3 { margin: 0 0 5px; padding-bottom: 4px; font-size: 11px; letter-spacing: .16em; color: #d9b36c; text-transform: uppercase; white-space: nowrap; border-bottom: 1px solid rgba(240,200,130,0.22); }
+  .buyCat h3 b { margin-right: 6px; color: #7d745f; }
+  .buyItem { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto 28px; column-gap: 5px; align-items: center; width: 100%; margin-bottom: 4px; padding: 4px 6px 3px; text-align: left; background: rgba(255,255,255,0.06); color: #f3ead8; border: 1px solid transparent; letter-spacing: 0; }
+  .buyItem:hover, .buyItem:focus-visible { background: rgba(240,178,74,0.2); border-color: rgba(240,178,74,0.75); }
+  .buyItem b { font-size: 10px; font-weight: 700; color: #7d745f; }
+  .buyItem em { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; font-size: 12px; font-weight: 600; }
+  .buyItem span { grid-area: 2 / 3; align-self: end; font-size: 12px; font-weight: 700; color: #8ee07a; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .buyItem .ic { grid-area: 2 / 1 / 3 / 3; justify-self: center; max-width: 100%; background-size: contain; background-position: center; }
+  .buyItem.off { background: rgba(255,255,255,0.025); color: #716a5b; cursor: default; } .buyItem.off .ic { opacity: .3; } .buyItem.off span { color: #b0605a; }
+  .buyItem.owned { border-color: rgba(142,224,122,0.7); background: rgba(142,224,122,0.1); color: #e6f6df; } .buyItem.owned .ic { opacity: 1; } .buyItem.owned span { color: #8ee07a; }
   #buyRefund[aria-pressed=true] { background: #e3bc72; color: #17130d; }
-  #buyReason { min-height: 18px; margin: 2px 0 6px; color: #ff8a70; font-size: 13px; }
-  #buyTeam { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-top: 10px; padding-top: 8px; border-top: 1px solid #3a3f47; font-size: 12.5px; color: #bbb; }
-  #buyTeam .tm { white-space: nowrap; } #buyTeam .tm b { color: #eee; font-weight: 600; } #buyTeam .tm .mo { color: #8ee07a; margin-left: 4px; } #buyTeam .tm .gun { color: #f0c674; margin-left: 4px; }
-  #buyTeam .tm.dead { opacity: 0.45; } #buyTeam .sum { margin-left: auto; color: #ddd; white-space: nowrap; }
-  #dropTags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-  .dropTag { position: absolute; left: 0; top: 0; font-size: 12px; color: #fff; background: rgba(0,0,0,0.5); padding: 1px 6px; border-radius: 3px; white-space: nowrap; text-shadow: 0 1px 1px #000; }
-  .dropTag small { color: #bbb; } .dropTag em { display: block; font-style: normal; font-size: 10.5px; color: #9ab; text-align: center; } .dropTag em.mine { color: #8ee07a; }
+  .buyLower { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(240,200,130,0.2); min-height: 112px; }
+  #buyInfo { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-content: center; }
+  #buyInfo .art { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-weight: 700; font-size: 13px; text-align: center; } #buyInfo .art .ic { max-width: 100%; background-size: contain; background-position: center; }
+  #buyInfo .st { display: grid; grid-template-columns: 74px minmax(0, 1fr) 62px; gap: 2px 8px; align-items: center; align-content: center; font-size: 11px; color: #a89d85; font-variant-numeric: tabular-nums; }
+  #buyInfo .st i { height: 4px; background: linear-gradient(90deg, #f0b24a var(--v), rgba(255,255,255,0.12) var(--v)); } #buyInfo .st b { color: #f3ead8; font-weight: 600; text-align: right; white-space: nowrap; }
+  #buyTeam { display: grid; gap: 2px; align-content: center; font-size: 12.5px; }
+  #buyTeam .tm { display: grid; grid-template-columns: minmax(0, 1fr) 58px 132px 92px 60px; gap: 6px; align-items: center; height: 19px; white-space: nowrap; }
+  #buyTeam .tm > * { overflow: hidden; text-overflow: ellipsis; } #buyTeam .tm b { font-weight: 600; } #buyTeam .tm .mo { color: #8ee07a; text-align: right; font-variant-numeric: tabular-nums; } #buyTeam .tm .ic { margin-right: 3px; }
+  #buyTeam .tm.dead { opacity: 0.45; } #buyTeam .sum { color: #a89d85; font-size: 11px; text-align: right; }
+  .buyBar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
+  .buyBar kbd { margin-left: 6px; padding: 0 5px; font: 700 11px Consolas, monospace; background: rgba(0,0,0,0.35); border-radius: 3px; }
+  @media (max-width: 1000px) { .buyGrid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; } .buyLower { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-height: 780px) { .buyItem { grid-template-rows: auto 20px; margin-bottom: 3px; padding-top: 2px; } .buyItem .ic { zoom: .72; } .buyHead { margin-bottom: 6px; } }
   /* scoreboard (Tab): CS:GO-like team sections, CT blue / T orange */
   #scoreboard { background: rgba(0,0,0,0.35); }
   #scoreboard .panel { width: min(940px, 98vw); min-width: 0; max-width: 98vw; padding: 10px 12px 8px; background: rgba(12,14,17,0.9); border-color: #3a3a3a; }
@@ -249,21 +261,29 @@
   .sbBar .sc { font-size: 20px; min-width: 26px; }
   .sbBar .tn { font-weight: 700; letter-spacing: 1px; text-transform: uppercase; font-size: 13px; color: var(--tc); text-shadow: 1px 1px 0 #000; }
   .sbBar .al { margin-left: auto; font-size: 12px; color: #ccc; }
+  .ic { display: inline-block; flex: none; vertical-align: middle; background: 0 0 / 100% 100% no-repeat; }
+  .sbHist { display: flex; gap: 1px; margin-bottom: 8px; padding: 0 3px; }
+  .sbHist > div { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; background: rgba(255,255,255,0.04); }
+  .sbHist > div.gap { margin-right: 7px; }
+  .sbHist > div.now { background: rgba(240,198,116,0.22); }
+  .sbHist span { display: flex; align-items: center; justify-content: center; width: 100%; height: 17px; }
+  .sbHist svg { width: 13px; max-width: 100%; height: 13px; fill: currentColor; } .sbHist svg.CT { color: #7fb8ff; } .sbHist svg.T { color: #f0b050; }
+  .sbHist em { font-style: normal; font-size: 9px; line-height: 11px; color: #777; font-variant-numeric: tabular-nums; }
+  .sbBar .ec { margin-left: auto; font-size: 12px; color: #8ee07a; } .sbBar .ec + .al { margin-left: 0; }
   table.sb { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; table-layout: fixed; }
   /* fixed column widths so both team tables line up */
-  table.sb th { width: 40px; } table.sb th.st { width: 20px; } table.sb th.nm { width: 28%; } table.sb th.gear { width: auto; }
-  table.sb th.mo { width: 68px; } table.sb th.ex { width: 50px; } table.sb th.pg { width: 46px; }
+  table.sb th { width: 34px; } table.sb th.st { width: 22px; } table.sb th.nm { width: auto; } table.sb th.wp { width: 132px; } table.sb th.ut { width: 92px; }
+  table.sb th.gr { width: 66px; } table.sb th.mo { width: 66px; } table.sb th.ex { width: 48px; } table.sb th.pg { width: 44px; }
   table.sb th { color: #8d8d8d; font-weight: 600; font-size: 11px; padding: 3px 6px; text-align: right; text-transform: uppercase; letter-spacing: .5px; }
-  table.sb td { padding: 3px 6px; text-align: right; background: rgba(255,255,255,0.03); border-top: 1px solid rgba(255,255,255,0.05); white-space: nowrap; }
+  table.sb td { height: 26px; padding: 1px 6px; text-align: right; background: rgba(255,255,255,0.03); border-top: 1px solid rgba(255,255,255,0.05); white-space: nowrap; overflow: hidden; }
   table.sb tbody tr:nth-child(even) td { background: rgba(255,255,255,0.06); }
-  table.sb th.nm, table.sb td.nm, table.sb th.gear, table.sb td.gear { text-align: left; }
-  table.sb td.st { width: 18px; padding: 0 2px; text-align: center; color: #c55; font-size: 11px; }
-  table.sb td.nm { color: var(--tc); font-weight: 600; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+  table.sb th.nm, table.sb td.nm, table.sb th.wp, table.sb td.wp, table.sb th.ut, table.sb td.ut, table.sb th.gr, table.sb td.gr { text-align: left; }
+  table.sb td.wp .ic, table.sb td.gr .ic { margin-right: 5px; } table.sb td.ut .ic { margin-right: 3px; }
+  table.sb td.st { padding: 0 2px; text-align: center; color: #c55; } table.sb td.st svg { display: block; width: 13px; height: 13px; margin: auto; fill: currentColor; }
+  table.sb td.nm { color: var(--tc); font-weight: 600; text-overflow: ellipsis; }
   table.sb td.nm .n { vertical-align: middle; }
-  table.sb td.nm i { display: inline-block; margin-left: 6px; padding: 0 4px; font: 700 10px/14px 'Segoe UI', Arial; border-radius: 2px; vertical-align: middle; text-shadow: none; }
-  .sbC4 { background: #c0392b; color: #fff; } .sbKit { background: #2f6fb8; color: #fff; }
   .sbMvp { margin-left: 6px; color: #f0c674; font-size: 12px; vertical-align: middle; }
-  table.sb td.gear { color: #d9cfb8; font-size: 12px; font-weight: 400; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  table.sb td.k { font-weight: 800; }
   table.sb td.mo { color: #8ee07a; }
   table.sb td.pg { color: #999; font-size: 12px; }
   table.sb tr.dead td { color: #777 !important; background: rgba(0,0,0,0.25) !important; }
@@ -272,15 +292,58 @@
   table.sb tr.me td.nm { text-decoration: underline; text-underline-offset: 3px; }
   table.sb tr.empty td { text-align: center; color: #777; }
   .sbFoot { font-size: 11px; color: #888; text-align: center; }
+  /* Deathmatch: the top bar shows my place and the leader; the Tab board is one leaderboard for everybody */
+  #topBar.dm #scoreCT { background: rgba(240,178,74,0.32); gap: 2px; }
+  #topBar.dm #scoreT { background: rgba(0,0,0,0.45); gap: 4px; }
+  #topBar.dm .alive { font-size: 13px !important; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #scoreboard #sbPanel.dm { width: min(820px, 98vw); padding: 0; overflow-x: hidden; overflow-y: auto; max-height: 96vh; background: rgba(14,13,11,0.93); border-color: rgba(240,200,130,0.28); }
+  .dmHead { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 12px 18px 8px; }
+  .dmHead h2 { margin: 0; font: 800 26px/1 Bahnschrift, 'Segoe UI', Arial; letter-spacing: 3px; text-transform: uppercase; color: #ffd98a; }
+  .dmHead small { display: block; margin-top: 3px; font-size: 11px; color: #a89d85; letter-spacing: .5px; text-transform: uppercase; }
+  .dmClk { text-align: right; font: 700 26px/1 Bahnschrift, 'Segoe UI', Arial; font-variant-numeric: tabular-nums; color: #f3ead8; }
+  .dmPhases { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 0 18px 10px; }
+  .dmPhases div { position: relative; padding-top: 7px; font-size: 11px; color: #7d745f; text-transform: uppercase; letter-spacing: .5px; }
+  .dmPhases div::before, .dmPhases i { content: ''; position: absolute; left: 0; top: 0; height: 3px; }
+  .dmPhases div::before { width: 100%; background: rgba(255,255,255,0.12); }
+  .dmPhases i { background: #f0b24a; z-index: 1; }
+  .dmPhases div.on { color: #ffd98a; font-weight: 700; }
+  .dmPodium { display: flex; align-items: flex-end; justify-content: center; gap: 8px; padding: 0 18px 10px; }
+  .dmPodium > div { flex: 1; min-width: 0; max-width: 220px; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 8px 8px; background: rgba(255,255,255,0.05); border-top: 3px solid var(--m); --m: #cd8a52; }
+  .dmPodium .p1 { --m: #f0c148; padding-top: 14px; background: rgba(240,193,72,0.13); } .dmPodium .p2 { --m: #c9d1d9; padding-top: 9px; }
+  .dmPodium .rk { font: 800 18px/1 Bahnschrift, 'Segoe UI', Arial; color: var(--m); }
+  .dmPodium .n { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+  .dmPodium strong { font: 800 28px/1.1 Bahnschrift, 'Segoe UI', Arial; color: var(--m); } .dmPodium strong small { margin-left: 4px; font-size: 11px; color: #a89d85; font-weight: 600; }
+  .dmPodium .w { min-height: 18px; } .dmPodium em { font-style: normal; font-size: 11px; color: #a89d85; }
+  table.dmT { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  table.dmT th { width: 46px; padding: 3px 6px; font-size: 11px; font-weight: 600; color: #8d8470; text-align: right; text-transform: uppercase; letter-spacing: .5px; white-space: nowrap; }
+  table.dmT th.rk { width: 48px; } table.dmT th.nm { width: auto; } table.dmT th.wp { width: 112px; }
+  table.dmT td { height: 25px; padding: 1px 6px; text-align: right; white-space: nowrap; border-top: 1px solid rgba(255,255,255,0.06); }
+  table.dmT .rk { text-align: center; } table.dmT .nm, table.dmT .wp { text-align: left; }
+  table.dmT td.wp { overflow: hidden; } table.dmT td.wp .ic { display: block; }
+  table.dmT td.rk b { display: inline-block; min-width: 20px; line-height: 19px; border-radius: 3px; font-size: 12px; color: #a89d85; }
+  table.dmT td.rk b.r1 { background: #f0c148; color: #1b1407; } table.dmT td.rk b.r2 { background: #c9d1d9; color: #14181c; } table.dmT td.rk b.r3 { background: #cd8a52; color: #1d1108; }
+  /* the bar behind a name: his kills against the leader's */
+  table.dmT td.nm { overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: #f3ead8; background: linear-gradient(90deg, rgba(240,178,74,0.2) var(--share), transparent var(--share)); }
+  table.dmT td.nm i { margin-left: 8px; padding: 0 5px; font: 700 10px/14px 'Segoe UI', Arial; font-style: normal; border-radius: 2px; background: #c0502b; color: #fff; }
+  table.dmT td.k { font-weight: 800; font-size: 16px; color: #ffd98a; }
+  table.dmT td.pg { font-size: 12px; color: #8d8470; }
+  table.dmT tr.dead td { color: #7a7364; } table.dmT tr.dead td.wp .ic { opacity: .4; }
+  table.dmT tr.me td { background-color: rgba(240,178,74,0.14); } table.dmT tr.me td.nm { color: #ffd98a; }
+  table.dmT tr.me td:first-child { box-shadow: inset 3px 0 0 #f0b24a; }
+  .dmFoot { padding: 7px 18px 9px; font-size: 13px; color: #d9cfb8; text-align: center; border-top: 1px solid rgba(240,200,130,0.2); }
+  @media (max-width: 640px) { table.dmT .ex, table.dmT .pg { display: none; } table.dmT th.wp { width: 80px; } }
+  @media (max-height: 640px) { table.dmT td { height: 19px; } .dmHead { padding-top: 6px; } .dmPodium { display: none; } }
   @media (max-width: 760px) {
     #scoreboard .panel { padding: 6px; max-height: 98vh; }
-    table.sb th.gear, table.sb td.gear { display: none; }
+    table.sb .ut, table.sb .gr, .sbBar .ec { display: none; }
+    table.sb td.wp .ic { zoom: 0.74; } .sbBar .ec + .al { margin-left: auto; }
     table.sb { font-size: 12px; } table.sb td, table.sb th { padding: 2px 4px; }
-    table.sb th.nm { width: auto; } table.sb th { width: 30px; } table.sb th.mo { width: 54px; } table.sb th.ex { width: 40px; } table.sb th.pg { width: 38px; } table.sb th.st { width: 14px; }
+    table.sb th { width: 26px; } table.sb th.wp { width: 96px; } table.sb th.mo { width: 54px; } table.sb th.ex { width: 40px; } table.sb th.pg { width: 36px; } table.sb th.st { width: 16px; }
+    .sbHist em { display: none; } .sbHist > div.gap { margin-right: 3px; }
     .sbTop > span { font-size: 22px; min-width: 44px; }
   }
-  @media (max-width: 480px) { table.sb .ex, table.sb .pg { display: none; } }
-  @media (max-height: 560px) { table.sb td { padding-top: 1px; padding-bottom: 1px; } .sbTop { margin-bottom: 4px; } }
+  @media (max-width: 480px) { table.sb .ex, table.sb .pg, table.sb .wp { display: none; } }
+  @media (max-height: 620px) { table.sb td { height: 20px; padding-top: 0; padding-bottom: 0; } .sbTop, .sbHist { margin-bottom: 4px; } .sbHist em { display: none; } }
   /* ---------- map overview (M) and map inspector */
   #overview { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.35); }
   #overviewCanvas { border: 1px solid #5a4a30; border-radius: 4px; }
@@ -443,6 +506,8 @@
 
 <!-- HUD -->
 <div id="hud" class="hidden">
+  <!-- the teammates' name tags (nametags.js): under everything, so the scope surround, flames and a flash cover them -->
+  <div id="nameTags"></div>
   <!-- first: the scope surround is the bottom layer, every HUD widget (radar, kill feed, scores...) draws over it -->
   <canvas id="scopeCanvas" class="hidden"></canvas>
   <div id="burnOv"><i></i><i></i></div>
@@ -464,7 +529,6 @@
   <div id="dmgDir"><div id="deathArrow" class="dmgArc hidden"></div></div>
   <div id="deathPanel" class="hidden"></div>
   <div id="center"></div>
-  <div id="dropTags"></div>
   <div id="hint"></div>
   <div id="notice"></div>
   <div id="progressLbl" class="hidden"></div>
@@ -483,7 +547,7 @@
     <div id="reloadLbl"></div>
   </div>
   <div id="chatLog"></div>
-  <input id="chatInput" type="text" class="hidden" maxlength="120" placeholder="Say to all (Enter to send, Esc to cancel)">
+  <input id="chatInput" type="text" class="hidden" maxlength="120" placeholder="Say to all">
   <div id="spec" class="hidden"></div>
   <div id="fps"></div>
   <div id="overview" class="hidden"><canvas id="overviewCanvas"></canvas></div>
@@ -518,10 +582,9 @@
           <path d="M40 14 V28 M40 48 V62 M16 38 H30 M50 38 H64" stroke="url(#mmEg)" stroke-width="3.4" stroke-linecap="round"/>
           <circle cx="40" cy="38" r="3.2" fill="#ff6a3a"/>
         </svg>
-        <div class="mm-wordmark"><b>DUST<i>II</i></b><span>Bomb defusal &middot; bots + LAN</span></div>
+        <div class="mm-wordmark"><b>DUST<i>II</i></b></div>
       </div>
       <div class="mm-slow" id="mmSlow" role="status" hidden><p><b></b><span></span></p><button type="button" title="Do not show this again" aria-label="Do not show this again">&#10005;</button></div>
-      <div class="mm-now" id="mmNow" aria-hidden="true">Now showing<b>&nbsp;</b></div>
     </header>
 
     <main class="mm-main">
@@ -529,41 +592,33 @@
       <nav class="mm-nav" id="mmNav" aria-label="Main menu">
         <button id="playOffline" class="mm-btn primary" type="button">
           <svg viewBox="0 0 24 24"><path d="M6 4 L20 12 L6 20 Z"/></svg>
-          <span>Play offline<small id="playSummary">5 v 5 vs bots</small></span>
+          <span>Play offline</span>
         </button>
         <button id="openLan" class="mm-btn" type="button" data-sheet="sheetLan">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
-          <span>LAN multiplayer<small>Host or join a server</small></span>
+          <span>LAN multiplayer</span>
         </button>
         <button id="inspectMap" class="mm-btn" type="button">
           <svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>
-          <span>Map inspector<small>Free-fly camera, no bots</small></span>
+          <span>Map inspector</span>
         </button>
         <button id="openModels" class="mm-btn" type="button">
           <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg>
-          <span>Model viewer<small>Every weapon, turned by hand</small></span>
+          <span>Model viewer</span>
         </button>
         <button id="openSettings" class="mm-btn" type="button" data-sheet="sheetSettings">
           <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
-          <span>Settings<small>Mouse, graphics, audio</small></span>
+          <span>Settings</span>
         </button>
         <button id="openXh" class="mm-btn" type="button" data-sheet="sheetXh">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>
-          <span>Crosshair<small>Shape, size, colour</small></span>
+          <span>Crosshair</span>
         </button>
         <button id="openControls" class="mm-btn" type="button" data-sheet="sheetControls">
           <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>
-          <span>Controls<small>Keys and mouse</small></span>
+          <span>Controls</span>
         </button>
       </nav>
-      <section class="mm-card mm-mapcard" aria-label="Featured area">
-        <div class="mm-map"><canvas id="mmMapCv" width="352" height="352"></canvas><i class="mm-pin" id="mmPin"></i></div>
-        <div class="mm-mapinfo">
-          <h3>Featured callout</h3>
-          <div class="mm-mapname"><span id="mmAreaName"></span><small id="mmAreaTod"></small></div>
-          <p class="mm-lore" id="mmAreaLore"></p>
-        </div>
-      </section>
       </div>
 
       <div aria-hidden="true"></div>
@@ -594,19 +649,14 @@
       </aside>
     </main>
 
-    <footer class="mm-foot">
-      <div class="mm-tip"><b>TIP</b><span id="mmTipText"></span><button id="mmTipNext" type="button" title="Next tip" aria-label="Next tip">&#9656;</button></div>
-      <div class="mm-meta"><kbd>&uarr;</kbd> <kbd>&darr;</kbd> navigate &nbsp; <kbd>Enter</kbd> select &nbsp;&middot;&nbsp; v1.0 &middot; three.js &middot; made offline</div>
-    </footer>
   </div>
 
   <div id="sheetLan" class="mm-sheetWrap hidden" data-sheet-root>
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="lanTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
       <h2 id="lanTitle">LAN MULTIPLAYER</h2>
-      <div class="sub">Play with friends on the same network. Bots fill empty slots; humans replace them.</div>
       <h4>Host</h4>
-      <div class="note" style="font-size:13px;line-height:1.55;color:#c9bfa6">Run <code>node server.js</code> on one PC (add <code>--quota 5 --difficulty hard</code> for options). It prints the addresses friends should open, and everyone clicks <b>Join server</b> below.</div>
+      <div class="note" style="font-size:13px;line-height:1.55;color:#c9bfa6"><code>node server.js</code></div>
       <h4>Join</h4>
       <div class="row"><label for="serverInput">Server</label><input id="serverInput" type="text" style="width:240px" spellcheck="false"><button id="joinLan" class="secondary">JOIN SERVER</button></div>
       <div id="lanStatus"></div>
@@ -617,24 +667,24 @@
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="setTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
       <h2 id="setTitle">SETTINGS</h2>
-      <div class="sub">Saved automatically. Bots can be changed in the Esc menu during a match.</div>
       <h4>Mouse</h4>
       <div class="row"><label>Sensitivity</label><input type="range" data-set="sens" min="0.1" max="6" step="0.05"><input type="number" data-set="sens" min="0.05" max="20" step="0.01"><span class="note" data-show="cm360"></span></div>
-      <div class="row"><label>Scoped sensitivity</label><input type="range" data-set="zoomSens" min="0.2" max="2.5" step="0.05"><input type="number" data-set="zoomSens" min="0.05" max="5" step="0.01"><span class="note">&times; sensitivity while zoomed</span></div>
-      <div class="row"><label>Mouse DPI</label><input type="number" data-set="dpi" min="100" max="32000" step="50" style="width:84px"><span class="note">only used for the cm / 360&deg; figure</span></div>
+      <div class="row" title="&times; sensitivity while zoomed"><label>Scoped sensitivity</label><input type="range" data-set="zoomSens" min="0.2" max="2.5" step="0.05"><input type="number" data-set="zoomSens" min="0.05" max="5" step="0.01"></div>
+      <div class="row" title="only used for the cm / 360&deg; figure"><label>Mouse DPI</label><input type="number" data-set="dpi" min="100" max="32000" step="50" style="width:84px"></div>
       <h4>Graphics</h4>
       <div class="row"><label>Quality</label><select data-set="quality"><option value="low">Low (fastest)</option><option value="medium">Medium</option><option value="high">High</option></select><span class="note" data-show="qualityInfo"></span></div>
       <div class="row"><label>Render scale</label><input type="range" data-set="renderScale" min="0.5" max="1" step="0.05"><span class="val" data-show="renderScale"></span></div>
-      <div class="row"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"><span class="note">lowers the render scale by itself when the frame rate drops</span></div>
-      <div class="row"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select><span class="note">uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery</span></div>
+      <div class="row" title="lowers the render scale by itself when the frame rate drops"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"></div>
+      <div class="row" title="uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select></div>
       <h4>Game</h4>
-      <div class="row"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span><span class="note">across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger</span></div>
+      <div class="row" title="across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span></div>
       <div class="row"><label>Aspect ratio</label><select data-set="aspect"><option value="native">Native (fills the screen)</option><option value="4:3">4:3 stretched</option><option value="16:10">16:10 stretched</option></select><span class="note" data-show="aspectInfo"></span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
-      <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
-      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">the path of every one of your bullets stays visible for a moment</span></div>
+      <div class="row" title="Ctrl+W can not close the tab; hold Esc to leave full screen (Chrome / Edge, on localhost or https)"><label>Fullscreen (blocks Ctrl+W)</label><input type="checkbox" data-set="fullscreen"></div>
+      <div class="row" title="players stand out more against walls and shade"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"></div>
+      <div class="row" title="the path of every one of your bullets stays visible for a moment"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"></div>
     </div>
   </div>
 
@@ -642,7 +692,6 @@
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="xhTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
       <h2 id="xhTitle">CROSSHAIR</h2>
-      <div class="sub">Saved automatically. The same editor is in the Esc menu during a match.</div>
       <div id="xhMenuHost"></div>
     </div>
   </div>
@@ -655,10 +704,10 @@
         <div><b>WASD</b>move</div><div><b>Mouse</b>aim</div><div><b>LMB</b>fire / plant (C4)</div><div><b>RMB</b>scope / zoom · fire mode (Glock, FAMAS) · R8 fan</div>
         <div><b>R</b>reload</div><div><b>Space</b>jump</div><div><b>C / Ctrl</b>crouch</div><div><b>Shift</b>walk (quiet)</div>
         <div><b>1 2 3 5</b>weapon slots</div><div><b>4</b>grenades (again = next)</div><div><b>Q / Wheel</b>switch weapon</div><div><b>B</b>buy menu (R in it = rebuy last)</div><div><b>J</b>ask the team for a drop</div>
-        <div><b>E</b>defuse / pick up</div><div><b>G</b>drop weapon</div><div><b>Tab</b>scoreboard</div><div><b>Y</b>chat</div>
-        <div><b>Grenade</b>hold LMB/RMB, release</div><div><b>Knife</b>LMB slash · RMB heavy stab</div>
+        <div><b>E</b>defuse / pick up what you aim at</div><div><b>G</b>drop weapon</div><div><b>Tab</b>scoreboard</div><div><b>Y</b>chat</div>
+        <div><b>Grenade</b>release LMB throw · RMB lob · both medium</div><div><b>Spectating</b>LMB / RMB next player · V view</div><div><b>Knife</b>LMB slash · RMB heavy stab</div>
         <div><b>M</b>map overview</div><div><b>F</b>inspect weapon</div>
-        <div><b>F2</b>map inspector (offline)</div><div><b>Esc</b>pause / settings (again: resume)</div>
+        <div><b>F2</b>map inspector (offline)</div><div><b>Esc</b>pause / settings (again: resume; hold: leave full screen)</div>
       </div>
     </div>
   </div>
@@ -667,7 +716,7 @@
 <!-- Pause menu -->
 <div id="pauseMenu" class="overlay hidden">
   <div class="panel">
-    <h1 style="font-size:28px">PAUSED</h1><div class="sub">Esc or Resume to return to the game</div>
+    <h1 style="font-size:28px">PAUSED</h1>
     <div class="row"><button id="resumeBtn">RESUME</button><button id="teamT" class="secondary">Join T</button><button id="teamCT" class="secondary">Join CT</button></div>
     <div class="tabs"><button data-tab="tabMatch" class="on">Match</button><button data-tab="tabXh">Crosshair</button><button data-tab="tabSet">Settings</button></div>
 
@@ -698,7 +747,7 @@
           <div class="row"><label>Gap</label><input id="xhGap" type="range" min="-2" max="16" step="1"><span class="val" id="xhGapV"></span></div>
           <div class="row"><label>Opacity</label><input id="xhAlpha" type="range" min="0.2" max="1" step="0.05"><span class="val" id="xhAlphaV"></span></div>
           <div class="row"><label>Outline</label><input id="xhOutline" type="checkbox"><label style="min-width:auto">T-style</label><input id="xhT" type="checkbox"></div>
-          <div class="row"><label>Follow recoil</label><input id="xhRecoil" type="checkbox"><span style="font-size:12px;color:#999">crosshair shows where the spray actually lands</span></div>
+          <div class="row"><label>Follow recoil</label><input id="xhRecoil" type="checkbox"></div>
           <div class="row"><button id="xhReset" class="secondary small">Reset to default</button></div>
         </div>
       </div>
@@ -707,41 +756,38 @@
     <div class="tab" id="tabSet">
       <h2>Mouse</h2>
       <div class="row"><label>Sensitivity</label><input type="range" data-set="sens" min="0.1" max="6" step="0.05"><input type="number" data-set="sens" min="0.05" max="20" step="0.01"><span class="note" data-show="cm360"></span></div>
-      <div class="row"><label>Scoped sensitivity</label><input type="range" data-set="zoomSens" min="0.2" max="2.5" step="0.05"><input type="number" data-set="zoomSens" min="0.05" max="5" step="0.01"><span class="note">× sensitivity while zoomed</span></div>
-      <div class="row"><label>Mouse DPI</label><input type="number" data-set="dpi" min="100" max="32000" step="50" style="width:84px"><span class="note">only used for the cm / 360° figure</span></div>
-      <div class="note" style="margin:2px 0 6px">Same scale as CS:GO / CS2, so you can copy your in-game value. Lower = steadier aim; most CS players
-        sit around 25–50 cm per full turn.</div>
+      <div class="row" title="× sensitivity while zoomed"><label>Scoped sensitivity</label><input type="range" data-set="zoomSens" min="0.2" max="2.5" step="0.05"><input type="number" data-set="zoomSens" min="0.05" max="5" step="0.01"></div>
+      <div class="row" title="only used for the cm / 360° figure"><label>Mouse DPI</label><input type="number" data-set="dpi" min="100" max="32000" step="50" style="width:84px"></div>
       <h2>Graphics</h2>
       <div class="row"><label>Quality</label><select data-set="quality"><option value="low">Low (fastest)</option><option value="medium">Medium</option><option value="high">High</option></select><span class="note" data-show="qualityInfo"></span></div>
       <div class="row"><label>Render scale</label><input type="range" data-set="renderScale" min="0.5" max="1" step="0.05"><span class="val" data-show="renderScale"></span></div>
-      <div class="row"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"><span class="note">lowers the render scale by itself when the frame rate drops below 60</span></div>
-      <div class="row"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select><span class="note">uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery</span></div>
+      <div class="row" title="lowers the render scale by itself when the frame rate drops below 60"><label>Dynamic resolution</label><input type="checkbox" data-set="dynRes"></div>
+      <div class="row" title="uncapped draws every screen refresh (120 / 144 Hz…): more heat and battery"><label>Frame rate cap</label><select data-set="fpsCap"><option value="60">60 fps</option><option value="display">Display rate (uncapped)</option></select></div>
       <h2>Game</h2>
-      <div class="row"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"><span class="note">players stand out more against walls and shade</span></div>
-      <div class="row"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"><span class="note">the path of every one of your bullets stays visible for a moment</span></div>
-      <div class="row"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span><span class="note">across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger</span></div>
+      <div class="row" title="players stand out more against walls and shade"><label>Player contrast</label><input type="checkbox" data-set="playerContrast"></div>
+      <div class="row" title="the path of every one of your bullets stays visible for a moment"><label>Clear tracers</label><input type="checkbox" data-set="clearTracers"></div>
+      <div class="row" title="across a 16:9 screen; 106&deg; is CS. Lower makes everything bigger"><label>Field of view</label><input type="range" data-set="fov" min="80" max="120" step="1"><span class="val" data-show="fov"></span></div>
       <div class="row"><label>Aspect ratio</label><select data-set="aspect"><option value="native">Native (fills the screen)</option><option value="4:3">4:3 stretched</option><option value="16:10">16:10 stretched</option></select><span class="note" data-show="aspectInfo"></span></div>
       <div class="row"><label>Viewmodel FOV</label><input type="range" data-set="vmFov" min="50" max="78" step="1"><span class="val" data-show="vmFov"></span></div>
       <div class="row"><label>Volume</label><input type="range" data-set="vol" min="0" max="1" step="0.05"></div>
       <div class="row"><label>Announcer voice</label><input type="checkbox" data-set="voice"></div>
+      <div class="row" title="Ctrl+W can not close the tab; hold Esc to leave full screen (Chrome / Edge, on localhost or https)"><label>Fullscreen (blocks Ctrl+W)</label><input type="checkbox" data-set="fullscreen"></div>
     </div>
   </div>
 </div>
 
 <!-- Buy menu -->
-<div id="prot" class="hidden">SPAWN PROTECTION <span id="protT"></span><small>ends when you move, turn or shoot</small></div>
+<div id="prot" class="hidden">SPAWN PROTECTION <span id="protT"></span></div>
 <div id="buyMenu" class="overlay hidden">
   <div class="panel">
-    <div class="row" style="justify-content:space-between"><h1 style="font-size:26px">BUY MENU</h1><div style="display:flex;align-items:baseline;gap:22px"><div style="font-size:22px;color:#8ee07a;font-variant-numeric:tabular-nums">$<span id="buyMoney"></span></div><div id="buyTimerBox"><span id="buyTimer">-</span></div></div></div>
-    <div class="sub" id="buyHint">Right-click an item to refund it, or choose Refund and click the item.</div>
-    <div id="buyReason"></div>
+    <div class="buyHead"><div class="buyCash">$<span id="buyMoney"></span></div><div id="buyReason"></div><div id="buyTimerBox"><span id="buyTimer">-</span></div></div>
     <div class="buyGrid" id="buyGrid"></div>
-    <div id="buyTeam"></div>
-    <div class="row" style="margin-top:10px">
-      <button type="button" id="buyRebuy" class="secondary">Rebuy last (R)</button>
-      <button type="button" id="buyDropReq" class="secondary">Request a drop (J)</button>
+    <div class="buyLower"><div id="buyInfo"></div><div id="buyTeam"></div></div>
+    <div class="buyBar">
+      <button type="button" id="buyRebuy" class="secondary">Rebuy <kbd>R</kbd></button>
+      <button type="button" id="buyDropReq" class="secondary">Ask for a drop <kbd>J</kbd></button>
       <button type="button" id="buyRefund" class="secondary" aria-pressed="false">Refund</button>
-      <button id="buyClose" class="secondary">Close (B / Esc)</button>
+      <button id="buyClose" class="secondary">Close <kbd>B</kbd></button>
     </div>
   </div>
 </div>
@@ -749,7 +795,6 @@
 <!-- Practice range (js/lab.js; the buttons' order is their number key) -->
 <div id="labMenu" class="hidden" role="dialog" aria-labelledby="labTitle">
   <h2 id="labTitle">PRACTICE <small id="labCount">0 / 10</small></h2>
-  <p>They are placed where the crosshair points. Dummies keep the damage they take.</p>
   <button type="button" data-lab="dummy"><b>1</b><span>Add a dummy</span></button>
   <button type="button" data-lab="bot"><b>2</b><span>Add a bot</span></button>
   <button type="button" data-lab="del"><b>3</b><span>Remove the one aimed at</span></button>

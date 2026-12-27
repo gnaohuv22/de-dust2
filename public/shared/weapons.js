@@ -191,7 +191,7 @@ export const WEAPONS = {
     recoil: rc(0.65, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
 
   // grenades (slot 4): fuse in seconds, max = how many one player may carry
-  hegrenade: { name: 'HE Grenade', slot: 4, type: 'grenade', nade: 'he', price: 300, max: 1, fuse: 1.6, damage: 98, radius: 8.5, pen: 0.57,
+  hegrenade: { name: 'HE Grenade', slot: 4, type: 'grenade', nade: 'he', price: 300, max: 1, fuse: 1.6, damage: 99, radius: 8.89, pen: 0.575,
     speed: 6.1, reward: 300, deploy: 0.55 },
   flashbang: { name: 'Flashbang', slot: 4, type: 'grenade', nade: 'flash', price: 200, max: 2, fuse: 1.6, speed: 6.1, deploy: 0.55 },
   smokegrenade: { name: 'Smoke Grenade', slot: 4, type: 'grenade', nade: 'smoke', price: 300, max: 1, fuse: 1.2, speed: 6.1, deploy: 0.55 },
@@ -200,6 +200,11 @@ export const WEAPONS = {
 };
 // from here on in game speeds (body.js MOVE)
 for (const W of Object.values(WEAPONS)) { if (W.speed) W.speed *= MOVE; if (W.scopedSpeed) W.scopedSpeed *= MOVE; }
+
+// HE blast damage d metres from the body (the nearest point of its upright axis), before armour. CS2: 99 at the blast,
+// straight down to nothing at 350 units (8.89 m); armour lets 57.5% through (57 at most). Teammates take 85% of it.
+export function heDamage(d) { const G = WEAPONS.hegrenade; return G.damage * Math.max(0, 1 - d / G.radius); }
+export const HE_TEAM_DAMAGE = 0.85;
 
 export const GRENADES = ['hegrenade', 'flashbang', 'smokegrenade', 'molotov', 'incgrenade'];
 

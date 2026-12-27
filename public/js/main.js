@@ -5,8 +5,7 @@ import { loadSounds } from './audio.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
 import { openLocal, WsConnection } from './net.js';
 import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
-import { createMenuBackground, getRadar } from './menubg.js';
-import { SIZE } from '../shared/map.js';
+import { createMenuBackground } from './menubg.js';
 
 const $ = (id) => document.getElementById(id);
 let game = null, leaveTimer = 0;
@@ -33,7 +32,6 @@ $('serverInput').value = location.host || 'localhost:8080';
 
 fetch('/api/info').then(r => r.json()).then(info => {
   const addrs = info.ips.map(ip => `http://${ip}:${info.port}`).join('  ·  ');
-  $('openLan').querySelector('small').textContent = `Server online · ${info.players} connected`;
   $('lanStatus').innerHTML = `LAN server online (${info.players} connected). Friends on your network can open: <b>${addrs || location.origin}</b>`;
 }).catch(() => {
   $('lanStatus').style.color = '#c99';
@@ -248,59 +246,22 @@ if (!AUTOSTART) html.classList.remove('autostart');   // the inline head script 
 
 const mm = $('mainMenu');
 $('lanStatus').setAttribute('role', 'status');
-let bg = null, tipTimer = 0, tipIdx = Math.floor(Math.random() * 1000);
+let bg = null;
 const bgQuality = () => (QUALITY[settings.quality] ? settings.quality : 'medium');
 function stopBg() { if (bg) { bg.dispose(); bg = null; } }
 function startBg() {
   stopBg();
   bg = createMenuBackground($('mmStage'), $('mmDust'), bgQuality());
-  const a = bg.area, t = bg.tod;
-  $('mmNow').innerHTML = `Now showing<b>${a.name} <em>&middot; ${t.label}</em></b>`;
-  $('mmAreaName').textContent = a.name; $('mmAreaTod').textContent = t.label; $('mmAreaLore').textContent = a.lore;
+  const t = bg.tod;
   $('mmTint').style.background = t.tint;
-  $('mmPin').style.left = (a.at[0] / SIZE * 100) + '%'; $('mmPin').style.top = (a.at[1] / SIZE * 100) + '%';
-  const cv = $('mmMapCv'), g = cv.getContext('2d');
-  g.clearRect(0, 0, cv.width, cv.height); g.drawImage(getRadar(), 0, 0, cv.width, cv.height);
 }
 
-const TIPS = [
-  'Right-click an item in the buy menu to sell it back during freeze time for a full refund.',
-  'Hold the bomb button on a site to plant; stand still for 3.2 seconds. Defusing with a kit halves the time.',
-  'Smoke Mid Doors to cut the map in half; flash for your teammate, not for yourself.',
-  'Walk with Shift to stay silent. Bots and humans both listen for footsteps.',
-  'Crouch to tighten your first shot; spray control is a pattern you can learn.',
-  'SMGs stay accurate on the run and hit hardest within 8 metres; past 20 metres a rifle wins.',
-  'Through the AUG and SG 553 sight the gun kicks far less, and the red dot shows where the next bullet goes.',
-  'Buying the same gear as your team keeps the economy healthy: full-buy together, save together.',
-  'Long A, Pit, Goose, Car: learn the callouts and your teammates will know where you are.',
-  'Throw an HE where an enemy will run, not where he stands. Utility is timing.',
-  'The M key opens the map overview, and F2 starts the free-fly map inspector in an offline match.',
-  'Scoped rifles and snipers have two zoom levels; right-click again to cycle.',
-  'Pick up a dropped weapon with E, and drop yours for a teammate with G.',
-  'Low on money? An eco round saves cash for a full buy next round.',
-  'Dust 2 lore: every long-range duel here has ended at least once with someone shouting "B!".',
-  'Bots get smarter on Hard: they flash, smoke and rotate. Try Easy to practise your aim first.',
-];
-function showTip(step) {
-  const el = $('mmTipText');
-  tipIdx = (tipIdx + step + TIPS.length) % TIPS.length;
-  el.classList.remove('in');
-  setTimeout(() => { el.textContent = TIPS[tipIdx]; el.classList.add('in'); }, el.textContent ? 260 : 0);
-}
-$('mmTipNext').onclick = () => { showTip(1); startTips(); };
 // a browser that only interprets the game's JavaScript: say so, and how to change it
 setTimeout(() => {
   if (settings.slowJsOk || !interpreted()) return;
   const box = $('mmSlow'); box.querySelector('b').textContent = SLOW_JS; box.querySelector('span').textContent = SLOW_JS_FIX; box.hidden = false;
   box.querySelector('button').onclick = () => { box.hidden = true; settings.slowJsOk = true; saveSettings(); };
 }, 1500);
-const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-// auto-rotation pauses while the tip is hovered/focused and is off entirely with reduced motion (use the next button)
-function startTips() {
-  clearInterval(tipTimer);
-  if (!REDUCED) tipTimer = setInterval(() => { if (!document.hidden && !mm.querySelector('.mm-tip:hover, .mm-tip:focus-within')) showTip(1); }, 9000);
-}
-
 // procedural emblem: seeded from the name + a re-rollable salt, tinted by the chosen team
 let avatarSalt = 0;
 try { avatarSalt = +localStorage.getItem('csd2avatar') || Math.floor(Math.random() * 1e6); localStorage.setItem('csd2avatar', String(avatarSalt)); } catch { avatarSalt = 1; }
@@ -342,17 +303,12 @@ function syncTeam() {
 for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () => { $('teamSel').value = b.dataset.v; syncTeam(); };
 $('teamSel').addEventListener('change', syncTeam);
 
-const DIFF = { beginner: 'Beginner', easy: 'Easy', normal: 'Normal', hard: 'Hard', expert: 'Expert' };
 const DM_MIN = { 6: 5, 16: 10, 24: 12, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
 const RND_TXT = { 6: 'Quick (6 rounds)', 16: 'Short (MR8 · 16 rounds)', 24: 'Competitive (MR12 · 24 rounds)', 30: 'Long (MR15 · 30 rounds)' };
 function syncSummary() {
-  const n = $('quotaSel').value, dm = $('modeSel').value === 'dm', lab = $('modeSel').value === 'lab';
+  const dm = $('modeSel').value === 'dm', lab = $('modeSel').value === 'lab';
   for (const id of ['quotaSel', 'diffSel', 'roundsSel']) $(id).disabled = lab;
-  const r = +$('roundsSel').value;
   for (const o of $('roundsSel').options) o.textContent = dm ? `${DM_MIN[o.value]} minutes` : RND_TXT[o.value];
-  $('playSummary').textContent = lab ? 'Practice range · everything free · place bots and dummies with N, read the damage beside them' : dm
-    ? `Deathmatch · ${n * 2} players, everyone vs everyone · ${DIFF[$('diffSel').value]} · ${DM_MIN[r]} min: pistols → light → medium → heavy, all free`
-    : `${n} v ${n} vs bots · ${DIFF[$('diffSel').value]} · ${r} rounds (MR${Math.floor(r / 2)}, overtime MR3)`;
 }
 for (const id of ['modeSel', 'quotaSel', 'diffSel', 'roundsSel']) $(id).addEventListener('change', syncSummary);
 
@@ -413,12 +369,12 @@ function showMenu() {
   mm.classList.remove('hidden', 'leaving', 'entering');
   void mm.offsetWidth; mm.classList.add('entering');
   syncTeam(); syncSummary();
-  startBg(); showTip(1); startTips();
+  startBg();
   $('playOffline').focus({ preventScroll: true });
 }
 function hideMenu() {
   closeSheet(true); shell.inert = true;   // no keyboard input reaches the menu while it fades out
-  stopBg(); clearInterval(tipTimer);
+  stopBg();
   clearTimeout(leaveTimer);
   if (html.classList.contains('autostart')) { mm.classList.add('hidden'); return; }
   mm.classList.add('leaving');

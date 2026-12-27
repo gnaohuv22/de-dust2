@@ -2,7 +2,7 @@
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, heDamage, HE_TEAM_DAMAGE, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, smokeDepthAt, SMOKE_HOLE, smokeHoleRadius, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
@@ -69,6 +69,27 @@ const isProp = m => m >= 40 && m <= 42;
 const propCells = new Set(), nearProp = (x, z) => PROPS.some(p => Math.abs(p.x - x) < 3.2 && Math.abs(p.z - z) < 3.2);
 for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k++) { const x = Math.floor(p.x) + i, z = Math.floor(p.z) + k; if (floorLevels(x + 0.5, z + 0.5).some(l => isProp(l.material))) propCells.add(z * SIZE + x); }
 
+// Things on the floor. Each lies along dropYaw (the client turns its model the same way), so E can take the one the crosshair is on:
+// it counts as a stick DROP_HALF long either side of its middle, and the crosshair may miss it by AIM_SLACK.
+export const dropYaw = (id) => (id * 2.39996) % (Math.PI * 2);
+const DROP_HALF = { pistol: 0.11, smg: 0.3, rifle: 0.45, sniper: 0.56, shotgun: 0.5, mg: 0.52, grenade: 0.07, kit: 0.15, c4: 0.15 }, AIM_SLACK = 0.2;
+export function aimedDrop(drops, eye, yaw, pitch, ok) {
+  const [fx, fy, fz] = dirFromAngles(yaw, pitch);
+  let best = null, bd = AIM_SLACK;
+  for (const d of drops) {
+    if (!ok(d)) continue;
+    const half = DROP_HALF[WEAPONS[d.w]?.type] ?? DROP_HALF[d.kind], a = dropYaw(d.id), n = Math.ceil(half / 0.04);
+    for (let i = -n; i <= n; i++) {
+      const x = d.x + Math.sin(a) * half * i / n - eye[0], y = d.y + 0.06 - eye[1], z = d.z + Math.cos(a) * half * i / n - eye[2];
+      const along = x * fx + y * fy + z * fz, off = Math.hypot(x - fx * along, y - fy * along, z - fz * along), L = Math.hypot(x, y, z);
+      if (along > 0 && off < bd && !raycast(eye[0], eye[1], eye[2], x / L, y / L, z / L, L - 0.1)) { bd = off; best = d; }
+    }
+  }
+  return best;
+}
+const MAX_DROPS = 64;
+const BLAST = { radius: 6, push: 3.2 };   // an HE throws what lies within radius m of it, up to push m (the closer the farther)
+
 // a fresh drop flies from the hands to its resting spot (x, y, z are the resting spot from the start; nobody picks it up before it lands)
 const DROP_TOSS_VY = 3;
 const dropFlightTime = (h) => Math.min(1.2, (DROP_TOSS_VY + Math.sqrt(DROP_TOSS_VY * DROP_TOSS_VY + 2 * PHYS.gravity * Math.max(0, h))) / PHYS.gravity);
@@ -94,6 +115,7 @@ export class Sim {
     this.phaseEnd = 0;
     this.roundNum = 0;
     this.score = { T: 0, CT: 0 };
+    this.history = [];   // one [winner, the side it played then, reason] per round; winner goes with the team through a side swap (scoreboard)
     this.resetLosses();
     this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;   // overtime period (0 = regulation), score when it began, first round after the last side swap
     this.bomb = null;
@@ -186,6 +208,7 @@ export class Sim {
   // ------------------------------------------------------------- match/round flow
   startMatch() {
     this.score = { T: 0, CT: 0 };
+    this.history = [];
     this.resetLosses();
     this.roundNum = 0;
     this.ot = 0; this.otBase = { T: 0, CT: 0 }; this.swapRound = 0;
@@ -292,6 +315,7 @@ export class Sim {
     this.phase = 'post';
     this.phaseEnd = this.time + this.cfg.roundEndDelay;
     this.score[winner]++;
+    this.history = [...this.history, [winner, winner, reason]];   // (a new array each time: the LAN delta compares by value)
     const loser = winner === 'T' ? 'CT' : 'T';
     this.lossStreak[winner] = Math.max(0, this.lossStreak[winner] - 1);
     this.lossStreak[loser] = Math.min(this.lossStreak[loser] + 1, 5);
@@ -371,6 +395,7 @@ export class Sim {
     }
     if (swap) {
       this.score = { T: this.score.CT, CT: this.score.T };
+      this.history = this.history.map(([w, side, why]) => [w === 'T' ? 'CT' : 'T', side, why]);
       this.otBase = { T: this.otBase.CT, CT: this.otBase.T };
       this.swapRound = this.roundNum + 1;   // bots forget the opponent they read in the previous half
     }
@@ -545,8 +570,7 @@ export class Sim {
       if (W.team && W.team !== p.team && !this.lab()) return false;
       const have = p.nades[item] || 0;
       const cost = this.free() ? 0 : W.price;
-      if (p.money < cost || have >= W.max || this.nadeCount(p) >= MAX_GRENADES) return false;
-      if (W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)) return false;
+      if (p.money < cost || !this.canCarry(p, item)) return false;
       p.nades[item] = have + 1;
       p.money -= cost; p.rs.spent += cost; (p.bought || (p.bought = [])).push({ item, cost });
       if (!p.nadeSel) p.nadeSel = item;
@@ -647,7 +671,7 @@ export class Sim {
     p.money -= W.price; p.rs.spent += W.price;
     const d = { id: this.nextDropId++, kind: 'gun', w: item, ws: newWeapon(item), x: mate.pos.x, y: standHeight(mate.pos.x, mate.pos.z, mate.pos.y), z: mate.pos.z, noPick: p.id, noPickUntil: this.time + 5, forId: mate.id, forUntil: this.time + 4 };
     this.drops.push(d);
-    if (this.drops.length > 40) this.drops.shift();
+    this.capDrops();
     this.emit({ type: 'buy', id: p.id, item, slot: 0 });
     return true;
   }
@@ -677,6 +701,7 @@ export class Sim {
   // ------------------------------------------------------------- weapons
   hasSlot(p, s) { return s === 4 ? this.nadeCount(p) > 0 : s === 5 ? p.c4 : !!p.inv[s]; }
   nadeCount(p) { let n = 0; for (const k in p.nades) n += p.nades[k]; return n; }
+  canCarry(p, id) { const W = WEAPONS[id]; return (p.nades[id] || 0) < W.max && this.nadeCount(p) < MAX_GRENADES && !(W.nade === 'fire' && (p.nades.molotov || p.nades.incgrenade)); }
   pickNade(p, pref) {
     if (pref && p.nades[pref] > 0) return pref;
     return GRENADES.find(g => p.nades[g] > 0) || null;
@@ -844,6 +869,8 @@ export class Sim {
     const W = WEAPONS[wid], t = this.time;
     p.nades[wid]--;
     if (p.nades[wid] <= 0) delete p.nades[wid];
+    // (keep no more purchase records than he still holds: a thrown one is not refunded with a picked-up one)
+    for (let i = (p.bought?.length || 0) - 1, n = (p.bought || []).filter(b => b.item === wid).length - (p.nades[wid] || 0); i >= 0 && n > 0; i--) if (p.bought[i].item === wid) { p.bought.splice(i, 1); n--; }
     p.primed = 0;
     const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z];
     const f = dirFromAngles(p.yaw, p.pitch);
@@ -922,15 +949,17 @@ export class Sim {
       for (const q of this.players.values()) {
         if (!q.alive) continue;
         if (owner && q !== owner && q.team === owner.team && !this.cfg.friendlyFire && !this.cfg.nadeFriendlyFire) continue;
-        const cy = q.pos.y + BODY, d = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z);
+        // (distance to the nearest point between the feet and the eyes: one at the feet does the full damage)
+        const cy = q.pos.y + BODY, ny = Math.max(q.pos.y, Math.min(q.pos.y + eyeHeight(q.crouch), g.y)), d = Math.hypot(q.pos.x - g.x, ny - g.y, q.pos.z - g.z);
         if (d > W.radius) continue;
         const o = [g.x, g.y + 0.15, g.z];
         if (![q.pos.y + 0.3, cy, q.pos.y + 1.6 * BODY].some(y => !raycastSeg(o, [q.pos.x, y, q.pos.z]))) continue;
-        const dmg = W.damage * Math.pow(1 - d / W.radius, 1.5);
+        const dmg = heDamage(d) * (owner && q !== owner && !this.foe(owner, q) ? HE_TEAM_DAMAGE : 1);
         if (dmg < 1) continue;
-        const dir = d > 0.01 ? [(q.pos.x - g.x) / d, (cy - g.y) / d, (q.pos.z - g.z) / d] : null;
+        const l = Math.hypot(q.pos.x - g.x, cy - g.y, q.pos.z - g.z), dir = l > 0.01 ? [(q.pos.x - g.x) / l, (cy - g.y) / l, (q.pos.z - g.z) / l] : null;
         this.damage(q, owner, dmg, 'chest', W, dir, 'he');
       }
+      this.blowDrops(g);
       for (const q of this.players.values()) if (q.brain && q.alive) q.brain.hearAt(g, 30 * LEGACY_GROW);
     } else if (g.kind === 'flash') {
       this.emit(ev);
@@ -1182,7 +1211,7 @@ export class Sim {
     const lost = Math.min(d, v.hp);
     v.hp -= d;
     v.lastAttacker = a ? a.id : 0;
-    if (a && a.team !== v.team) { a.dmgRound += lost; a.dmgTotal += lost; }
+    if (a && this.foe(a, v)) { a.dmgRound += lost; a.dmgTotal += lost; }
     const ev = { type: 'hit', a: a ? a.id : 0, v: v.id, d, ad: lost, part, hp: Math.max(0, v.hp), dir: dir ? dir.map(r2) : null };
     if (kind) ev.k = kind;
     if (kind !== 'fire') {
@@ -1218,6 +1247,7 @@ export class Sim {
     if (own && a && a !== v) {   // the killer was in the air (a real jump or drop, not a step down) / blind from a flash (however little of it is left)
       if (!a.onGround && a.pos.y - groundAt(a.pos.x, a.pos.z, PHYS.radius, a.pos.y) > 0.2) ev.air = true;
       if (a.flashUntil > this.time) ev.bl = true;
+      if (WEAPONS[weapon]?.scope && !a.ctl.scoped) ev.ns = true;   // a sniper rifle fired without its scope
     }
     this.emit(ev);
     if (!this.lab()) botKillHook(this, v, a, weapon, hs);
@@ -1230,34 +1260,80 @@ export class Sim {
     else if (p.inv[2] && p.inv[2].id !== defaultPistol(p.team)) this.dropItem(p, 2, 0);
     if (p.c4) this.dropItem(p, 5, 0);
     if (p.defuser) this.dropKit(p);
+    this.dropNade(p);
   }
 
   // a dead CT's defuse kit stays on the floor (kind 'kit'), a step to his side so that it does not lie inside the gun
   dropKit(p) {
     if (this.dm() || !p.defuser) return;
     p.defuser = false;
-    const r = dirFromAngles(p.yaw - Math.PI / 2, 0), off = raycast(p.pos.x, p.pos.y + 0.3, p.pos.z, r[0], 0, r[2], 0.8) ? 0 : 0.45;
+    this.dropBeside(p, 'kit', 'defuser', -Math.PI / 2);
+  }
+  // and one grenade, to the other side: the first he carries, in the order of the 4 key (kind 'nade')
+  dropNade(p) {
+    const w = this.pickNade(p);
+    if (this.dm() || !w) return;
+    if (--p.nades[w] <= 0) delete p.nades[w];
+    p.nadeSel = this.pickNade(p);
+    this.dropBeside(p, 'nade', w, Math.PI / 2);
+  }
+  dropBeside(p, kind, w, turn) {
+    const r = dirFromAngles(p.yaw + turn, 0), off = raycast(p.pos.x, p.pos.y + 0.3, p.pos.z, r[0], 0, r[2], 0.8) ? 0 : 0.45;
     const x = p.pos.x + r[0] * off, z = p.pos.z + r[2] * off;
-    this.drops.push({ id: this.nextDropId++, kind: 'kit', w: 'defuser', x, y: standHeight(x, z, p.pos.y), z, noPick: p.id, noPickUntil: this.time + 1.0 });
-    this.tossDrop(this.drops[this.drops.length - 1], p);
-    if (this.drops.length > 40) this.drops.shift();
+    const d = { id: this.nextDropId++, kind, w, x, y: standHeight(x, z, p.pos.y), z, noPick: p.id, noPickUntil: this.time + 1.0 };
+    this.tossDrop(d, p);
+    this.drops.push(d);
+    this.capDrops();
+  }
+  // the oldest things go first, never the C4
+  capDrops() { while (this.drops.length > MAX_DROPS) this.drops.splice(this.drops.findIndex(d => d.kind !== 'c4'), 1); }
+
+  // The first floor below a straight flight from (x, z), as far out as somebody could walk to it: up a flight of stairs step by step, not on the floor under
+  // them, nor on a ledge or inside a prop, and never where there is no floor. base: the floor the flight starts over; top: its height;
+  // f: direction. y stays undefined when there is no such spot.
+  landing(x, z, base, top, f, far) {
+    const h = raycast(x, top, z, f[0], 0, f[2], far + 0.5);
+    const low = raycast(x, base + 0.3, z, f[0], 0, f[2], far + 0.5), stop = isProp(low?.material) ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
+    const dist = stop !== undefined ? Math.max(0, stop - 0.5) : far;
+    let k = 0, up = base, y;
+    for (let i = 1, n = Math.ceil(dist / 0.1); i <= n; i++) {
+      const s = dist * i / n, sx = x + f[0] * s, sz = z + f[2] * s, g = meshGround(sx, sz, 0.001, top);
+      if (!Number.isFinite(g) || g > up + STEP_HEIGHT) continue;
+      up = Math.max(base, g);
+      if (!blockedAt(sx, sz, g, PHYS.stepH, 0.05, 0.3)) { k = s; y = g; }
+    }
+    return { x: x + f[0] * k, z: z + f[2] * k, y };
+  }
+
+  // an HE going off throws what lies on the floor away from it (never the C4: it must not end up somewhere awkward)
+  blowDrops(g) {
+    const t = this.time, o = [g.x, g.y + 0.15, g.z];
+    for (const d of this.drops) {
+      if (d.kind === 'c4') continue;
+      let { x, y, z } = d;
+      if (t < d.land) {   // still in the air: from where it is now
+        const T = d.land - d.t0, k = Math.max(0, (t - d.t0) / T);
+        x = d.fx + (d.x - d.fx) * k; z = d.fz + (d.z - d.fz) * k; y = d.fy + (d.y - d.fy) * k + PHYS.gravity * T * T / 2 * k * (1 - k);
+      }
+      const dist = Math.hypot(x - g.x, y - g.y, z - g.z);
+      if (dist >= BLAST.radius || raycastSeg(o, [x, y + 0.2, z])) continue;
+      const s = 1 - dist / BLAST.radius, h = Math.hypot(x - g.x, z - g.z), a = dropYaw(d.id);
+      const f = h > 0.05 ? [(x - g.x) / h, 0, (z - g.z) / h] : [Math.sin(a), 0, Math.cos(a)];
+      const to = this.landing(x, z, d.y, Math.max(y, d.y) + 1, f, 0.4 + BLAST.push * s);
+      d.fx = x; d.fy = y + 0.05; d.fz = z; d.t0 = t; d.land = t + 0.3 + 0.45 * s;   // (higher and longer the closer)
+      if (to.y !== undefined) { d.x = to.x; d.y = to.y; d.z = to.z; }   // (else it only hops where it was going to lie)
+    }
   }
 
   dropItem(p, slot, throwDist) {
     if (this.dm()) return;   // (Deathmatch: nothing is ever dropped)
-    let x = p.pos.x, z = p.pos.z;
+    let x = p.pos.x, z = p.pos.z, y;
     if (throwDist > 0) {
       const f = dirFromAngles(p.yaw, 0);
       const eyeY = p.pos.y + eyeHeight(p.crouch);
-      const h = raycast(x, eyeY - 0.3, z, f[0], 0, f[2], throwDist + 0.5);
-      const low = raycast(x, p.pos.y + 0.3, z, f[0], 0, f[2], throwDist + 0.5), stop = isProp(low?.material) ? Math.min(low.t, h?.t ?? Infinity) : h?.t;   // (the props are lower than the throw: it falls short of them, not into them)
-      const dist = stop !== undefined ? Math.max(0, stop - 0.5) : throwDist;
-      let k = dist;   // (short of any spot with no floor under it or inside a prop, where nobody could reach it)
-      const bad = () => { const g = meshGround(x + f[0] * k, z + f[2] * k, 0.001, p.pos.y + STEP_HEIGHT); return !Number.isFinite(g) || blockedAt(x + f[0] * k, z + f[2] * k, g, PHYS.stepH, 0.05, 0.3); };
-      while (k > 0 && bad()) k = Math.max(0, k - 0.3);
-      x += f[0] * k; z += f[2] * k;
+      ({ x, z, y } = this.landing(x, z, p.pos.y, eyeY - 0.3, f, throwDist));
     }
-    const y = standHeight(x, z, p.pos.y);   // (a drop on the CT passage's deck lies on the deck, one in the passage under it on the passage floor)
+    y ??= standHeight(x, z, p.pos.y);   // (a drop on the CT passage's deck lies on the deck, one in the passage under it on the passage floor)
     let d;
     if (slot === 5) {
       if (!p.c4) return;
@@ -1273,7 +1349,7 @@ export class Sim {
     this.tossDrop(d, p);
     this.drops.push(d);
     if (p.slot === slot) { p.slot = p.inv[1] ? 1 : p.inv[2] ? 2 : 3; p.nextFire = Math.max(p.nextFire, this.time + 0.5); p.pickupRackUntil = 0; p.reloadEnd = 0; p.cutReload = false; p.burstLeft = 0; p.hammerAt = 0; }
-    if (this.drops.length > 40) this.drops.shift();
+    this.capDrops();
   }
 
   // where a drop leaves the hands and when it lands (only the picture and the pickup delay: it lies at x, y, z from the start)
@@ -1286,7 +1362,7 @@ export class Sim {
   updatePickups(p) {
     const usePress = p.ctl.us !== p.done.us;
     p.done.us = p.ctl.us;
-    // everything within reach, nearest first (two guns can lie within the reach: E takes the closer one)
+    // everything within reach, nearest first
     let near = null;
     for (let i = 0; i < this.drops.length; i++) {
       const d = this.drops[i], dd = Math.hypot(d.x - p.pos.x, d.z - p.pos.z);
@@ -1294,13 +1370,18 @@ export class Sim {
       if (dd <= PICKUP_RADIUS && Math.abs(d.y - p.pos.y) <= 1.5) (near || (near = [])).push(i);
     }
     if (!near) return;
-    if (near.length > 1) near.sort((a, b) => (usePress && !p.bot ? (this.drops[a].kind !== 'gun') - (this.drops[b].kind !== 'gun') : 0) || Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
+    if (near.length > 1) near.sort((a, b) => Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
+    // E (humans): the one the crosshair is on, first; walking over still takes what fits, as without E
+    const aimed = usePress && !p.bot ? aimedDrop(near.map(i => this.drops[i]), [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z], p.yaw, p.pitch,
+      (d) => this.time >= (d.land || 0) && !(d.forId && d.forId !== p.id && this.time < d.forUntil) &&   // (only what he can take: the rest is not in the way)
+      (d.kind === 'kit' ? p.team === 'CT' && !p.defuser : d.kind === 'c4' ? p.team === 'T' : d.kind !== 'nade' || this.canCarry(p, d.w))) : null;
+    if (aimed) near.sort((a, b) => (this.drops[b] === aimed) - (this.drops[a] === aimed));
     for (const i of near) {
-      const d = this.drops[i];
+      const d = this.drops[i], use = d === aimed;
       if (this.time < d.land) continue;   // (still in the air; a gift laid at the feet has no land time)
       if (d.noPick === p.id && this.time < d.noPickUntil) continue;
-      if (d.noPickAway && d.noPick === p.id && !usePress) continue;
-      if (!p.bot && !usePress && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) > AUTO_PICKUP_RADIUS) continue;
+      if (d.noPickAway && d.noPick === p.id && !use) continue;
+      if (!p.bot && !use && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) > AUTO_PICKUP_RADIUS) continue;
       // (round3_fix, giftReserve: a gun bought for a teammate stays his for 4 s - a bystander with an empty slot walking past took 2 of 7 gifts; Easy bots keep the old rule)
       if (d.forId && d.forId !== p.id && this.time < d.forUntil && BOT_TUNING.giftReserve && !(p.brain && p.brain.sk.tac < 1)) continue;
       if (d.kind === 'c4') {
@@ -1309,12 +1390,16 @@ export class Sim {
       } else if (d.kind === 'kit') {
         if (p.team !== 'CT' || p.defuser) continue;
         p.defuser = true;
+      } else if (d.kind === 'nade') {
+        if (!this.canCarry(p, d.w)) continue;
+        p.nades[d.w] = (p.nades[d.w] || 0) + 1;
+        p.nadeSel ||= d.w;
       } else {
         const slot = WEAPONS[d.w].slot;
-        const equip = usePress || p.slot === slot;
+        const equip = use || p.slot === slot;
         if (p.inv[slot]) {
           // humans swap with E; bots swap only for the drop their brain asked for
-          if (p.bot ? !(p.brain && p.brain.wantDrop === d.id) : !usePress) continue;
+          if (p.bot ? !(p.brain && p.brain.wantDrop === d.id) : !use) continue;
           // take it off the floor before dropping ours: dropItem may shift the (capped) list
           this.drops.splice(i, 1);
           this.dropItem(p, slot, 0);
@@ -1558,8 +1643,9 @@ export class Sim {
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t), holes: s.holes ? s.holes.map(h => [r2(h[0]), r2(h[1]), r2(h[2]), r2(h[3])]) : undefined })),
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
-      cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode },
+      cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode, ...(this.dm() ? { dmTime: this.cfg.dmTime } : {}) },
       ...(this.dm() ? { dmPh: this.dmPhase() } : {}),
+      ...(this.free() ? {} : { hist: this.history }),
       ...(this.lab() ? { lab: { ...this.labCfg } } : {}),
     };
   }
