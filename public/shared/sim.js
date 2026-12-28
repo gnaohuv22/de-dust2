@@ -53,6 +53,7 @@ const newWeapon = (id) => ({ id, mag: WEAPONS[id].mag ?? 0, reserve: WEAPONS[id]
 
 // Weapon pick-up reach (horizontal m; also 1.5 m vertically), the same for humans (E / auto) and bots
 export const PICKUP_RADIUS = 1.8;
+const USE_REACH = 2.6;   // E on the one the crosshair is on: a gun thrown forward (2.2 m) is still in reach
 export const AUTO_PICKUP_RADIUS = 1.0;   // a human walking over a gun takes it only this close (E still reaches PICKUP_RADIUS)
 // the volume floor depth of a smoke popped at (x, y, z): a deck cell within the cloud's reach at the pop height (the deck, or A Short beside it) -> SMOKE.deckDrop
 function smokeDropAt(x, y, z) {
@@ -73,9 +74,9 @@ for (const p of PROPS) for (let i = -3; i <= 3; i++) for (let k = -3; k <= 3; k+
 // it counts as a stick DROP_HALF long either side of its middle, and the crosshair may miss it by AIM_SLACK.
 export const dropYaw = (id) => (id * 2.39996) % (Math.PI * 2);
 const DROP_HALF = { pistol: 0.11, smg: 0.3, rifle: 0.45, sniper: 0.56, shotgun: 0.5, mg: 0.52, grenade: 0.07, kit: 0.15, c4: 0.15 }, AIM_SLACK = 0.2;
-export function aimedDrop(drops, eye, yaw, pitch, ok) {
+export function aimedDrop(drops, eye, yaw, pitch, ok, slack = AIM_SLACK) {
   const [fx, fy, fz] = dirFromAngles(yaw, pitch);
-  let best = null, bd = AIM_SLACK;
+  let best = null, bd = slack;
   for (const d of drops) {
     if (!ok(d)) continue;
     const half = DROP_HALF[WEAPONS[d.w]?.type] ?? DROP_HALF[d.kind], a = dropYaw(d.id), n = Math.ceil(half / 0.04);
@@ -1344,6 +1345,7 @@ export class Sim {
       p.inv[slot] = null; d = { id: this.nextDropId++, kind: 'gun', w: ws.id, ws, x, y, z };
     }
     d.noPick = p.id; d.noPickUntil = this.time + 1.0;
+    if (throwDist > 0 && slot === 1 && !p.bot) { d.own = true; p.lastThrow = d.id; }   // (a primary a human threw down himself, see ownGun)
     if (throwDist > 0) d.noPickAway = true;   // a gun we threw / swapped out by buying is not walked back up until we have stepped out of reach (E still takes it)
     if (p.passTo) { if (slot === 5) { d.forId = p.passTo; d.forUntil = this.time + 6; } p.passTo = 0; }   // (batch B awpGiveC4: the bot that drops the C4 for a named mate reserves it for him, giftReserve)
     this.tossDrop(d, p);
@@ -1359,29 +1361,49 @@ export class Sim {
     d.t0 = this.time; d.land = this.time + dropFlightTime(d.fy - d.y);
   }
 
+  // a human's own gun on the floor: he threw another one after it (a gift for a mate), so this is the one he comes back for
+  ownGun(d, p) { return !!d.own && d.noPick === p.id && !!p.lastThrow && d.id !== p.lastThrow; }
+
   updatePickups(p) {
-    const usePress = p.ctl.us !== p.done.us;
+    if (p.ctl.us !== p.done.us) {   // (E a moment early, or on a gun still in the air, is not lost)
+      p.useUntil = this.time + 0.5;
+      if (!p.bot) for (const d of this.drops) if (d.land > this.time && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) < USE_REACH) p.useUntil = Math.max(p.useUntil, d.land + 0.1);
+    }
     p.done.us = p.ctl.us;
+    const usePress = this.time < (p.useUntil || 0), reach = usePress && !p.bot ? USE_REACH : PICKUP_RADIUS;
     // everything within reach, nearest first
     let near = null;
     for (let i = 0; i < this.drops.length; i++) {
       const d = this.drops[i], dd = Math.hypot(d.x - p.pos.x, d.z - p.pos.z);
-      if (d.noPickAway && d.noPick === p.id && dd > 3.5) d.noPickAway = false;   // (3.5 m: past where a thrown gun lands)
-      if (dd <= PICKUP_RADIUS && Math.abs(d.y - p.pos.y) <= 1.5) (near || (near = [])).push(i);
+      if (d.noPickAway && d.noPick === p.id && (dd > 3.5 || this.ownGun(d, p) || (dd > AUTO_PICKUP_RADIUS + 0.3 && this.time > d.noPickUntil + 0.5))) d.noPickAway = false;   // (3.5 m: past where a thrown gun lands)
+      if (dd <= reach && Math.abs(d.y - p.pos.y) <= 1.5) (near || (near = [])).push(i);
     }
     if (!near) return;
     if (near.length > 1) near.sort((a, b) => Math.hypot(this.drops[a].x - p.pos.x, this.drops[a].z - p.pos.z) - Math.hypot(this.drops[b].x - p.pos.x, this.drops[b].z - p.pos.z));
-    // E (humans): the one the crosshair is on, first; walking over still takes what fits, as without E
-    const aimed = usePress && !p.bot ? aimedDrop(near.map(i => this.drops[i]), [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z], p.yaw, p.pitch,
-      (d) => this.time >= (d.land || 0) && !(d.forId && d.forId !== p.id && this.time < d.forUntil) &&   // (only what he can take: the rest is not in the way)
-      (d.kind === 'kit' ? p.team === 'CT' && !p.defuser : d.kind === 'c4' ? p.team === 'T' : d.kind !== 'nade' || this.canCarry(p, d.w))) : null;
+    // E (humans): the one the crosshair is on, else the gun closest to it, else the nearest gun; walking over still takes what fits, as without E
+    let aimed = null;
+    if (usePress && !p.bot) {
+      const L = near.map(i => this.drops[i]).filter(d => !(d.forId && d.forId !== p.id && this.time < d.forUntil) &&   // (only what he can take: the rest is not in the way)
+        (d.kind === 'kit' ? p.team === 'CT' && !p.defuser : d.kind === 'c4' ? p.team === 'T' : d.kind !== 'nade' || this.canCarry(p, d.w)));
+      const eye = [p.pos.x, p.pos.y + eyeHeight(p.crouch), p.pos.z], b = this.bomb;
+      const mine = L.filter(d => this.ownGun(d, p));
+      aimed = aimedDrop(L, eye, p.yaw, p.pitch, () => true);
+      if (aimed && aimed.id === p.lastThrow) aimed = aimedDrop(mine, eye, p.yaw, p.pitch, () => true, 0.35) || aimed;   // (they lie on top of each other)
+      if (!aimed && p.slot !== 5 && !p.planting && !p.defusing && !(b && p.team === 'CT' && Math.hypot(b.x - p.pos.x, b.z - p.pos.z) < 2.5)) {   // (E at the bomb is for the bomb)
+        const f = dirFromAngles(p.yaw, 0);
+        let guns = L.filter(d => d.kind === 'gun');
+        if (mine.length) guns = guns.filter(d => d.id !== p.lastThrow);
+        aimed = aimedDrop(guns, eye, p.yaw, p.pitch, () => true, 0.8) || guns.find(d => { const x = d.x - p.pos.x, z = d.z - p.pos.z, D = Math.hypot(x, z); return D <= PICKUP_RADIUS || x * f[0] + z * f[2] > 0.5 * D; }) || null;
+      }
+    }
     if (aimed) near.sort((a, b) => (this.drops[b] === aimed) - (this.drops[a] === aimed));
     for (const i of near) {
       const d = this.drops[i], use = d === aimed;
       if (this.time < d.land) continue;   // (still in the air; a gift laid at the feet has no land time)
-      if (d.noPick === p.id && this.time < d.noPickUntil) continue;
+      if (d.noPick === p.id && this.time < d.noPickUntil && !use) continue;
+      if (use) p.useUntil = 0;
       if (d.noPickAway && d.noPick === p.id && !use) continue;
-      if (!p.bot && !use && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) > AUTO_PICKUP_RADIUS) continue;
+      if (!p.bot && !use && Math.hypot(d.x - p.pos.x, d.z - p.pos.z) > (this.ownGun(d, p) ? PICKUP_RADIUS : AUTO_PICKUP_RADIUS)) continue;   // (back to his own gun: as far as a bot reaches)
       // (round3_fix, giftReserve: a gun bought for a teammate stays his for 4 s - a bystander with an empty slot walking past took 2 of 7 gifts; Easy bots keep the old rule)
       if (d.forId && d.forId !== p.id && this.time < d.forUntil && BOT_TUNING.giftReserve && !(p.brain && p.brain.sk.tac < 1)) continue;
       if (d.kind === 'c4') {
@@ -1404,7 +1426,7 @@ export class Sim {
           this.drops.splice(i, 1);
           this.dropItem(p, slot, 0);
         } else this.drops.splice(i, 1);
-        p.inv[slot] = d.ws;
+        p.inv[slot] = d.ws; if (slot === 1) p.lastThrow = 0;   // (he has a gun again: nothing on the floor is 'his' any more)
         if (equip) {
           this.switchTo(p, slot, true);
           p.ctl.slot = slot;
