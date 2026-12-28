@@ -261,6 +261,10 @@ export const BOT_TUNING = { kitPlan: true, kitFetch: true, rushPlays: true, fall
   // doorGate: Ts about to go out through the Mid Doors to the CT side stop beside the gap first (Normal and up): a smoke shuts off the CT Tunnel, a flash goes in after it, then everybody there goes together;
   // with no grenade they wait for each other for a moment and go out on Shift, looking at the CT Tunnel (SETUPS.T['mid:doors'])
   doorGate: true,
+  // midLane: the Mid lane is what a sniper at / behind the Mid Doors sees (LANE). Normal and up, before the plant: the Ts' ways keep to its hidden edges, their posts are out of it, and once a CT sniper is known
+  // there (a shot, a sighting, a kill; or he played there in one of the last two rounds) nobody steps into it alone: a smoke in the doors first, then together; without one the group waits for company,
+  // takes another way (the B tunnels instead of Mid), and no one runs in after a dead mate (TeamBrain.laneSniper, Bot.laneGate)
+  midLane: true,
   // wallBotMin: what another bot's wall rounds (0.4 of the damage) must take within 1.5 s before the place is left; answering every one of them cost 2 points of round wins between bots, a human's always count
   wallEvade: true, wallBotMin: 30, wallSafeHold: true,   // shot at through a wall: step out of the line / duck, then to cover it does not get through (wallSignal); wallSafeHold: a hold seen or used for a kill behind thin cover moves a little
   defPlay: true, defJiggle: false, defStage: true, siteSweep: true, sweepClear: false,
@@ -361,6 +365,44 @@ const MID_ALT = mapTacticPoint(52.5, 22.5);   // smokeMidHold: the CT Tunnel for
 const MID_RECT = [42, 33, 52, 55].map(v => SIZE / 2 + (v - 48) * MK);   // Loaded-map coordinates, from the Mid Doors foyer to the foot of Catwalk.
 const inMidRect = (x, z) => x >= MID_RECT[0] && x <= MID_RECT[2] && z >= MID_RECT[1] && z <= MID_RECT[3];
 const fwdMid = (x, z) => x >= SIZE / 2 + (43 - 48) * MK && x <= SIZE / 2 + (53 - 48) * MK && z >= SIZE / 2 + (38.5 - 48) * MK && z <= SIZE / 2 + (62.75 - 48) * MK;
+// midLane: the cells of Mid in view of the CT sniper's spots at the doors, by cell and by nav node (built once)
+let LANE = null;
+function lane() {
+  if (LANE) return LANE;
+  const cell = new Uint8Array(SIZE * SIZE), cost = new Uint8Array(navNodes.reduce((a, n) => Math.max(a, n.id), 0) + 1);
+  const eyes = SN_MID.open.concat(SN_MID.deep, [[65.5, 36.5], [61.5, 35.5], [69.5, 45.5], [71, 48.5]]).map(q => [q[0], heightAt(q[0], q[1]) + 1.62 * BK, q[1]]);
+  for (let z = 59; z < 103; z++) for (let x = 60; x < 80; x++) {
+    const y = heightAt(x + 0.5, z + 0.5);
+    if (WALK[z * SIZE + x] && eyes.some(e => !wallBlocked(e, [x + 0.5, y + 1.4 * BK, z + 0.5]))) cell[z * SIZE + x] = 1;
+  }
+  for (const n of navNodes) if (cell[Math.floor(n.z) * SIZE + Math.floor(n.x)]) cost[n.id] = 1;
+  for (const n of navNodes) if (n.y < 3 && n.x > 64 && n.x < 76 && n.z > 44 && n.z < 60) cost[n.id] = 2;   // (2: the way out behind the doors)
+  const lines = [];   // his views of the crossings and of the way down
+  for (const [x, z] of [[74, 84], [75.5, 80], [72, 78], [70, 88], [71, 70], [69.5, 76]]) for (const e of eyes) { const g = [x, heightAt(x, z) + 1.4 * BK, z]; if (!wallBlocked(e, g)) lines.push([e, g]); }
+  const all = cell.slice();
+  for (const n of navNodes) if (cost[n.id]) all[Math.floor(n.z) * SIZE + Math.floor(n.x)] = 1;
+  const way = (a, b) => ({ cost, cell: all, k: [1, a, b] });
+  return LANE = { cell, lines, open: way(1.6, 1.6), weak: way(4, 30), known: way(8, 30), shut: way(1.2, 30) };
+}
+const inLane = (x, z) => lane().cell[Math.floor(z) * SIZE + Math.floor(x)] === 1;
+// the nearest cell out of the lane beside (x, z), at the same height, not through a wall
+const LANE_OUT = new Map();
+function laneOut(x, z, r = 8) {
+  const key = Math.floor(x) + ',' + Math.floor(z);
+  if (LANE_OUT.has(key)) return LANE_OUT.get(key);
+  const c = [], y = heightAt(x, z);
+  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    const X = Math.floor(x) + dx + 0.5, Z = Math.floor(z) + dz + 0.5, d = Math.hypot(X - x, Z - z);
+    if (d > r || Z < 60 || !WALK[Math.floor(Z) * SIZE + Math.floor(X)] || inLane(X, Z) || Math.abs(heightAt(X, Z) - y) > 2.2) continue;
+    c.push([d, [X, Z]]);
+  }
+  c.sort((a, b) => a[0] - b[0]);
+  let best = null;
+  const deep = ([, q]) => [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([a, b]) => !inLane(q[0] + a, q[1] + b));   // (a whole body out of his sight, where there is room for it)
+  for (const [d, q] of c.filter(deep).slice(0, 16).concat(c.slice(0, 16))) if (pathLenVia([x, z], [], q) < d + 3) { best = q; break; }
+  LANE_OUT.set(key, best);
+  return best;
+}
 const DOOR_LOOK = [84, 44.5];   // doorGate: the mouth of the CT Tunnel, seen on the way out of the Mid Doors
 const adv = (sk) => sk.tac >= 1 && !sk.basic;   // Normal and up
 const sniperOf = (q) => { const W = q.inv && q.inv[1] && WEAPONS[q.inv[1].id]; return !!(W && W.type === 'sniper'); };
@@ -1651,6 +1693,7 @@ class TeamBrain {
   // vx/vz: the enemy's heading when it was seen / shot at us (0 when unknown): the suspects extrapolate along it
   report(kind, x, z, id, w, vx = 0, vz = 0, y, heardZone = null) {
     const t = this.sim.time;
+    if (this.team === 'T' && id && (kind === 'see' || kind === 'hit' || kind === 'shot')) this.sniperNote(x, z, id);
     if (kind === 'nade' && this.ownNades.some(n => t - n.t < 5 && dist2(n.x, n.z, x, z) < 7)) return;
     const zone = heardZone || zoneOf(x, z);
     const last = id ? this.known.get(id) : null;
@@ -2749,6 +2792,53 @@ class TeamBrain {
   }
   // ---- batch B: supportRotate / ctLurk / the mid smokes ----
   // the smokes up in Mid right now (ours or the Ts'; formed, more than 2.5 s left; cached per tick)
+  // midLane: a CT sniper seen, heard or felt at the Mid Doors; the same man elsewhere ends it
+  sniperNote(x, z, id) {
+    const sim = this.sim, q = sim.players.get(id), W = q && WEAPONS[sim.curWeaponId(q)], E = this.awpEv;
+    if (!q || sim.phase !== 'live') return;
+    const there = x > 58 && x < 84 && z > 34 && z < 78;
+    if (there && W && W.type === 'sniper') { if (!E || E.live !== sim.liveStart) bump('midLane.known'); this.awpEv = { live: sim.liveStart, id, t: sim.time }; this.awpLast = { id, round: sim.roundNum }; }
+    else if (!there) { if (E && E.id === id) this.awpEv = null; this.awpGone = { live: sim.liveStart, id }; }
+  }
+  // 'known': he is there this round; 'weak': he was in one of the last two rounds, it is early and the CTs can pay for his gun again; null
+  laneSniper() {
+    const sim = this.sim, t = sim.time, E = this.awpEv, L = this.awpLast;
+    if (!BOT_TUNING.midLane || this.team !== 'T' || !adv(this.skill()) || sim.bomb || sim.phase !== 'live' || sim.dm()) return null;
+    const up = (id) => { const q = sim.players.get(id); return q && q.alive && q.team === 'CT'; };
+    if (E && E.live === sim.liveStart && t - E.t < 30 && up(E.id)) return 'known';
+    if (L && L.round < sim.roundNum && L.round >= sim.roundNum - 2 && t - sim.liveStart < 45 && up(L.id) && !(this.awpGone && this.awpGone.live === sim.liveStart && this.awpGone.id === L.id) &&
+        !sim.pistolRound() && this.foeBuy().kind !== 'eco') return 'weak';
+    return null;
+  }
+  // a mate fell in the doors / just behind them in the last 12 s, or the sniper is known there: nobody follows him out without a smoke
+  doorHot() { return BOT_TUNING.midLane && adv(this.skill()) && (this.laneSniper() === 'known' || this.sim.time - this.doorDeath() < 12); }
+  doorDeath() { let t = -99; for (const d of this.deaths) if (d.by && d.t > t && d.x > 60 && d.x < 84 && d.z > 40 && d.z < 63) t = d.t; return t; }
+  // who throws the smoke into the doors for the group beside the lane, and from where (first = the one who asks); null: nobody can
+  laneThrower(first, not) {
+    const t = this.sim.time;
+    let best = null, bs = 0;
+    for (const q of this.members()) {
+      const b = q.brain, r = this.roles.get(q.id);
+      if (!(q.nades.smokegrenade > 0) || !b || q.id === not || b.throwing || b.noWait || b.saving || (b.enemy && b.visible) || (b.utilGoal && b.utilGoal.setup) || t < (b.lgo || 0) ||
+          (b.lgN >= 3 && b.lgL === this.sim.liveStart) || (r && (r.awpT || r.pm))) continue;
+      for (const l of SETUPS.T['mid:open'].list) {
+        if (inLane(l.from[0], l.from[1]) || Math.abs(q.pos.y - heightAt(l.from[0], l.from[1])) > 3.5) continue;
+        const d = dist2(q.pos.x, q.pos.z, l.from[0], l.from[1]);
+        if (d > 18) continue;
+        const v = l.s * (1 - d / 24) * (q === first ? 1.3 : 1) * (0.8 + 0.4 * Math.random());
+        if (v > bs && pathLenVia([q.pos.x, q.pos.z, q.pos.y], [], l.from) < d * 1.4 + 3) { bs = v; best = { q, l, d }; }
+      }
+    }
+    return best && { id: best.q.id, id2: 'smokegrenade', l: best.l, tries: 0, done: null, at: 0, until: t + 5 + best.d / 4, lg: true, key: 'lane', why: 'T lane smoke' };
+  }
+  // a smoke stands in the Mid Doors for s more seconds
+  laneShut(s = 4) {
+    const t = this.sim.time, S = this.sim.smokes.filter(q => q.x > 60 && q.x < 80 && q.z > 34 && q.z < 78 && t - q.born > 1 && q.until - t > s);
+    if (!S.length) return false;
+    const key = S.map(q => q.id).join(','), C = this.lsC && t >= this.lsC.at && t - this.lsC.at < 0.2 ? this.lsC : (this.lsC = { at: t, m: new Map() });   // (an HE can tear a hole in it)
+    if (!C.m.has(key)) { const L = lane().lines; C.m.set(key, L.filter(l => !S.some(q => smokeSegBlocks(l[0], l[1], q))).length <= L.length * 0.08); }
+    return C.m.get(key);
+  }
   midSmokes() {
     const sim = this.sim, t = sim.time;
     if (this.msAt === t) return this.msList;
@@ -3957,7 +4047,9 @@ class TeamBrain {
       const r = this.roles.get(q.id), post = out.get(q.id);
       if (!r) continue;
       r.def = post ? { pos: post.pos, watch: post.watch, key: post.key } : { pos: posts[0].pos, watch: posts[0].watch, key: 'B' };
-      if (BOT_TUNING.defPlay) { const v = losSpot(this.sim, r.def.pos[0], r.def.pos[1], 2.5, r.def.watch[0]); r.def.home = r.def.pos; if (v) { r.def.pos = v; bump('tDefault.vary'); } }   // (not the same cell every round)
+      const hid = BOT_TUNING.midLane && adv(this.skill()) && inLane(r.def.pos[0], r.def.pos[1]) ? laneOut(...(r.def.key === 'mid' ? [77.5, 90.5] : r.def.pos)) : null;
+      if (hid) { r.def.pos = r.def.home = hid; r.def.watch = [[70.5, 63], ...r.def.watch]; r.def.still = true; }   // (Top Mid / Mid: beside the lane, not in it)
+      else if (BOT_TUNING.defPlay) { const v = losSpot(this.sim, r.def.pos[0], r.def.pos[1], 2.5, r.def.watch[0]); r.def.home = r.def.pos; if (v) { r.def.pos = v; bump('tDefault.vary'); } }   // (not the same cell every round)
       r.lurk = null;
     }
     P.style = 'default'; P.switchAt = Infinity;
@@ -5803,6 +5895,105 @@ export class Bot {
     if (!this.msg || this.msg.kind === 'path') { this.msg = { t0: t, kind, sk }; bump('smokeMid.hold.' + kind); const r = team.roles.get(p.id); bump('smokeMid.holdBy.' + (r ? (r.rush ? 'rush' : r.roam ? 'roam' : r.flank ? 'flank' : r.rotated || r.support ? 'rot' : r.job && r.job.kind !== 'hold' ? 'job' : 'other') : '?')); }
     return { goal: sp, mode: 'hold', watch: C.watch, tol: 0.4 };
   }
+  laneAvoid() {
+    if (!BOT_TUNING.midLane || this.p.team !== 'T' || !adv(this.sk) || this.sim.bomb || this.sim.dm()) return undefined;
+    const w = this.team.laneSniper(), L = lane(), ban = w || this.team.doorHot() || this.sim.time < (this.doorBan || 0);
+    return !ban ? L.open : this.team.laneShut() ? L.shut : w === 'known' ? L.known : L.weak;
+  }
+  // midLane: no running into the lane after a dead mate / to a fight while the sniper has it
+  laneBan(o) {
+    const p = this.p;
+    if (!o || p.team !== 'T' || !BOT_TUNING.midLane || this.sim.bomb || !adv(this.sk) || this.urgent() || dist2(o.goal[0], o.goal[1], p.pos.x, p.pos.z) < 4) return o;
+    const [x, z] = o.goal, team = this.team, door = p.pos.z > 59 && z < 60 && z > 34 && x > 60 && x < 92 && heightAt(x, z) < 3;   // (out through the doors)
+    if (door ? !team.doorHot() : team.laneSniper() !== 'known' || team.laneShut(2)) return o;
+    if (!door && !inLane(x, z)) {   // (or beyond it)
+      const L = dist2(x, z, p.pos.x, p.pos.z), m = Math.ceil(L * 2);
+      let n = 0;
+      for (let i = 1; i <= m; i++) if (inLane(p.pos.x + (x - p.pos.x) * i / m, p.pos.z + (z - p.pos.z) * i / m)) n++;
+      if (n * L / m < 1.5) return o;
+    }
+    bump('midLane.ban');
+    return null;
+  }
+  // the route's points and posts in the lane move to its hidden edge
+  laneVia(v) { return v && BOT_TUNING.midLane && adv(this.sk) && inLane(v[0], v[1]) ? laneOut(v[0], v[1]) || v : v; }
+  // laneGate (see BOT_TUNING.midLane). team.lg = the gate open now; this.lgo = this bot is let through until then
+  laneGate(next) {
+    if (!BOT_TUNING.midLane || !adv(this.sk)) return next();
+    const p = this.p, sim = this.sim, t = sim.time, team = this.team;
+    const own = this.utilGoal && this.utilGoal.setup && this.utilGoal.setup.lg ? this.utilGoal : null;
+    if (own) this.utilGoal = null;
+    const o = next();
+    if (own && !this.utilGoal && !this.throwing) this.utilGoal = own;
+    const G0 = team.lg && team.lg.live === sim.liveStart ? team.lg : null, mine = G0 && !G0.go && G0.ids.has(p.id);
+    const out = () => { if (mine) { G0.ids.delete(p.id); if (G0.job && G0.job.id === p.id && !G0.job.done) G0.job.done = 'left'; } if (own && this.utilGoal === own) this.utilGoal = null; return o; };
+    const why = o && team.laneSniper(), role = team.roles.get(p.id);
+    // B through Mid with him behind the doors (or a mate just shot there): the tunnels instead
+    if (o && !sim.bomb && role && role.route.length && p.pos.z > 59 && (why || team.doorHot())) {
+      const M = TACTICS.routes.B.find(r => r.name === 'mid').via, l = role.route[role.route.length - 1], e = M[M.length - 1];
+      if (l[0] === e[0] && l[1] === e[1]) {
+        role.route = TACTICS.routes.B.find(r => r.name === 'tunnels').via.slice(); role.lane = null; bump('midLane.reroute');
+        const h = team.hit && team.hit.live === sim.liveStart && !team.hit.go && team.hit.ids.get(p.id); if (h && h.l === 'mid') { team.hit.ids.delete(p.id); team.hit.n--; }
+        return out();
+      }
+    }
+    if (!why || this.urgent() || this.noWait || sim.phaseEnd - t < 32 || (role && (role.awpT || role.pm))) return out();
+    if (this.enemy && this.visible) return out();
+    if (team.dg && !team.dg.go && team.dg.live === sim.liveStart && team.dg.jobs.some(J => J.id === p.id && !J.done)) return out();   // (busy with the grenade for the doors)
+    const here = inLane(p.pos.x, p.pos.z);
+    if (this.lgo && this.lgs && !here && !team.laneShut(1)) this.lgo = 0;   // (let through behind a smoke that is gone)
+    if (this.lgo && t < this.lgo) return out();
+    const pass = (w) => { this.lgo = t + 8; this.lgs = w === 'smoke'; bump('midLane.pass.' + w); return out(); };
+    if (team.laneShut()) return mine || here ? pass('smoke') : out();
+    if ((this.lgN || 0) >= 3 && this.lgL === sim.liveStart) return out();
+    if (!mine) {
+      if (here) { if (why !== 'known') return out(); }   // (caught in it: out first)
+      else {
+        // does the way lead into it within the next metres, and for more than a step?
+        if (!this.path || !this.pathGoal || this.pathGoal[0] !== o.goal[0] || this.pathGoal[1] !== o.goal[1]) return out();
+        let x = p.pos.x, z = p.pos.z, len = 0, n = 0;
+        for (let k = this.pi; k < this.path.length && len < 14; k++) {
+          const w = this.path[k], L = Math.hypot(w[0] - x, w[1] - z), m = Math.max(1, Math.ceil(L / 0.5));
+          for (let i = 1; i <= m && len < 14; i++) { len += L / m; if (inLane(x + (w[0] - x) * i / m, z + (w[1] - z) * i / m)) { n += L / m; } else if (!n && len > 4) len = 99; }
+          x = w[0]; z = w[1];
+        }
+        if (n < 2) return out();
+      }
+    }
+    let G = G0;
+    if (!G || (G.go ? t > G.go + 1.5 : t > G.by + 11)) {
+      G = team.lg = { live: sim.liveStart, t0: t, go: 0, ids: new Set(), job: null, spot: new Map() };
+      if (team.doorSmoked([70.5, 0, 60])) G.air = true;
+      else G.job = team.laneThrower(p, 0);
+      if (G.job) G.ids.add(G.job.id);
+      G.by = t + (G.job || G.air ? 8 : why === 'known' ? 5 : 2.5);
+      bump('midLane.open.' + why + (G.job ? '.smoke' : G.air ? '.air' : '.dry'));
+    }
+    if (!G.go && G.job && !G.again && G.job.done && G.job.done !== 'thrown') {   // (he could not: somebody else, once)
+      G.again = true;
+      const N = team.laneThrower(p, G.job.id);
+      if (N) { G.job = N; G.ids.add(N.id); G.by = t + 8; } else G.by = Math.min(G.by, t + 3);
+    }
+    const J = G.job;
+    if (!G.go) {
+      if (!G.spot.has(p.id)) { G.spot.set(p.id, null); G.ids.add(p.id); if (this.lgL !== sim.liveStart) { this.lgL = sim.liveStart; this.lgN = 0; } this.lgN++; }
+      if (J && !J.done) { const q = sim.players.get(J.id); if (!q || !q.alive || J.tries >= 3 || t > J.until || !(q.nades.smokegrenade > 0)) { J.done = 'lost'; bump('midLane.lost'); } }
+      const up = J && J.done === 'thrown' ? J.at + J.l.air + 0.6 : 0, n = [...G.ids].filter(id => { const q = sim.players.get(id); return q && q.alive; }).length;
+      if (J && !J.done) { /* the smoke first */ }
+      else if (up ? t >= up : G.air ? t >= G.by : n >= 3 ? t > G.t0 + 1.2 : t >= G.by + (n < 2 && why === 'known' && team.members(false).length > 1 && sim.phaseEnd - t > 45 ? 6 : 0)) {   // (alone he waits longer for somebody)
+        G.go = t; bump('midLane.go.' + (up ? 'smoke' : n >= 2 ? 'group' : 'alone')); }
+    }
+    if (G.go) return pass(J && J.done === 'thrown' ? 'smoke' : 'dry');
+    if (J && J.id === p.id && !J.done) {
+      if (!this.utilGoal || this.utilGoal.setup !== J) this.setupGo(J);
+      const g = this.setupGoal(); if (g) return g;
+    }
+    this.idleWhy = 'grpWait'; this.idleWhyAt = t;
+    if (here) G.spot.set(p.id, laneOut(p.pos.x, p.pos.z));
+    const c = G.spot.get(p.id);   // (all the way to the spot, not just over the edge)
+    if (here && !c) return pass('nocover');
+    return c ? { goal: c, mode: 'hold', watch: [[70.5, 62]], tol: 0.5, run: true } : { goal: [p.pos.x, p.pos.z], mode: 'hold', watch: [[70.5, 66]], tol: 50 };
+  }
   // doorGate (see BOT_TUNING). team.dg = the gate now open: its grenades (jobs), when it lets go; this.dgo = this bot is through it for now
   doorGate(next) {
     const p = this.p, sim = this.sim, t = sim.time, team = this.team, S = SETUPS.T['mid:doors'];
@@ -5812,6 +6003,9 @@ export class Bot {
     if (own && !this.utilGoal && !this.throwing) this.utilGoal = own;
     if (!o || !BOT_TUNING.doorGate || !S || !adv(this.sk) || sim.phase !== 'live') return o;
     const pre = p.pos.z > 59 && p.pos.z < 74 && p.pos.x > 66 && p.pos.x < 73 && p.pos.y < 2;   // (lower Mid, in front of the doors)
+    const hot = team.doorHot();
+    if (team.dg && team.dg.go && team.dg.go < team.doorDeath() && team.dg.why !== 'util' && team.dg.why !== 'late') team.dg = null;   // (that gate cost a man: a new one)
+    if (this.dgo && t < this.dgo && pre && hot && this.dgw !== 'util' && this.dgw !== 'smoked' && this.dgw !== 'late') this.dgo = 0;   // (let through, but the one in front was shot: stop)
     if (this.dgo && t < this.dgo) return !pre && p.pos.z > 47 && p.pos.z <= 59 && p.pos.x > 66 && p.pos.x < 73 && !o.look && o.mode !== 'plant' ? { ...o, look: DOOR_LOOK, quiet: this.dgq || o.quiet } : o;
     const G0 = team.dg && team.dg.live === sim.liveStart ? team.dg : null, mine = G0 && !G0.go && G0.ids.has(p.id);
     const out = () => { if (mine) { G0.ids.delete(p.id); for (const J of G0.jobs) if (J.id === p.id && !J.done) J.done = 'left'; if (this.utilGoal && this.utilGoal.setup && this.utilGoal.setup.dg) this.utilGoal = null; } return o; };
@@ -5828,7 +6022,7 @@ export class Bot {
     let G = G0;
     if (!G || (G.go ? t > G.go + 6 : t > G.by + 5)) {
       if (smoked) return pass('smoked');
-      if (live.some(q => q !== p && over(q) && q.brain && !q.brain.visible && t - q.brain.lastSeen > 3)) return pass('mate');   // (a mate is out there and it is quiet)
+      if (!hot && live.some(q => q !== p && over(q) && q.brain && !q.brain.visible && t - q.brain.lastSeen > 3)) return pass('mate');   // (a mate is out there and it is quiet)
       const near = live.filter(q => q === p || (q.brain && !q.brain.visible && !q.brain.throwing && q.pos.y < 2 && q.pos.x > 64 && q.pos.x < 74 && q.pos.z > 59.5 && q.pos.z < 82));
       G = team.dg = { live: sim.liveStart, t0: t, go: 0, ids: new Set(), jobs: [], why: '' };
       for (const k of ['smoke', 'flash']) {
@@ -5843,7 +6037,7 @@ export class Bot {
         }
         if (best) G.jobs.push({ id: best.q.id, id2: id, l: best.l, tries: 0, done: null, at: 0, until: t + 7, dg: true, key: 'doors', why: 'T doors ' + k });
       }
-      G.by = t + (G.jobs.length ? 8.5 : sim.bomb ? 1.5 : near.length > 1 ? 2.5 : 3.5);
+      G.by = t + (G.jobs.length ? 8.5 : sim.bomb ? 1.5 : hot ? 7 : near.length > 1 ? 2.5 : 3.5);
       bump('doorGate.open.' + (G.jobs.map(J => J.l.k).join('+') || 'dry'));
     }
     if (!G.go) {
@@ -5858,6 +6052,9 @@ export class Bot {
       else if (t >= Math.max(G.by, Math.min(land, G.by + 4))) { G.go = t; G.why = 'late'; }   // (a smoke already in the air is waited for)
       if (G.go) bump('doorGate.go.' + G.why);
     }
+    if (G.go && G.why === 'dry' && hot && !sim.bomb && !(this.doorBan > t - 30)) {   // (no smoke, and he shoots whoever comes out: another way)
+      this.doorBan = t + 25; this.path = null; this.pathGoal = null; bump('doorGate.turn'); return out();
+    }
     if (G.go) return pass(G.why, G.why === 'dry' && !sim.bomb);
     const J = G.jobs.find(j => j.id === p.id && !j.done && (j.l.k !== 'flash' || j.hot || !G.jobs.some(x => x.id === p.id && !x.done && x !== j)));
     if (J && (J.l.k !== 'flash' || J.hot)) {
@@ -5865,7 +6062,7 @@ export class Bot {
       const g = this.setupGoal(); if (g) return g;
     }
     this.idleWhy = 'grpWait'; this.idleWhyAt = t;
-    const at = J ? J.l.from : S.stage[[...G.ids].indexOf(p.id) % S.stage.length];
+    const st = S.stage.filter(q => !inLane(q[0], q[1])), at = J ? J.l.from : (st.length ? st : S.stage)[[...G.ids].indexOf(p.id) % (st.length || S.stage.length)];
     return { goal: at, mode: 'hold', watch: [[70.5, 57]], tol: 0.6 };
   }
   // awpGiveC4: a T AWPer carrying the C4 in the first seconds of the round, with a rifler (a non-sniper with a primary, not a lurker / baiter) within 16 m: it faces the mate, switches to the C4 and
@@ -5927,7 +6124,7 @@ export class Bot {
     const kind = team.roundKind(), P = team.plan;
     if (kind === 'pistol' || !P || team.members().length < 3 || t - sim.liveStart > 20) return;
     const x = Math.random(), A = P.cur === 'A';
-    const k = BOT_TUNING.sniperPlay ? (A && x < 0.8 ? 'long' : 'mid') : x < (A ? 0.5 : 0.65) ? 'mid' : x < 0.95 ? 'ctside' : 'short';   // (the wide lanes: Mid and Long)
+    const k = BOT_TUNING.sniperPlay ? ((A && x < 0.8) || team.laneSniper() ? 'long' : 'mid') : x < (A ? 0.5 : 0.65) ? 'mid' : x < 0.95 ? 'ctside' : 'short';   // (the wide lanes: Mid and Long)
     role.awpT = { kind: k, spot: pick(T_AWP[k]), until: t + (k === 'ctside' || k === 'long' ? rnd(38, 48) : rnd(30, 42)), arrived: 0 };
     role.route = []; role.eco = false;
     bump('awpHoldT.assign.' + k);
@@ -5938,6 +6135,7 @@ export class Bot {
     if (sim.bomb) return end('plant');
     if (p.c4) return end('c4');
     if (t > A.until) return end('time');
+    if (A.kind === 'mid' && !A.arrived && team.laneSniper() === 'known' && !inLane(p.pos.x, p.pos.z)) return end('lane');   // (he is waiting for him: no walk into his scope)
     if (team.members(false).length < 3) return end('few');
     if (sim.phaseEnd - t < 40) return end('late');
     if (!A.arrived && dist2(p.pos.x, p.pos.z, A.spot.pos[0], A.spot.pos[1]) < 1.5) { A.arrived = t; bump('awpHoldT.arrive'); }
@@ -7148,7 +7346,7 @@ export class Bot {
     J.tries++;
     if (!s) { bump('setup.miss.' + l.k); if (J.tries >= 2) { J.done = 'miss'; this.utilGoal = null; this.nadeCd = t + 1; return null; } return { goal: u.pos, mode: 'move', tol: 0.05, precise: true, look }; }
     this.utilGoal = null;
-    this.throwing = { id: u.id, target: u.target, yaw: s[0], pitch: s[1], t0: t, primed: 0, why: u.why, str: l.str, crouch: false, exact: true, settled: true, setup: J, pos: [p.pos.x, p.pos.z], ...(J.rt || J.dg ? { peek: false } : null) };
+    this.throwing = { id: u.id, target: u.target, yaw: s[0], pitch: s[1], t0: t, primed: 0, why: u.why, str: l.str, crouch: false, exact: true, settled: true, setup: J, pos: [p.pos.x, p.pos.z], ...(J.rt || J.dg || J.lg ? { peek: false } : null) };
     return { goal: [p.pos.x, p.pos.z], mode: 'move', tol: 50 };
   }
   // the lineup's aim, or a touch beside it, that ends where it should from where the body really stands (at most 5 flights)
@@ -8615,8 +8813,8 @@ export class Bot {
     { const pf = this.plantFirst(); if (pf) return this.execute(pf, dt); }
     if (sim.phase === 'post') { const pl = this.postLoot(); if (pl) return this.execute(pl, dt); }
     if (sim.dm()) { const g = this.dmGoal(); if (g) this.execute(g, dt); return; }   // (Deathmatch: no team plan, hunt)
-    const o = this.saveGoal() || this.kitGoal() || (postRetake ? this.lootRetakeGoal() || this.objectiveCT() : null) || this.lootTradeGoal() || (soloSupport && (this.tradeGoal() || this.allyGoal())) ||
-      (p.team === 'T' ? this.swingGoalT() || this.c4PassGoal() || this.doorGate(() => this.pickupGoal() || this.duoGoal() || this.objectiveT()) : this.midSmokeGate(this.midCross(this.pickupGoal() || this.duoGoal() || this.objectiveCT())));
+    const o = this.saveGoal() || this.kitGoal() || (postRetake ? this.lootRetakeGoal() || this.objectiveCT() : null) || this.laneBan(this.lootTradeGoal()) || (soloSupport && (this.laneBan(this.tradeGoal()) || this.laneBan(this.allyGoal()))) ||
+      (p.team === 'T' ? this.laneBan(this.swingGoalT()) || this.c4PassGoal() || this.laneGate(() => this.doorGate(() => this.pickupGoal() || this.duoGoal() || this.objectiveT())) : this.midSmokeGate(this.midCross(this.pickupGoal() || this.duoGoal() || this.objectiveCT())));
     if (postRetake && o && BOT_TUNING.rtClear && !this.saving && !o.look) { const lk = this.rtLook(sim.bomb); if (lk) o.look = lk; }   // (the common post-plant spots are cleared on the way in)
     if (o) this.execute(this.guardMidGoal(o), dt);
   }
@@ -10983,6 +11181,7 @@ export class Bot {
   // and every ~15 s a new spot near the post; a CT heard / seen near the post's lane makes the next jiggle come sooner
   defPostGoal(D) {
     const p = this.p, t = this.sim.time, PR = pace(this.sk).peekRate;
+    if (D.still) return null;
     if (!D.next) { D.next = t + rnd(4, 8) / PR; D.shift = t + rnd(12, 18); }
     if (D.peekUntil && t < D.peekUntil) return { goal: D.peek, mode: 'hold', watch: D.watch, tol: 0.6 };
     const calm = !(this.enemy && t - this.lastSeen < 3) && t - this.lastDamaged > 3 && p.hp > 60 && !p.reloadEnd;
@@ -11111,9 +11310,9 @@ export class Bot {
     // approach route via points (dropped once passed)
     let via = null;
     if (role && role.route.length) {
-      const v = role.route[0];
+      const v = this.laneVia(role.route[0]);
       if (dist2(p.pos.x, p.pos.z, v[0], v[1]) < 3) role.route.shift();
-      via = role.route[0] || null;
+      via = this.laneVia(role.route[0]) || null;
     }
     // pistol round, Mid 5v5 (pistolMid): the approach, then this slot's spot of the stage until the team ends the fight
     if (role && role.pm) {
@@ -11761,7 +11960,7 @@ export class Bot {
       // pushed off the walk grid (e.g. hugging a ledge): start from a walkable cell on our own level,
       // not the nearest one, which may be on top of the ledge
       const s = this.startCell();
-      this.path = findPath(s[0], s[1], goal[0], goal[1], p.pos.y, gy, this.railOk && this.railWanted(goal, W) ? RAIL_OPTS : undefined);   // (p.pos.y: a bot on the CT passage's deck stays on it; gy: a goal on the deck is reached over it)
+      this.path = findPath(s[0], s[1], goal[0], goal[1], p.pos.y, gy, this.laneAvoid() || (this.railOk && this.railWanted(goal, W) ? RAIL_OPTS : undefined));   // (p.pos.y: a bot on the CT passage's deck stays on it; gy: a goal on the deck is reached over it)
       if (this.path && (s[0] !== p.pos.x || s[1] !== p.pos.z)) this.path.unshift(s);
       this.pi = 0; this.pathGoal = goal; this.pathGy = gy; this.repathAt = t + 5;
       if (!this.path) {

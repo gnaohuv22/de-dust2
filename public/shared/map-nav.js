@@ -168,7 +168,7 @@ const length = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const octile = (a, b) => { const dx = Math.abs(a.x - b.x), dz = Math.abs(a.z - b.z); return Math.max(dx, dz) + 0.41421 * Math.min(dx, dz); };
 const costTo = new Float64Array(nodes.length);
 const previous = new Int32Array(nodes.length);
-function search(sources, target) {
+function search(sources, target, kind, k) {
   const frontier = new Frontier();
   costTo.fill(Infinity);
   for (const node of sources) {
@@ -181,7 +181,7 @@ function search(sources, target) {
     if (cost > costTo[node.id] + (target ? octile(node, target) : 0)) continue;
     if (node === target) return true;
     for (const next of node.links) {
-      const distance = costTo[node.id] + length(node, next);
+      const distance = costTo[node.id] + length(node, next) * (kind ? k[kind[next.id]] : 1);
       if (distance >= costTo[next.id]) continue;
       costTo[next.id] = distance;
       previous[next.id] = node.id;
@@ -191,9 +191,21 @@ function search(sources, target) {
   return false;
 }
 
-export function findPath(sx, sz, tx, tz, sy, gy) {
+// does the straight line from route[i] to route[j] run over marked nodes where the route itself goes round them?
+function cutsIn(route, i, j, cell) {
+  const at = (x, z) => cell[Math.floor(z) * SIZE + Math.floor(x)] ? 1 : 0;
+  let own = 1, cut = 0;
+  for (let k = i; k <= j; k++) own += at(route[k].x, route[k].z);
+  const a = route[i], b = route[j], n = Math.max(1, Math.ceil(length(a, b)));
+  for (let k = 0; k <= n; k++) if (at(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n) && ++cut > own) return true;
+  return false;
+}
+
+// avoid = { cost: the kind of each node (by id; 0 = plain ground), k: per kind, how many times longer a metre over it counts (k[0] = 1, none below 1), cell: the marked cells of the map }
+export function findPath(sx, sz, tx, tz, sy, gy, avoid) {
+  const cost = avoid && avoid.cost;
   const start = nearestNode(sx, sz, 8, sy), goal = nearestNode(tx, tz, 8, gy);
-  if (!start || !goal || !search([start], goal)) return null;
+  if (!start || !goal || !search([start], goal, cost, avoid && avoid.k)) return null;
   const route = [];
   for (let id = goal.id; id >= 0; id = previous[id]) route.push(nodes[id]);
   route.reverse();
@@ -212,7 +224,7 @@ export function findPath(sx, sz, tx, tz, sy, gy) {
     }
     while (j > i + 1) {
       const q = route[j];
-      if (walkSegment(p.x, p.y, p.z, q.x, q.z, q.y)) break;
+      if (walkSegment(p.x, p.y, p.z, q.x, q.z, q.y) && !(cost && cutsIn(route, i, j, avoid.cell))) break;
       j -= j - i > 8 ? 4 : 1;
     }
     i = j;
