@@ -18,16 +18,25 @@ function paint(c, p, k) {
   if (p.armor > 0) icons.push([p.helmet ? 'helmet' : 'vest', px(12), '#c9d2da']);
   const gap = px(3), widths = icons.map(([id, h]) => iconWidth(id, h)), row = widths.reduce((a, w) => a + w + gap, -gap);
   const iconH = icons.length ? Math.max(...icons.map(i => i[1])) : 0, font = `700 ${px(17)}px "Segoe UI", Arial, sans-serif`;
+  const o = Math.max(1, Math.round(k));   // the outline: thin, a device pixel or two
   const g = c.getContext('2d');
   g.font = font;
   const barW = px(50), barH = px(4), nameH = px(19);
-  const W = Math.ceil(Math.max(row, g.measureText(p.name).width, barW)) + 4, H = iconH + gap + nameH + gap + barH;
+  const W = Math.ceil(Math.max(row, g.measureText(p.name).width, barW)) + 4 + 2 * o, H = o + iconH + gap + nameH + gap + barH;
   c.width = W; c.height = H;   // (also clears it and resets the context)
   let x = Math.round((W - row) / 2);
-  icons.forEach(([id, h, col], i) => { g.drawImage(iconCanvas(id, h, col), x, iconH - h); x += widths[i] + gap; });
+  icons.forEach(([id, h, col], i) => {
+    const dark = iconCanvas(id, h, '#000000'), y = o + iconH - h;
+    g.globalAlpha = 0.35;   // (the eight copies lie over one another: about solid right at the edge)
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (dx || dy) g.drawImage(dark, x + dx * o, y + dy * o);
+    g.globalAlpha = 1;
+    g.drawImage(iconCanvas(id, h, col), x, y); x += widths[i] + gap;
+  });
   g.font = font; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  const ny = o + iconH + gap + px(15);
+  g.lineWidth = 2 * o; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,0.8)'; g.strokeText(p.name, W / 2, ny);
   g.fillStyle = p.team === 'T' ? '#ffcf5a' : '#86c5ff';
-  g.fillText(p.name, W / 2, iconH + gap + px(15));
+  g.fillText(p.name, W / 2, ny);
   const bx = Math.round((W - barW) / 2), by = H - barH;
   g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(bx, by, barW, barH);
   g.fillStyle = p.hp > 50 ? '#7be07a' : p.hp > 25 ? '#f0c35a' : '#ff5a4a'; g.fillRect(bx, by, Math.round(barW * Math.max(0, p.hp) / 100), barH);

@@ -135,6 +135,9 @@
   #progress { position: absolute; top: 62%; left: 50%; transform: translateX(-50%); width: 300px; height: 14px; background: rgba(0,0,0,0.6); border: 1px solid #aaa; }
   #progress > div { height: 100%; background: #e9b44c; width: 0%; }
   #progressLbl { position: absolute; top: calc(62% - 22px); left: 50%; transform: translateX(-50%); font-size: 14px; }
+  /* name tags (nametags.js): all of them laid from the same corner, their transform alone places them */
+  #nameTags { position: absolute; inset: 0; overflow: hidden; }
+  #nameTags canvas { position: absolute; left: 0; top: 0; }
   #chCanvas { position: absolute; left: 50%; top: 50%; width: 320px; height: 320px; margin: -160px 0 0 -160px; }
   #scopeCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #flashImg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; filter: brightness(1.6) contrast(0.7); }

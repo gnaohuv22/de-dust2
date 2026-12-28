@@ -493,7 +493,7 @@ export class Game {
         const m = p.team === me.team && p.id !== this.myId && p.alive ? this.models.get(p.id) : null;
         if (!m || !m.root.visible) continue;
         const d = m.root.position.distanceTo(cam.position);
-        v.copy(m.root.position); v.y += 2.04 * BODY;
+        m.head.getWorldPosition(v); v.y += 0.4 * BODY;   // just over the hair, wherever the head is (a crouch too)
         v.applyMatrix4(cam.matrixWorldInverse);
         if (v.z > -0.2) continue;   // behind the eyes
         v.applyMatrix4(cam.projectionMatrix);
@@ -769,6 +769,8 @@ export class Game {
     this.updateCamera(dt);
     this.updateHud(dt);
     this.fx.update(dt, this.camera);
+    this.camera.updateMatrixWorld();
+    this.updateNameTags(this.camera);   // last: after everything that moves the camera (the view model's dip too)
     this.render();
     this.mouseDX = 0; this.mouseDY = 0;
   }
@@ -1252,7 +1254,6 @@ export class Game {
     cam.updateMatrixWorld();
     const fwd = this.tmpV.set(0, 0, -1).applyQuaternion(cam.quaternion);
     this.sfx.setListener(cam.position, fwd);
-    this.updateNameTags(cam);
     this.lab.update(cam);
     // view model
     if (me.alive) {
