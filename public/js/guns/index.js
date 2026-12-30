@@ -10,8 +10,9 @@ import { PISTOLS } from './pistols.js';
 import { SMG } from './smg.js';
 import { RIFLES } from './rifles.js';
 import { NADES } from './nades.js';   // grenades + C4
+import { KNIFE_MODULES } from './knives.js';   // the other knives a player can choose
 
-export const GUN_MODULES = { ...PISTOLS, ...SMG, ...RIFLES, ...NADES, knife };
+export const GUN_MODULES = { ...PISTOLS, ...SMG, ...RIFLES, ...NADES, knife, ...KNIFE_MODULES };
 
 // the module's view-model settings (position / rotation / hand / tracks / reload choreography), or null
 export function gunView(id) {

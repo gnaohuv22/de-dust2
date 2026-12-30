@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 import { makeKit, palette, boxUV } from './geom.js';
 import { strip } from './nades_util.js';
+import { SCREEN } from '../knifehold.js';
+import { FINGERS, DRAW, PIN, THROW, LOB } from '../nadehold.js';
 
 export const dims = { height: 0.144, diameter: 0.057 };
 
@@ -55,7 +57,7 @@ function tin(hq) {
 
 // bare metal of the fuze: smooth, with dull stains and bright rubbed spots (one small shared texture)
 let stain; const metals = new Map();
-function metal(P, color, roughness, low = color) {
+export function metal(P, color, roughness, low = color) {
   if (!P.hq) return P.M(low);
   if (stain === undefined) {
     try {
@@ -77,7 +79,7 @@ function metal(P, color, roughness, low = color) {
 
 // turned part along Y: [[radius, y], ...] from the bottom to the top; faces that meet at a sharp angle keep their edge.
 // uv = 'wrap': u once round the body from the lever (+X), v along its height
-function turned(K, mat, key, pts, sides, wrap = false, x = 0, z = 0) {
+export function turned(K, mat, key, pts, sides, wrap = false, x = 0, z = 0) {
   const n = K.hq ? sides : 10;
   const geo = K.geo(`incTurn:${key}:${n}`, () => {
     const pos = [], nor = [], uv = [], N = pts.slice(1).map((p, i) => { const dx = p[0] - pts[i][0], dy = p[1] - pts[i][1], l = Math.hypot(dx, dy) || 1; return [dy / l, -dx / l]; });
@@ -97,7 +99,7 @@ function turned(K, mat, key, pts, sides, wrap = false, x = 0, z = 0) {
 }
 
 // flat plate in the X / Y plane with rounded edges, `d` deep along Z
-function plate(K, mat, pts, d, z, bevel = 0.0005) {
+export function plate(K, mat, pts, d, z, bevel = 0.0005) {
   const bv = K.hq ? bevel : 0;
   const geo = K.geo('incPlate' + d + pts.join(';'), () => {
     const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(p => new THREE.Vector2(...p))), { depth: d - 2 * bv, bevelEnabled: bv > 0, bevelThickness: bv, bevelSize: bv, bevelOffset: -bv, bevelSegments: 1, curveSegments: 1 });
@@ -174,3 +176,112 @@ export function build(g, hq) {
     muzzle: [0, 0.08, 0], fore: [-0.04, 0, 0],
   };
 }
+
+// after CS2 (vzNhk6k3JS8: pin 819.44 s; zwgHbnEq2S8: inspects 191 and 200.6 s; throw and lob: nadehold.js)
+const REST = { at: SCREEN(0.725, 0.835, 0.34), b: [-0.14, 0.97, -0.15], c: [-0.68, 0.03, -0.72], e: [0.62, -0.6, 0.5] };
+const LID = { b: [-0.45, 0.42, 0.8], c: [-0.86, 0.2, -0.45], e: [0.78, -0.5, 0.38] }, HOOK = { z: [-0.86, -0.4, 0.3], k: [-0.1, 0.85, 0.5], e: [-0.8, -0.46, 0.38] };   // the pin: the lid to the eye; the left hand with its index finger through the ring
+const TORN = { at: SCREEN(0.575, 0.72, 0.35), ...LID }, PULL = { at: SCREEN(0.525, 0.777, 0.347), ...HOOK };   // both hands the moment before the pin comes out (two keys of it, so that they move as one until then)
+const PALM = { b: [-0.06, 0.87, -0.48], c: [-0.9, 0.12, -0.25], e: [0.72, -0.5, 0.48] };   // held up in the fingertips, the palm to the eye
+const TOP = { b: [-0.08, 0.72, 0.68], c: [-0.92, 0.2, -0.3], e: [0.76, -0.45, 0.46] };   // the top to the eye, the back of the hand above it
+const FLICK = { at: SCREEN(0.666, 0.676, 0.36), b: [-0.45, 0.4, 0.8], c: [-0.52, 0.61, -0.6], e: [0.6, -0.6, 0.52] };   // knocked over to the left: the lid looks at the eye
+const SWING = { at: SCREEN(0.744, 0.741, 0.34), b: [0.57, 0.81, -0.08], c: [-0.49, 0.26, -0.83], e: [0.4, -0.75, 0.53] }, NOD = { at: SCREEN(0.709, 0.695, 0.35), b: [-0.26, 0.77, 0.58], c: [-0.37, 0.47, -0.8], e: [0.54, -0.63, 0.54] };   // ... and the two flicks after it
+export const view = {
+  hold: { knuckle: [0.07, 0.022, -0.012], dir: [0.15, 0.22, -1], idx: [0, 1, 0.22], thumb: { to: [-0.008, 0.028, 0.03], n: [-0.3, 0, -1], start: [-20, -20, 0, 20, 30] } },   // high up on the tin: the thumb under its upper rim
+  moves: {
+    rest: REST, throw: THROW, lob: LOB,
+    fingers: { ...FINGERS, pinch: { index: [36, 44, 26], middle: [38, 46, 28], ring: [42, 50, 28], pinky: [48, 52, 30], thumb: [-4, -16, 0, 14, 24] } },
+    draw: { dur: 0.55, hand: [
+      ...DRAW.hand.slice(0, 4),
+      [0.2, { at: SCREEN(0.62, 0.785, 0.34), b: [-0.3, 0.82, 0.48], c: [-0.92, -0.12, -0.38], e: [0.78, -0.5, 0.38] }],
+      [0.25, { at: SCREEN(0.655, 0.765, 0.34), b: [-0.28, 0.9, 0.32], c: [-0.89, -0.12, -0.44], e: [0.74, -0.52, 0.42] }],
+      [0.3, { at: SCREEN(0.69, 0.76, 0.34), b: [-0.26, 0.96, 0.12], c: [-0.85, -0.12, -0.5], e: [0.7, -0.55, 0.45] }],
+      [0.35, { at: SCREEN(0.71, 0.77, 0.34), b: [-0.22, 0.97, -0.04], c: [-0.82, -0.08, -0.56], e: [0.66, -0.58, 0.48] }],
+      [0.43, { at: SCREEN(0.722, 0.81, 0.34), b: [-0.16, 0.97, -0.13], c: [-0.73, 0.02, -0.68], e: [0.63, -0.6, 0.5] }],
+      [0.55, REST]] },
+    // the lid turns to the eye and the left hand, whose index finger goes through the ring; they sink together, then it is torn out
+    pin: { dur: 1.08, pinOut: 0.52, hand: [
+      [0, REST],
+      [0.06, { at: SCREEN(0.67, 0.72, 0.35), b: [-0.2, 0.95, 0.12], c: [-0.82, 0, -0.58], e: [0.72, -0.55, 0.42] }],
+      [0.13, { at: SCREEN(0.575, 0.67, 0.37), b: [-0.3, 0.82, 0.45], c: [-0.84, 0.02, -0.54], e: LID.e }],
+      [0.24, { at: SCREEN(0.568, 0.67, 0.37), b: [-0.42, 0.62, 0.66], c: [-0.85, 0.1, -0.5], e: LID.e }],
+      [0.36, { at: SCREEN(0.565, 0.695, 0.365), ...LID }],
+      [0.46, { at: SCREEN(0.568, 0.73, 0.36), ...LID }],
+      [0.51, TORN], [0.52, TORN],
+      [0.57, { at: SCREEN(0.69, 0.77, 0.31), ...LID }],
+      [0.62, { at: SCREEN(0.95, 0.95, 0.28), ...LID }],
+      [0.7, { at: SCREEN(1.35, 1.2, 0.27), ...LID }],
+      [1.08, { at: SCREEN(1.35, 1.2, 0.27), ...LID }]],
+      left: { hand: [
+        ...PIN.left.hand.slice(0, 3),
+        [0.13, { at: SCREEN(0.529, 0.652, 0.359), ...HOOK }],
+        [0.24, { at: SCREEN(0.521, 0.692, 0.361), ...HOOK }],
+        [0.36, { at: SCREEN(0.517, 0.747, 0.362), ...HOOK }],
+        [0.46, { at: SCREEN(0.52, 0.784, 0.357), ...HOOK }],
+        [0.51, PULL], [0.52, PULL],
+        [0.575, { at: SCREEN(0.38, 0.74, 0.33), z: [-0.72, -0.55, 0.42], k: [-0.2, 0.8, 0.55], e: [-0.72, -0.52, 0.46] }],
+        [0.64, { at: SCREEN(0.215, 0.67, 0.33), z: [-0.55, -0.74, 0.4], k: [0.1, 0.5, 0.86], e: [-0.6, -0.68, 0.42] }],
+        [0.74, { at: SCREEN(0.205, 0.67, 0.34), z: [-0.52, -0.76, 0.4], k: [0.4, 0.2, 0.88], e: [-0.58, -0.7, 0.42] }],
+        [0.85, { at: SCREEN(0.285, 0.73, 0.34), z: [-0.5, -0.78, 0.4], k: [0.4, 0.2, 0.88], e: [-0.54, -0.74, 0.42] }],
+        [0.95, { at: SCREEN(0.25, 0.91, 0.34), z: [-0.45, -0.8, 0.4], k: [0.5, 0.15, 0.85], e: [-0.5, -0.76, 0.42] }],
+        [1.08, { at: SCREEN(0.21, 1.3, 0.34), z: [-0.4, -0.82, 0.4], k: [0.6, 0.1, 0.8], e: [-0.46, -0.78, 0.42] }]],
+      fingers: [[0, 'flat'], [0.07, 'open'], [0.14, 'ring'], [0.56, 'ring'], [0.66, 'hook']] } },
+    inspect: [
+      // held up in the fingertips, then turned slowly: the ring, upright, the top, and back (F held: round and round)
+      { dur: 5.6, loop: [0.95, 4.95], hand: [
+        [0, REST],
+        [0.12, { at: SCREEN(0.71, 0.825, 0.35), b: [-0.08, 0.98, -0.12], c: [-0.84, -0.02, -0.54], e: [0.66, -0.57, 0.49] }],
+        [0.32, { at: SCREEN(0.645, 0.825, 0.38), ...PALM }],
+        [0.5, { at: SCREEN(0.625, 0.82, 0.38), ...PALM }],
+        [0.7, { at: SCREEN(0.617, 0.785, 0.38), ...PALM }],
+        [0.95, { at: SCREEN(0.614, 0.768, 0.38), ...PALM }],
+        [1.15, { at: SCREEN(0.613, 0.764, 0.38), ...PALM }],
+        [1.35, { at: SCREEN(0.612, 0.762, 0.38), b: [-0.12, 0.92, -0.37], c: [-0.92, 0.08, -0.24], e: PALM.e }],
+        [1.6, { at: SCREEN(0.608, 0.725, 0.38), b: [-0.12, 0.98, -0.12], c: [-0.95, 0, -0.18], e: PALM.e }],
+        [1.9, { at: SCREEN(0.608, 0.69, 0.38), b: [-0.1, 0.99, 0.06], c: [-0.95, -0.05, -0.18], e: PALM.e }],
+        [2.1, { at: SCREEN(0.63, 0.66, 0.38), b: [-0.16, 0.92, 0.36], c: [-0.94, 0, -0.24], e: TOP.e }],
+        [2.3, { at: SCREEN(0.655, 0.63, 0.38), ...TOP }],
+        [2.55, { at: SCREEN(0.672, 0.618, 0.38), ...TOP, b: [-0.06, 0.66, 0.75] }],
+        [2.95, { at: SCREEN(0.68, 0.615, 0.38), ...TOP, b: [-0.05, 0.64, 0.77] }],
+        [3.4, { at: SCREEN(0.668, 0.62, 0.38), ...TOP }],
+        [3.65, { at: SCREEN(0.645, 0.64, 0.38), b: [-0.17, 0.87, 0.46], c: [-0.94, 0.05, -0.26], e: TOP.e }],
+        [3.9, { at: SCREEN(0.624, 0.675, 0.38), b: [-0.15, 0.98, 0.1], c: [-0.95, -0.04, -0.2], e: PALM.e }],
+        [4.1, { at: SCREEN(0.615, 0.725, 0.38), b: [-0.12, 0.97, -0.2], c: [-0.94, 0.04, -0.2], e: PALM.e }],
+        [4.3, { at: SCREEN(0.615, 0.768, 0.38), ...PALM }],
+        [4.6, { at: SCREEN(0.617, 0.778, 0.38), ...PALM }],
+        [4.95, { at: SCREEN(0.614, 0.768, 0.38), ...PALM }],
+        [5.12, { at: SCREEN(0.612, 0.755, 0.38), ...PALM }],
+        [5.34, { at: SCREEN(0.71, 0.86, 0.35), b: [-0.06, 0.98, -0.18], c: [-0.82, 0.04, -0.52], e: [0.66, -0.57, 0.49] }],
+        [5.6, REST]],
+        roll: [[0.1, 0], [0.36, -0.2], [1.35, -0.2], [2.3, -0.32], [3.45, -0.32], [4.2, -0.2], [5.06, -0.2], [5.34, 0]],   // the lever stays in the palm, the ring in view
+        shift: [[0.12, [0, 0, 0]], [0.34, [-0.01, 0.005, -0.015]], [1.2, [-0.01, 0.005, -0.015]], [1.75, [0, 0, 0]], [3.85, [0, 0, 0]], [4.25, [-0.01, 0.005, -0.015]], [5.06, [-0.01, 0.005, -0.015]], [5.3, [0, 0, 0]]],
+        fingers: [[0, 'fist'], [0.1, 'fist'], [0.32, 'pinch'], [1.2, 'pinch'], [1.75, 'fist'], [3.85, 'fist'], [4.25, 'pinch'], [5.06, 'pinch'], [5.32, 'fist']] },
+      // looked over, swung up to the right, then flicked over and back from the wrist, five times a second (F held: again and again)
+      { dur: 2.8, loop: [1.3, 2.3], hand: [
+        [0, REST],
+        [0.1, { at: SCREEN(0.724, 0.802, 0.34), b: [-0.06, 0.99, -0.15], c: [-0.69, -0.15, -0.7], e: [0.6, -0.62, 0.5] }],
+        [0.2, { at: SCREEN(0.727, 0.774, 0.33), b: [0.21, 0.97, -0.14], c: [-0.73, 0.06, -0.68], e: [0.54, -0.67, 0.48] }],
+        [0.32, { at: SCREEN(0.726, 0.784, 0.33), b: [0.13, 0.98, -0.14], c: [-0.73, -0, -0.68], e: [0.56, -0.66, 0.49] }],
+        [0.5, { at: SCREEN(0.7, 0.806, 0.335), b: [-0.02, 0.99, -0.15], c: [-0.7, -0.12, -0.7], e: [0.59, -0.62, 0.49] }],
+        [0.7, { at: SCREEN(0.691, 0.824, 0.335), b: [-0.05, 0.99, -0.15], c: [-0.7, -0.14, -0.7], e: [0.6, -0.62, 0.5] }],
+        [0.8, { at: SCREEN(0.698, 0.801, 0.32), b: [-0.05, 0.99, -0.15], c: [-0.7, -0.14, -0.7], e: [0.6, -0.62, 0.5] }],
+        [0.9, { at: SCREEN(0.751, 0.713, 0.31), b: [0.21, 0.97, -0.14], c: [-0.73, 0.06, -0.68], e: [0.54, -0.67, 0.48] }],
+        [1, { at: SCREEN(0.808, 0.614, 0.29), b: [0.5, 0.85, -0.15], c: [-0.71, 0.3, -0.64], e: [0.48, -0.74, 0.47] }],
+        [1.1, { at: SCREEN(0.819, 0.648, 0.29), b: [0.6, 0.79, -0.15], c: [-0.67, 0.39, -0.63], e: [0.45, -0.76, 0.46] }],
+        [1.2, FLICK],
+        [1.3, SWING],
+        [1.4, NOD],
+        [1.5, { at: SCREEN(0.76, 0.736, 0.34), b: [0.31, 0.95, 0.02], c: [-0.35, 0.14, -0.92], e: [0.43, -0.7, 0.56] }],
+        [1.6, { at: SCREEN(0.723, 0.684, 0.345), b: [-0.19, 0.84, 0.5], c: [-0.34, 0.42, -0.84], e: [0.52, -0.64, 0.55] }],
+        [1.7, { at: SCREEN(0.759, 0.752, 0.34), b: [0.27, 0.96, 0.03], c: [-0.33, 0.13, -0.93], e: [0.43, -0.7, 0.57] }],
+        [1.8, { at: SCREEN(0.733, 0.693, 0.345), b: [-0.19, 0.84, 0.5], c: [-0.34, 0.42, -0.84], e: [0.52, -0.64, 0.55] }],
+        [1.9, { at: SCREEN(0.753, 0.75, 0.34), b: [0.24, 0.97, 0.04], c: [-0.31, 0.11, -0.94], e: [0.43, -0.69, 0.57] }],
+        [2, { at: SCREEN(0.727, 0.699, 0.345), b: [-0.14, 0.89, 0.44], c: [-0.32, 0.38, -0.87], e: [0.51, -0.65, 0.55] }],
+        [2.1, { at: SCREEN(0.757, 0.754, 0.34), b: [0.29, 0.96, 0.03], c: [-0.34, 0.13, -0.93], e: [0.43, -0.7, 0.56] }],
+        [2.2, FLICK],
+        [2.3, SWING],
+        [2.4, NOD],
+        [2.58, { at: SCREEN(0.728, 0.85, 0.34), b: [-0.1, 0.98, -0.12], c: REST.c, e: REST.e }],
+        [2.8, REST]] },
+    ],
+  },
+};

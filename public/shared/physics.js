@@ -11,7 +11,7 @@ export const PHYS = {
   // crouched body are pulled up (airStepCrouch), so a crouch-jump clears 66 units: 64-unit crates need one, as in CS.
   gravity: 20.32, jumpV: 7.67, radius: PLAYER_RADIUS, stepH: STEP_HEIGHT, airStepH: 0.05, airStepCrouch: 0.23,
   accel: 5.5, airAccel: 12, airCap: 0.8 * MOVE, friction: 5.2, stopSpeed: 2.0 * MOVE,   // (accel, friction per second: starting and stopping take as long as in CS)
-  eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * CROUCH_BODY, walkMul: 0.52, crouchMul: 0.52,   // crouching is as fast as walking (shift); holding both is not slower than either
+  eyeStand: 1.625 * BODY, eyeCrouch: HEAD_Y.crouch - 0.07 * CROUCH_BODY, walkMul: 0.52, crouchMul: 0.34,   // shares of the gun's speed, as in CS: 130 / 85 of 250 units (in the air a crouched body steers like a walking one); holding both = crouching
   headStand: STAND_HEIGHT, headCrouch: 1.42,   // top of the head above the feet (ceiling collision with the roof slabs)
   // landing stamina (CS-like): for `stamT` seconds after touching down the run speed and the next jump are
   // reduced by up to `stamSlow` / `stamJump`, so chained jumps are slow and low instead of free bunny-hops

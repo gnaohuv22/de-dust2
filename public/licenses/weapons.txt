@@ -1,4 +1,4 @@
-Weapon models (public/assets/weapons: ak47, nova, hegrenade, flashbang, smokegrenade, molotov .glb)
+Weapon models (public/assets/weapons: ak47, nova, flashbang, smokegrenade, molotov .glb)
 
 Guns & Explosives Pack by 3D Models CC0
 License: CC0 1.0 (public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/)

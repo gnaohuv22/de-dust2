@@ -7,7 +7,7 @@ import { GLTFLoader } from '../../vendor/loaders/GLTFLoader.js';
 const models = {};
 if (typeof document !== 'undefined') {
   const loader = new GLTFLoader();
-  await Promise.all(['ak47', 'nova', 'glock', 'usp', 'p2000', 'p250', 'fiveseven', 'tec9', 'cz75', 'elite', 'deagle', 'revolver', 'hegrenade', 'flashbang', 'smokegrenade', 'molotov'].map(async id => {
+  await Promise.all(['ak47', 'nova', 'glock', 'usp', 'p2000', 'p250', 'fiveseven', 'tec9', 'cz75', 'elite', 'deagle', 'revolver', 'flashbang', 'smokegrenade', 'molotov'].map(async id => {
     globalThis.boot?.add();
     try { models[id] = (await loader.loadAsync(new URL(`../../assets/weapons/${id}.glb`, import.meta.url).href)).scene; }
     catch (error) { console.warn(`Using the built-in ${id} because its model could not load.`, error); }

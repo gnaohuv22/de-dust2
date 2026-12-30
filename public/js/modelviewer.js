@@ -4,16 +4,18 @@
 import * as THREE from 'three';
 import { WEAPONS, BUY_MENU, spareAmmo, accurateRange } from '../shared/weapons.js';
 import { SHELL } from '../shared/reload.js';
+import { KNIVES, KNIFE_MODELS } from '../shared/knives.js';
 
 const $ = (id) => document.getElementById(id);
 const stage = $('stage'), canvas = $('view');
 
 // ------------------------------------------------------------------ the list: buy menu order, one group per class
 const CLASS = { pistol: ['Pistols', 'Pistol'], smg: ['SMGs', 'SMG'], rifle: ['Rifles', 'Rifle'], sniper: ['Sniper rifles', 'Sniper rifle'], shotgun: ['Shotguns', 'Shotgun'],
-  mg: ['Machine guns', 'Machine gun'], knife: ['Knife', 'Knife'], grenade: ['Grenades', 'Grenade'], c4: ['Bomb', 'Bomb'] };
+  mg: ['Machine guns', 'Machine gun'], knife: ['Knives', 'Knife'], grenade: ['Grenades', 'Grenade'], c4: ['Bomb', 'Bomb'] };
 const ALIAS = { knife: 'karambit', c4: 'bomb', elite: 'beretta dualies', hegrenade: 'frag', incgrenade: 'fire', molotov: 'fire', deagle: 'deagle', usp: 'silencer', m4a1s: 'silencer' };
 const bought = BUY_MENU.flatMap(c => c.items), rank = (id) => { const i = bought.indexOf(id); return i < 0 ? 999 : i; };
-const IDS = Object.keys(CLASS).flatMap(t => Object.keys(WEAPONS).filter(id => WEAPONS[id].type === t).sort((a, b) => rank(a) - rank(b)));
+const NAME = (id) => id === 'knife' ? KNIVES.karambit.name : WEAPONS[id].name;
+const IDS = Object.keys(CLASS).flatMap(t => t === 'knife' ? KNIFE_MODELS : Object.keys(WEAPONS).filter(id => WEAPONS[id].type === t).sort((a, b) => rank(a) - rank(b)));
 const TW = 168, TH = 88;   // thumbnail pixels
 const row = {}, thumb = {};
 let shownIds = IDS;
@@ -22,7 +24,7 @@ for (const t in CLASS) {
   h.textContent = CLASS[t][0]; sec.append(h);
   for (const id of IDS) if (WEAPONS[id].type === t) {
     const b = row[id] = document.createElement('button'), c = thumb[id] = document.createElement('canvas'), s = document.createElement('span');
-    c.width = TW; c.height = TH; s.textContent = WEAPONS[id].name;
+    c.width = TW; c.height = TH; s.textContent = NAME(id);
     b.type = 'button'; b.tabIndex = -1; b.dataset.id = id; b.append(c, s); b.onclick = () => select(id);
     sec.append(b);
   }
@@ -62,14 +64,14 @@ function figures(id) {
 }
 function describe(id) {
   const W = WEAPONS[id];
-  $('name').textContent = W.name;
-  $('cls').textContent = [id === 'knife' ? 'Karambit' : CLASS[W.type][1], W.team ? `${W.team} only` : '', W.silenced && 'silenced', (W.scope && 'scope') || (W.sight && 'sight')].filter(Boolean).join(' · ');
+  $('name').textContent = NAME(id);
+  $('cls').textContent = [CLASS[W.type][1], W.team ? `${W.team} only` : '', W.silenced && 'silenced', (W.scope && 'scope') || (W.sight && 'sight')].filter(Boolean).join(' · ');
   $('figs').replaceChildren(...figures(id).map(([k, v]) => { const d = document.createElement('div'), t = document.createElement('dt'), e = document.createElement('dd'); t.textContent = k; e.textContent = v; d.append(t, e); return d; }));
-  canvas.setAttribute('aria-label', `3D model: ${W.name}`);
+  canvas.setAttribute('aria-label', `3D model: ${NAME(id)}`);
 }
 
 // ------------------------------------------------------------------ scene
-let renderer = null, gunInstance = null;
+let renderer = null, gunInstance = null, gunView = null;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 0.01, 40), pivot = new THREE.Group();
 scene.add(pivot);
 {
@@ -109,7 +111,8 @@ const built = {};
 function model(id) {
   if (built[id]) return built[id];
   const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
-  body.add(gunInstance(id, true));
+  const gun = gunInstance(id, true); body.add(gun);
+  if (KNIFE_MODELS.includes(id)) gun.rotation.x = gunView(id)?.moves ? -Math.PI / 2 : 1.15;   // (they stand in their own space: laid flat, point to the left)
   if (WEAPONS[id].dual) {   // the pair, the left one ahead so that both show from the side
     const two = gunInstance(id, true); two.position.set(-0.07, 0.09, -0.17); body.add(two);
   }
@@ -280,7 +283,7 @@ select(fromHash() || 'ak47');
 globalThis.boot = { n: 0, d: 0, add() { this.n++; }, done() { this.d++; say(`Loading models… ${this.d} / ${this.n}`); } };   // (glb.js and knife.js report to it)
 try {
   makeRenderer();
-  ({ gunInstance } = await import('./models.js'));
+  ({ gunInstance } = await import('./models.js')); ({ gunView } = await import('./guns/index.js'));
   new ResizeObserver(resize).observe(stage); resize();
   show(); wake(); watchRows();
   canvas.addEventListener('webglcontextrestored', () => { scene.environment = makeEnv(); if (now) draw(); });

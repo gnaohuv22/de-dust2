@@ -13,8 +13,11 @@
 // origin, fingers -Z, index side +Y, back of the hand +X. Bones: Z back along the bone, +X rotation closes the finger, +Y palm side.
 import * as THREE from 'three';
 import { spinFor } from './twirl.js';
+import { fingerPoses } from './knifemoves.js';
+import { gunView } from './guns/index.js';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import { WEAPONS } from '../shared/weapons.js';
+import { KNIFE_MODELS } from '../shared/knives.js';
 import { runIdleWarm } from './idlewarm.js';
 import { interpreted } from './jit.js';
 
@@ -221,6 +224,18 @@ export const HOLDS = {
     dir: [0.25, 0.1, -1], idx: [0, 1, 0.1], knuckle: [0.06, -0.034, -0.008], press: 0.004,
     f: { index: { spread: 2 }, middle: {}, ring: {}, pinky: { spread: -2 } },
     thumb: { to: [-0.022, -0.016, 0.0], n: [1, 0, 0], start: [-10, -44, -4, 20, 50] },
+  },
+  // a straight knife (guns/knives/): the handle slants through the palm, from its heel to the crook of the index finger, so that the blade goes on almost in line
+  // with the forearm; the edge on the side of the fingers, the thumb round the near side. rev: turned over, the blade out at the little finger
+  blade: {
+    dir: [0.25, 0.6, -0.78], idx: [0, 0.78, 0.6], knuckle: [0.06, 0.004, -0.012], press: 0.004,
+    f: { index: { spread: 2 }, middle: {}, ring: {}, pinky: { spread: -2 } },
+    thumb: { to: [-0.02, 0.026, -0.006], n: [1, 0, 0], start: [-10, -44, -4, 20, 50] },
+  },
+  rev: {
+    dir: [0.25, -0.42, -0.9], idx: [0, 0.9, -0.42], knuckle: [0.06, -0.012, -0.012], press: 0.004,
+    f: { index: { spread: 2 }, middle: {}, ring: {}, pinky: { spread: -2 } },
+    thumb: { to: [-0.018, 0.02, -0.012], n: [1, 0, 0], start: [-10, -44, -4, 20, 50] },
   },
   // round the body of a grenade, the thumb up its back
   grenade: {
@@ -576,21 +591,23 @@ function holdsOf(o, ud) {
     } }];
   }
   const I = new M4(), X_ = new V3(1, 0, 0), Y_ = new V3(0, 1, 0), Z_ = new V3(0, 0, 1);
-  if (left && (o.hold === 'grenade' || o.hold === 'knife')) return [{ key: 'relax', solve: () => solve(HOLDS.relax, null, pos, I) }];
+  // more finger poses of the same hand (knifemoves.js)
+  const more = (home, pre = '') => Object.entries(fingerPoses(o.id) || {}).map(([n, f]) => ({ key: pre + n, solve: () => { const fx = (a) => ({ fixed: a }); return solve({ ...HOLDS.twirl, at: cache.get(`${o.id}|${home}`), f: { index: fx(f.index), middle: fx(f.middle), ring: fx(f.ring), pinky: fx(f.pinky) }, thumb: fx(f.thumb) }, null, new V3(), I); } }));
+  if (left && (o.hold === 'grenade' || o.hold === 'knife')) return [{ key: 'relax', solve: () => solve(HOLDS.relax, null, pos, I) }, ...(o.hold === 'grenade' ? more('relax', 'L:') : [])];
   if (o.hold === 'grenade') return [{ key: 'body', solve: () => {
     // the body: the slices almost as wide as the widest; the hand sits round its middle, on a tall one (bottle) lower down
     const f = { o: new V3(), u: X_, v: Z_, a: Y_ }, cut = measure(o.gun, false, f, -0.12, 0.008, 28, [-0.05, 0.05, -0.05, 0.05], MOVING(ud)), deep = (p) => p ? p.box[3] - p.box[2] : 0, most = Math.max(...cut.polys.map(deep)), wide = (p) => deep(p) > most * 0.75;
     const a = cut.polys.findIndex(wide), b = cut.polys.findLastIndex(wide);
     const lo = -0.12 + 0.008 * a, hi = -0.12 + 0.008 * b; f.o.y = Math.min((lo + hi) / 2 + 0.004, lo + 0.055); cut.at0 -= f.o.y;
-    return solve(HOLDS.grenade, new Shape(f, cut), f.o, new M4().makeBasis(X_, Y_, Z_));
-  } }];
+    return solve({ ...HOLDS.grenade, ...gunView(o.id)?.hold }, new Shape(f, cut), f.o, new M4().makeBasis(X_, Y_, Z_));
+  } }, ...more('body')];
   if (o.hold === 'c4') return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => { const f = { o: new V3(0, 0, 0.03), u: X_, v: Y_, a: Z_ }; return solve(HOLDS.c4, new Shape(f, measure(o.gun, left, f, -0.1, 0.02, 10, [-0.095, 0.095, -0.06, 0.05], MOVING(ud))), f.o, I); } }];
   const rx = o.tilt || 0, fr = { o: pos, ...upright(rx) }, basis = new M4().makeBasis(fr.u, fr.a, fr.v);
   const gr = ud.grip;
   const spin = spinFor(o.id)?.two ? [{ key: 'spin', solve: () => solve({ ...HOLDS.hook, thread: new V3(...spinFor(o.id).pivot) }, null, new V3(), I) },
     { key: 'open', solve: () => solve({ ...HOLDS.loose, at: cache.get(`${o.id}|gun${left ? 'L' : 'R'}`) }, null, new V3(), I) }] : !left && spinFor(o.id) && (o.hold === 'gun' || o.hold === 'knife') ? [{ key: 'spin', solve: () => ({ ...solve({ ...HOLDS.spin, thread: o.hold === 'knife' ? ud.pivot : new V3(...spinFor(o.id).pivot) }, null, new V3(), I) }) }] : [];
   return [{ key: o.hold + (left ? 'L' : 'R'), solve: () => {
-    let H = HOLDS[o.hold === 'gun' && ud.dual ? 'lone' : o.hold] || HOLDS.post, cut;
+    let H = HOLDS[o.hold === 'gun' && ud.dual ? 'lone' : o.hold === 'knife' && gunView(o.id)?.moves ? 'blade' : o.hold] || HOLDS.post, cut;
     if (gr) {
       const d = Math.max(gr.w, gr.d) / 2 + 0.008, skip = MOVING(ud), first = o.hold === 'support' && cache.get(`${o.id}|gunR`);
       cut = measure(o.gun, left, fr, -0.06, 0.008, 14, [-0.03, 0.03, -d, d], skip, first ? (pts) => fingersInto(first, fr, -0.06, 0.008, pts) : null);
@@ -612,7 +629,9 @@ function holdsOf(o, ud) {
       let low = 0; if (WEAPONS[o.id]?.type !== 'pistol') { let best = 1e9; for (const y of [0, -0.007, -0.014, -0.021]) { const c = at(y, true) + (y * 80) ** 2; if (c < best - 0.05) { best = c; low = y; } } }
       return at(low); }
     return solve(H, new Shape(fr, cut), pos, basis);
-  } }, ...(o.hold === 'knife' && ud.pivot ? [{ key: 'twirl', solve: () => {
+  } }, ...(o.hold === 'knife' && !left && fingerPoses(o.id) ? [{ key: 'rev', solve: () => { const d = Math.max(gr.w, gr.d) / 2 + 0.008; return solve(HOLDS.rev, new Shape(fr, measure(o.gun, left, fr, -0.06, 0.008, 14, [-0.03, 0.03, -d, d], MOVING(ud))), pos, basis); } }] : []), ...(o.hold === 'knife' && !left ? Object.entries(fingerPoses(o.id) || {}).map(([n, f]) => ({ key: n, solve: () => {   // (knifemoves.js: the hand where the fist has it, only the fingers differ)
+    const fx = (a) => ({ fixed: a }); return solve({ ...HOLDS.twirl, at: cache.get(`${o.id}|knifeR`), f: { index: fx(f.index), middle: fx(f.middle), ring: fx(f.ring), pinky: fx(f.pinky) }, thumb: fx(f.thumb) }, null, new V3(), I);
+  } })) : []), ...(o.hold === 'knife' && ud.pivot && !fingerPoses(o.id) ? [{ key: 'twirl', solve: () => {
     const p = ud.pivot, T = HOLDS.twirl; return solve({ ...T, at: cache.get(`${o.id}|knifeR`), f: { ...T.f, index: { ...T.f.index, to: [p.x - 0.01, p.y, p.z] } } }, null, new V3(), I);
   } }] : []), ...spin];
 }
@@ -742,9 +761,10 @@ export function liveArms(vm, kind, dt) {
   if (!RIG) return;
   const E = ELBOW[vm.dual ? 'dual' : isLong(vm.id) ? 'long' : kind] || ELBOW.gun, r = vm.rh?.userData.arm, l = (vm.lh || vm.lh2)?.userData.arm, k = vm.rk, ud = vm.gun?.userData;
   const tk = vm.tw?.w || 0, tg = vm.tw?.g || 0;   // the finger spin (twirl.js): tk = in its moves, tg = the right hand open for it
-  if (r && !vm.tws && r.name.spin !== undefined && (tg || r.w[r.name.spin])) r.set(r.name.spin, tg);
-  let el = E[1]; const at = holdNow(vm); if (vm.armJobs.length && (vm.armJobs.late || vm.armJobs.some(j => j.name === at))) solveNext(vm, at); vm.armJobs.late = true;   // (not in the frame of the switch itself)
-  if (l && vm.lh && l.poses.length > 1) {
+  if (r && !vm.tws && !vm.km && r.name.spin !== undefined && (tg || r.w[r.name.spin])) r.set(r.name.spin, tg);
+  let el = E[1]; const at = tk && vm.tw.l > 0.25 ? 'way' : tk && vm.tw.m > 0.25 && k < 0 ? 'mag' : holdNow(vm);   // (off the gun in an inspect: no fingers round thin air)
+  if (vm.armJobs.length && (vm.armJobs.late || vm.armJobs.some(j => j.name === at))) solveNext(vm, at); vm.armJobs.late = true;   // (not in the frame of the switch itself)
+  if (l && vm.lh && l.poses.length > 1 && !vm.km) {
     const g = vm.lh, raw = l.t[0], B = vm.boltHand, now = l.name[at] ?? 0;
     // where the view model wants the hand
     if (k >= 0 && vm.P.lh) raw.copy(vm.P.lh); else { raw.copy(vm.foreHome); if (ud.pump) raw.z += ud.pump.position.z - ud.pump.userData.home.z; }
@@ -768,11 +788,12 @@ export function liveArms(vm, kind, dt) {
     l.turn += Math.max(-m, Math.min(m, turn - l.turn)); g.rotation.x = l.turn;
     if (l.turn && !ud.cover) g.position.sub(ud.mag.position).applyAxisAngle(X, l.turn).add(ud.mag.position);
     { const y = l.name.way, r = now === y || l.w[y] > 0; if (now && k < 0 && vm.drawLive && vm.drawT < 0.3) { l.n.fill(0); l.to(now, 1, 9); } l.to(now, dt * (r ? WAY.rate : 9), dt * (r ? WAY.turn : 20)); }
+    if (vm.tw?.m && ud.mag) g.position.lerp(vm.hold(-0.03, _v), vm.tw.m);
     if (vm.tw?.l) g.position.lerp(vm.tw.away, vm.tw.l);   // (a finger spin: out of view)
     if (vm.tw?.a && !vm.dual) { g.position.sub(vm.gun.position).applyAxisAngle(X, -vm.tw.a); g.rotation.x = l.turn - vm.tw.a; }   // (the pistol turns, the hand does not)
     el = l.elbow.set(0, 0, 0); for (let i = 0; i < l.w.length; i++) el.addScaledVector(l.poses[i].elbow || E[1], l.w[i]);
   }
-  if (r && ud?.blade && r.name.twirl && !tg) {   // the knife out of the fist: the fingers open for it and close on it again
+  if (r && ud?.blade && r.name.twirl && !tg && !vm.km) {   // the knife out of the fist: the fingers open for it and close on it again
     const b = ud.blade.rotation, a = Math.abs(b.x - Math.round(b.x / (2 * Math.PI)) * 2 * Math.PI); r.fingers(r.name.twirl, Math.max(ease(0.1, 0.7, a), ease(0.15, 0.8, Math.abs(Math.sin(b.z)))));
   }
   if (vm.tws?.some(o => o.on)) {   // a pair of pistols on the fingers: either forearm goes on from its hand
@@ -782,14 +803,16 @@ export function liveArms(vm, kind, dt) {
   if (r) {
     if (tk) vm.rh.updateWorldMatrix(true, false);
     const far = tk && vm.tw.elbow ? vm.rh.localToWorld(_v2.copy(r.hand.position)).addScaledVector(vm.tw.elbow, 0.3) : null;   // the elbow of a finger spin
-    if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk || vm.dual || k >= 0 && ud?.crane ? WRIST : undefined);
+    if (vm.km) { vm.rh.updateWorldMatrix(true, false); r.aimed = false; r.aim(vm.rh.localToWorld(_v.copy(r.hand.position)).addScaledVector(vm.km.e, 0.25), SHOULDER[0], 0, 0.61); }   // (knifemoves.js: keyed with the hand)
+    else if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk || vm.dual || k >= 0 && ud?.crane ? WRIST : undefined);
     else if (vm.ks) {   // the way the forearm goes is part of the pose, in gun space (no lag: a slash is over in a tenth of a second)
       const a = _p.copy(vm.ks.cur.a);
       vm.rh.updateWorldMatrix(true, false); a.transformDirection(vm.gun.matrixWorld); if (tk) a.lerp(vm.tw.elbow, tk).normalize();
       r.aimed = false; r.aim(vm.rh.localToWorld(_v.copy(r.hand.position)).addScaledVector(a, 0.2), SHOULDER[0], 0, 0.61);   // (0.61: a wrist's limit, 35 deg)
     }
   }
-  if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18, kind === 'pistol' ? WRIST : (k >= 0 || vm.drawLive) && !vm.dual ? k >= 0 && vm.magDirV.y > 0.3 || vm.rackHigh && !(k <= vm.TE._b0 && k >= 0) ? 0.95 : 0.7 : vm.inspT >= 0 && !vm.dual ? 0.6 : undefined);   // (0.7: 40 deg, with a magazine in it too; more over a magazine on top, or the arm fills the screen)
+  if (l && l.g.visible && vm.km?.L) { vm.lh.updateWorldMatrix(true, false); l.aimed = false; l.aim(vm.lh.localToWorld(_v.copy(l.hand.position)).addScaledVector(vm.km.L.e, 0.25), SHOULDER[1], 0, 0.61); }
+  else if (l && l.g.visible) l.aim(el, SHOULDER[1], dt * 18, kind === 'pistol' ? WRIST : (k >= 0 || vm.drawLive) && !vm.dual ? k >= 0 && vm.magDirV.y > 0.3 || vm.rackHigh && !(k <= vm.TE._b0 && k >= 0) ? 0.95 : 0.7 : vm.inspT >= 0 && !vm.dual ? 0.6 : undefined);   // (0.7: 40 deg, with a magazine in it too; more over a magazine on top, or the arm fills the screen)
 }
 // bolt action: the shooting hand works it (after a shot, on the draw, at the end of a reload), the support hand (p) stays on
 function boltHand(vm, B, r, p, dt) {
@@ -814,7 +837,7 @@ export function warmArms(vm) {
 async function solveAhead() {
   const [{ ViewModel }, { hasGunTemplate }] = await Promise.all([import('./viewmodel.js'), import('./models.js')]), game = () => globalThis.__game?.running ? globalThis.__game : null, live = () => game()?.snap?.phase === 'live';
   const most = () => game()?.frameN && interpreted() ? -1 : live() ? 0 : game() && !game().frameN ? 100 : 8;   // (ms per slot)
-  let vm = null, ids = [...new Set(['glock', 'usp', 'p2000', 'knife', 'c4', 'ak47', 'm4a4', 'm4a1s', 'awp', 'deagle', ...Object.keys(WEAPONS)])], waited = 0;
+  let vm = null, ids = [...new Set(['glock', 'usp', 'p2000', 'knife', 'c4', 'ak47', 'm4a4', 'm4a1s', 'awp', 'deagle', ...Object.keys(WEAPONS), ...KNIFE_MODELS])], waited = 0;
   const work = () => {   // the next hold, or the next weapon with the way it is held; false: done
     try {
       if (vm?.armJobs?.length) return solveNext(vm);

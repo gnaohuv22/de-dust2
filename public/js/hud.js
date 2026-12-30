@@ -3,6 +3,7 @@
 import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllowed, spareAmmo, accurateRange } from '../shared/weapons.js';
 import { makeRadarCanvas } from './world.js';
 import { iconHtml } from './icons.js';
+import { KNIVES, knifeOf, weaponModel } from '../shared/knives.js';
 import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
 
@@ -159,14 +160,14 @@ export class Hud {
     const nades = me.g ? GRENADES.filter(g => me.g[g] > 0) : [];
     let gk = '';
     if (me.g) for (const k in me.g) gk += k + ':' + me.g[k] + ',';
-    const sk = (me.i1 && me.i1[0]) + '|' + (me.i2 && me.i2[0]) + '|' + me.c4 + '|' + cur.slot + '|' + cur.nade + '|' + gk;
+    const sk = (me.i1 && me.i1[0]) + '|' + (me.i2 && me.i2[0]) + '|' + me.kn + '|' + me.c4 + '|' + cur.slot + '|' + cur.nade + '|' + gk;
     if (sk !== this.slotKey) {
       this.slotKey = sk;
       const sl = [];
       const row = (n, label, on) => sl.push(`<div class="${on ? 'on' : ''}"><b>${n}</b>${label}</div>`);
       if (me.i1) row(1, WEAPONS[me.i1[0]].name, cur.slot === 1);
       if (me.i2) row(2, WEAPONS[me.i2[0]].name, cur.slot === 2);
-      row(3, 'Knife', cur.slot === 3);
+      row(3, KNIVES[knifeOf(me.kn)].name, cur.slot === 3);
       if (nades.length) {
         const pills = nades.map(g => `<span class="np${cur.slot === 4 && cur.nade === g ? ' sel' : ''}" style="--c:${NADE_COLOR[g]}">${NADE_SHORT[g]}${me.g[g] > 1 ? ' ×' + me.g[g] : ''}</span>`).join('');
         row(4, pills, cur.slot === 4);
@@ -203,10 +204,10 @@ export class Hud {
     const mag = me.w === cur.wid ? me.mag : (cur.slot === 1 && me.i1 ? me.i1[1] : cur.slot === 2 && me.i2 ? me.i2[1] : 0);
     const res = me.w === cur.wid ? me.res : (cur.slot === 1 && me.i1 ? me.i1[2] : cur.slot === 2 && me.i2 ? me.i2[2] : 0);
     const reloading = me.rl >= 0 && me.w === cur.wid;   // (no PRESS R then)
-    const key = [cur.wid, mag, res, reloading, cur.slot === 4 && me.g ? me.g[cur.wid] : 0, cur.burst, endless].join('|');
+    const key = [cur.wid, mag, res, reloading, cur.slot === 4 && me.g ? me.g[cur.wid] : 0, cur.burst, endless, me.kn].join('|');
     if (key === this.ammoKey) return;
     this.ammoKey = key;
-    $('wname').textContent = W.name || '';
+    $('wname').textContent = (W.melee ? KNIVES[knifeOf(me.kn)].name : W.name) || '';
     // fire mode next to the weapon name; switchable guns (Glock / FAMAS) are highlighted
     const fm = $('fmode'), label = fireModeLabel(W, cur.burst);
     fm.textContent = label;
@@ -399,7 +400,7 @@ export class Hud {
     // "Victim fell to death" for falls; signs before the weapon: the killer flashed / in the air; after it: no scope, through smoke / a wall, headshot
     div.innerHTML = fell ? `${vic}<span class="w">fell to death</span>` :
       (k && e.k !== e.v ? `<span class="${k.team}">${esc(k.name)}</span>` : '') +
-      `${kfSign(e, 'bl')}${kfSign(e, 'air')}<span class="w">${e.w === 'c4' || WEAPONS[e.w] || e.w === 'knife' ? iconHtml(e.w, e.w === 'knife' ? 22 : GRENADES.includes(e.w) ? 19 : 16, '#eee7d6', esc(wname)) : esc(wname)}</span>${kfSign(e, 'ns')}${kfSign(e, 'sm')}${kfSign(e, 'wb')}${kfSign(e, 'hs')}` + vic;
+      `${kfSign(e, 'bl')}${kfSign(e, 'air')}<span class="w">${e.w === 'c4' || WEAPONS[e.w] || e.w === 'knife' ? iconHtml(weaponModel(e.w, k?.kn), e.w === 'knife' ? 22 : GRENADES.includes(e.w) ? 19 : 16, '#eee7d6', esc(wname)) : esc(wname)}</span>${kfSign(e, 'ns')}${kfSign(e, 'sm')}${kfSign(e, 'wb')}${kfSign(e, 'hs')}` + vic;
     const kf = $('killfeed');
     kf.appendChild(div);
     while (kf.children.length > 6) kf.firstChild.remove();
@@ -773,7 +774,7 @@ export class Hud {
     const weapon = (p, h) => {
       const wk = st(p.id).wk, id = wk && Object.keys(wk).sort((a, b) => wk[b] - wk[a])[0];
       if (!id) return '';
-      return iconHtml(id, h, '#e9e2d0', esc((WEAPONS[id]?.name || 'Knife') + ' · ' + wk[id] + (wk[id] > 1 ? ' kills' : ' kill')));
+      return iconHtml(weaponModel(id, p.kn), h, '#e9e2d0', esc((WEAPONS[id]?.name || 'Knife') + ' · ' + wk[id] + (wk[id] > 1 ? ' kills' : ' kill')));
     };
     const kd = (p) => (p.kills / Math.max(1, p.deaths)).toFixed(2);
     const len = (snap.cfg && snap.cfg.dmTime) || 0, ph = snap.dmPh || 0;

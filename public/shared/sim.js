@@ -2,7 +2,8 @@
 // Runs in the browser for offline play and inside server.js for LAN games.
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
-import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, heDamage, HE_TEAM_DAMAGE, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
+import { knifeOf } from './knives.js';
+import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, boltTime, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, heDamage, HE_TEAM_DAMAGE, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, smokeDepthAt, SMOKE_HOLE, smokeHoleRadius, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
 import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
@@ -132,11 +133,12 @@ export class Sim {
   drainEvents() { const e = this.events; this.events = []; return e; }
 
   // ------------------------------------------------------------- players
-  addPlayer({ name, team, bot = false, lab = null }) {
+  addPlayer({ name, team, kn, bot = false, lab = null }) {
     const id = this.nextId++;
     if (team !== 'T' && team !== 'CT') team = this.autoTeam();
     const p = {
       id, name: String(name || 'Player').slice(0, 16), team, bot,
+      kn: knifeOf(kn),   // which knife the others see (looks only: shared/knives.js)
       alive: false, hp: 0, armor: 0, helmet: false, defuser: false, money: this.cfg.startMoney,
       pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, onGround: true,
       yaw: 0, pitch: 0, crouch: false, walk: false,
@@ -458,6 +460,7 @@ export class Sim {
       case 'sell': this.sell(p, m.item); break;
       case 'chat': this.emit({ type: 'chat', id, name: p.name, team: p.team, text: String(m.text || '').slice(0, 120) }); break;
       case 'dropreq': this.requestDrop(p, m.w); break;
+      case 'knife': p.kn = knifeOf(m.k); break;
       case 'cmd': this.command(p, m); break;
     }
   }
@@ -717,7 +720,7 @@ export class Sim {
     const id = this.curWeaponId(p);
     const ready = this.time + (WEAPONS[id].deploy || 0.5);
     p.nextFire = Math.max(p.nextFire, ready);
-    p.pickupRackUntil = pickup ? ready : 0;
+    p.pickupRackUntil = pickup ? ready : 0; if (pickup) p.scopeFrom = ready;
   }
 
   curWeaponId(p) {
@@ -725,6 +728,9 @@ export class Sim {
     if (p.slot === 4) return p.nadeSel || 'hegrenade';
     return p.inv[p.slot] ? p.inv[p.slot].id : 'knife';
   }
+
+  // No looking through a scope or sight unless the gun is idle: not while it is drawn, reloaded, its bolt worked, or a bomb defused (game.js scopeBusy: the same rule)
+  scopeBusy(p) { return !!p.reloadEnd || !!p.defusing || this.time < (p.scopeFrom || 0); }
 
   startReload(p) {
     const ws = p.inv[p.slot];
@@ -751,6 +757,9 @@ export class Sim {
       }
     }
     const wid = this.curWeaponId(p), W = WEAPONS[wid], ws = p.inv[p.slot];
+    const held = p.slot + wid + p.spawnSeq;
+    if (p.heldGun !== held) { p.heldGun = held; p.scopeFrom = t + (W.deploy || 0.5); }   // (another gun in the hands: it is drawn first)
+    if (c.scoped && this.scopeBusy(p)) c.scoped = false;
     // defuseLock: a player holding the defuse (the bomb's defuser, E still held) can not fire, swing, pull a pin / throw or START a reload; the presses made meanwhile are
     // consumed (no queue), inspecting (client only), switching, dropping, the burst toggle and a reload already running are not touched. E released = the lock is off this very tick.
     const dlock = BOT_TUNING.defuseLock && p.defusing && c.use;
@@ -885,7 +894,7 @@ export class Sim {
     });
     p.nextFire = t + 0.45;
     p.rs.nades++;
-    this.emit({ type: 'throw', id: p.id, w: wid });
+    this.emit({ type: 'throw', id: p.id, w: wid, ...(strength < 0.5 && { low: 1 }) });
     if (!(p.nades[wid] > 0)) {
       const next = this.pickNade(p);
       if (next) p.nadeSel = next;
@@ -1088,7 +1097,7 @@ export class Sim {
     const fireAdd = W.inacc.fire * (mode === 'burst' ? W.burst.fire : steady) * shotEase(W, idx);
     p.shotInacc = Math.max(Math.min(p.shotInacc, W.inacc.fireMax), Math.min(p.shotInacc + fireAdd, W.inacc.fireMax * steady));
     if (W.settle && p.recoilIdx >= W.settle.after) p.shotInacc = Math.min(p.shotInacc, W.settle.inacc);   // Negev laser
-    p.lastShot = t;
+    p.lastShot = t; p.scopeFrom = Math.max(p.scopeFrom || 0, t + boltTime(W));
     const ev = { type: 'shot', id: p.id, w: ws.id, o: eye.map(r2), ends, rp: [r2(p.punchP), r2(p.punchY)], si: r3(p.shotInacc), left: ws.mag };
     if (mode) ev.m = mode;
     if (W.dual) ev.lh = p.dualSide = p.dualSide ? 0 : 1;   // Dual Berettas alternate hands
@@ -1584,7 +1593,7 @@ export class Sim {
         const tm = tagMul(p.tagUntil - t);   // tagged: slowed for a moment after being hit
         if (tm < 1 && wish.speed > 0) wish = { ...wish, speed: wish.speed * tm };
         // crouched: the same speed cap the client gives a human; a wish that is already slower stays
-        if (p.crouch && wish.speed > 0) { const cap = moveSpeed(WEAPONS[this.curWeaponId(p)], p.ctl.scoped) * PHYS.crouchMul * tm; if (wish.speed > cap) wish = { ...wish, speed: cap }; }
+        if (p.crouch && wish.speed > 0) { const cap = moveSpeed(WEAPONS[this.curWeaponId(p)], p.ctl.scoped) * (p.onGround ? PHYS.crouchMul : PHYS.walkMul) * tm; if (wish.speed > cap) wish = { ...wish, speed: cap }; }
         const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch, hang: p.hang, slips: p.slips, stuck: p.stuck };
         moveBody(b, canMove ? wish : { x: 0, z: 0, speed: 0, jump: false }, dt);
         pushOutOfBodies(b, this.bodiesExcept(p));   // (player collision: no walking through another model)
@@ -1636,7 +1645,7 @@ export class Sim {
         ...(this.dm() && p.alive ? { bl: r2(Math.max(0, (p.spawnT || 0) + this.cfg.dmBuyTime - t)) } : {}),   // (Deathmatch: own buy time left after the spawn)
         ...(this.dm() ? { im: p.alive && this.immune(p) ? r2(p.prot.until - t) : 0, ie: p.prot && p.prot.ends ? 1 : 0 } : {}),   // (spawn protection: seconds left; ie = running out, the player has acted. Always sent: a delta snapshot cannot take a field away)
         x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), vx: r2(p.vel.x), vz: r2(p.vel.z),
-        yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p),
+        yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p), kn: p.kn,
         mag: ws ? ws.mag : 0, res: ws ? ws.reserve : 0,
         // [id, mag, reserve, burst mode 0/1]
         i1: p.inv[1] ? [p.inv[1].id, p.inv[1].mag, p.inv[1].reserve, p.inv[1].burst ? 1 : 0] : null,

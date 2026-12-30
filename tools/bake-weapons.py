@@ -23,7 +23,6 @@ def amber(a, name):   # brown glass and dark fuel: lighter and warmer, so the bo
 W = {
   'ak47': dict(file='AK47', at=(-.0025, -.093, .293), to=(0, -.065, 0), scale=(1.3, 1.15, 1.05), parts={'mag': (['Magazine'], (0, -.012, -.18)), 'bolt': (['Ejection_Port'], (.025, .051, -.2))}, size=(1024, 1024, 512)),
   'nova': dict(file='Shotgun', at=(-.001, -.04, .49), to=(0, -.05, 0), scale=(1.2, 1.02, .88), parts={'pump': (['Fore_Stock'], (0, -.02, -.48))}, size=(1024, 1024, 512), paint=black_furniture, rough=.62),
-  'hegrenade': dict(file='FragGrenadeModel', at=(0, .041, 0), to=(0, -.008, 0), rot=ry(-math.pi / 2), parts={'pin': (['Pin'], (0, .03, 0))}, size=(512, 512, 256)),
   'flashbang': dict(file='Flashbang', at=(-.002, -.029, .007), to=(0, 0, 0), rot=ry(-math.pi / 2), parts={'pin': (['Pin'], (0, .04, 0))}, size=(512, 512, 256)),
   'smokegrenade': dict(file='Smoke_Grenade', at=(-.003, -.05, .009), to=(0, 0, 0), rot=ry(-math.pi / 2), parts={'pin': (['Pin'], (0, .04, 0))}, size=(512, 512, 256)),
   'molotov': dict(file='Molotov_Cocktail', at=(0, .008, 0), to=(0, .027, 0), rot=rx(math.radians(13.6)), parts={}, size=(512, 512, 256), paint=amber),

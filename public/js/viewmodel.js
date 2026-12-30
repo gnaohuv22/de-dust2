@@ -14,8 +14,10 @@ import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { MOVE } from '../shared/body.js';
 import { gunView } from './guns/index.js';
-import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin } from './twirl.js';
+import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin, drawCues } from './twirl.js';
 import { swing, swingPose, restView, restElbow } from './knifeswing.js';
+import { movePose, pickMove, attack, restAt, THROWN } from './knifemoves.js';
+import { KNIFE_MODELS } from '../shared/knives.js';
 import { MuzzleFlash, flashStyle } from './muzzleflash.js';
 import { armHolds, buildArm, dropArms, freeArms, liveArms, warmArms } from './arms.js';
 
@@ -336,7 +338,7 @@ export class ViewModel {
     this.dk = 1; this.lastDk = 1; this.drawDur = 0.5; this.raiseSec = 0.3; this.DT = scheduleReload(DRAW_TPL.c4, 0.5, {});
     this.drawStyle = 'none'; this.act = 'none'; this.racks = false; this.dTravel = 0.06; this.dGrab = new THREE.Vector3();
     this.cutT = 9; this.drawW = 0; this.drawLive = false; this.drawFull = false;
-    this.knifeVar = 0; this.drawJit = 1; this.drawSign = 1;
+    this.drawJit = 1; this.drawSign = 1;
     this.DS = drawState(); this.DC = drawState(); this.DQ = drawState();
     const carry = () => ({ on: false, t: 9, a: null, b: 0, v: new Float64Array(8), base: new Float64Array(8), last: new Float64Array(8), off: new Float64Array(8) });
     this.cPose = carry(); this.cArm = carry();
@@ -354,7 +356,7 @@ export class ViewModel {
   // has a renderer of its own and uploads them again
   dispose() {
     freeArms(this); this.flash.dispose(); this.flash2.dispose(); this.envTarget?.dispose(); for (const g of Object.values(LOADS)) g.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
-    for (const id in WEAPONS) for (const hq of [true, false]) if (hasGunTemplate(id, hq)) warmGun(id, hq).traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { for (const n in m) if (m[n] && m[n].isTexture) m[n].dispose(); m.dispose(); } } });
+    for (const id of [...Object.keys(WEAPONS), ...KNIFE_MODELS]) for (const hq of [true, false]) if (hasGunTemplate(id, hq)) warmGun(id, hq).traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { for (const n in m) if (m[n] && m[n].isTexture) m[n].dispose(); m.dispose(); } } });
   }
 
   // animation family: pistol, mag (rifles & SMGs), sniper, shotgun, mg, knife, grenade, c4
@@ -368,6 +370,10 @@ export class ViewModel {
   // Weapon switch: the gun in hand drops out of view first (HOLSTER s), then the new one is built and
   // drawn (it comes up from below with a roll over the weapon's deploy time). Called every frame.
   setWeapon(id, team, pickup = false) {
+    if (!pickup && this.id && this.view?.moves?.throw && this.id !== id && this.throwT < 0.5) {
+      if (this.throwT < THROWN) return;   // the arm is still on its way through the picture
+      this.holsterT = HOLSTER;            // the hand is empty: nothing to put away
+    }
     if (!pickup && this.id === id && this.team === team) {
       // switched back before the holster finished: come back up from where the gun got to
       // (the sim restarts the deploy, so the action is worked again from where the raise got to)
@@ -389,7 +395,7 @@ export class ViewModel {
     const W = WEAPONS[id];
     const k = this.kind(W);
     const gun = gunInstance(id, true);
-    this.view = gunView(id) || {}; if (this.view.swing) this.view = { ...this.view, ...restView(HOLD.knife) }; this.tracks = this.view.tracks ? Object.assign({}, TRACKS, this.view.tracks) : TRACKS;
+    this.view = gunView(id) || {}; if (this.view.swing) this.view = { ...this.view, ...restView(HOLD.knife) }; else if (this.view.moves) this.view = { ...this.view, ...restAt(this.view.moves, HOLD[this.kind(W)]) }; this.km = null; this.inspMove = this.drawMove = null; this.tracks = this.view.tracks ? Object.assign({}, TRACKS, this.view.tracks) : TRACKS;
     this.gun = gun; this.fireGun = gun;
     gun.updateMatrixWorld(true);   // not parented yet: world space is gun space (draw grab points below)
     this.holder.add(gun);
@@ -448,7 +454,7 @@ export class ViewModel {
     this.drawSetup(k, ud, R, W, type);
     armHolds(this, k);
     this.shotT = 9; this.shotT2 = 9; this.kick1 = 0; this.kick2 = 0; this.nextLeft = false; this.ejectAt = -1;
-    this.rk = -1; this.lastRk = -1; this.throwT = 9; this.primed = false; this.melee = null; this.inspT = -1;
+    this.rk = -1; this.lastRk = -1; this.throwT = 9; this.primed = this.throwLow = false; this.pinT = 0; this.melee = null; this.inspT = -1;
     this.hamWas = false; this.cockMode = false; this.hamCocked = false; this.lockK = 0;
     this.kick = 0; this.kickV = 0; this.kickRoll = 0; this.flash.stop(); this.flash2.stop(); this.muzzleLight.intensity = 0;   // no recoil / flash left over from the previous gun
     this.cylIdx = 0; this.cylFrom = 0; this.cylShown = 0; this.cockT = 9;
@@ -494,8 +500,8 @@ export class ViewModel {
     this.coverE = (this.coverE || new THREE.Vector3()).set(-0.03, 0.022, 0.14);
     if (ud.cover) { _box.makeEmpty(); ud.cover.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); _box.union(_box2.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld)); } }); this.coverE.x = _box.min.x; this.coverE.z = (_box.max.z - ud.cover.position.z) * 0.38; }
     // the action runs over the deploy time less the holster (the draw starts that much after the sim's switch);
-    // the knife's flourish may run past its short deploy (a slash cuts it)
-    this.drawDur = Math.max(ds === 'knife' ? 0.5 : 0.25, ((W && W.deploy) || 0.5) - HOLSTER, ds === 'r8' ? drawSpin(this.id) : ds === 'dual' ? 0.8 : 0);   // (these two run on past the moment they may fire, too: a shot cuts them)
+    // a knife's flourish may run past its short deploy (a slash cuts it); the knives of knifemoves.js: as long as the draw picked in beginDraw
+    this.drawDur = Math.max(0.25, ((W && W.deploy) || 0.5) - HOLSTER, ds === 'r8' || ds === 'knife' && !this.view.moves ? drawSpin(this.id) : ds === 'dual' ? 0.8 : 0);   // (these two run on past the moment they may fire, too: a shot cuts them)
     this.DT = scheduleReload(DRAW_TPL[DRAW_TPL_OF[ds]], this.drawDur, {});
     if (this.racks || ds === 'hk') this.DT._e = this.DT.b2;   // (it has let go: the hand goes straight home)
     this.raiseSec = Math.max(0.09, this.DT.r * this.drawDur);
@@ -507,7 +513,7 @@ export class ViewModel {
     this.cutT = 9; this.drawLive = false;
     zeroDraw(this.DS);   // (a cut before the first drawPose must not freeze the previous draw's leftover pose)
     this.drawJit = 0.85 + Math.random() * 0.3; this.drawSign = Math.random() < 0.5 ? -1 : 1;
-    if (this.drawStyle === 'knife') this.knifeVar = (this.knifeVar + 1 + Math.floor(Math.random() * 2)) % 3;   // never the same flourish twice running
+    if (this.view.moves) { this.drawMove = pickMove(this, 'draw'); this.drawDur = this.drawMove.dur; }
   }
   // cut the draw short: freeze its current pose (DS) into DC, folded in with a cut still fading, and blend it out
   cutDraw() {
@@ -583,7 +589,7 @@ export class ViewModel {
       this.dcross(T.b1, 'pumpback'); this.dcross(T.b2, 'pumpfwd');
     } else if (ds === 'dual') {
       this.twoFlow(k, 'drawR', T, D.two, 0); this.twoFlow(k, 'drawL', T, D.two, 6);
-    } else if (ds === 'nade') {
+    } else if (ds === 'nade' && !this.view.moves) {
       // a small flick tosses it up out of the palm (one turn so the markings show), it drops back and the fingers
       // close on the spoon (the pin stays in: it is pulled when the grenade is primed)
       const up = eo(T._t, T.t, k) - ei(T._c, T.c, k), su = clamp01((k - T._t) / (T.c - T._t));
@@ -594,25 +600,9 @@ export class ViewModel {
       D.jolt = 0.8 * jolt(T.c, 0.14 * sec, k);
       D.pos[3] = 0.1 * pulse(k - (T._t - 0.08 * sec), 0.12 * sec);
       this.dcross(T._t, 'nadetoss'); this.dcross(T.c, this.id === 'molotov' ? 'nadecatchglass' : 'nadecatch');
-    } else if (ds === 'knife') {
-      const u = clamp01((k - T._f) / (T.f - T._f)), e = sm(0, 1, u), s = Math.sin(Math.PI * u), A = D.arm, v = this.knifeVar;
-      if (v === 0) {
-        // tossed end over end out of the fist, caught by the handle
-        D.flipX = TAU * e; D.pz = -0.05; D.bladeY = 0.045 * J * s; A[3] = 0.14 * J * s; A[1] = 0.01 * s;
-        D.jolt = 0.6 * jolt(T.f, 0.14 * sec, k);
-        this.dcross(T._f, 'knifeflip'); this.dcross(T.f, 'knifecatch');
-      } else if (v === 1) {
-        // twirled about the handle while the wrist turns over and back
-        D.spinZ = -TAU * e * this.drawSign; A[5] = 0.55 * J * s * this.drawSign; A[4] = -0.22 * s; A[3] = 0.08 * s;
-        D.jolt = 0.3 * jolt(T.f, 0.12 * sec, k);
-        this.dcross(T._f + 0.02 * sec, 'knifeflip'); this.dcross(T.f, 'knifecatch');
-      } else {
-        // out of the sheath low on the left in a reverse grip; the wrist turns it over into a forward grip
-        const rev = 1 - e, low = 1 - eo(0, T.r, k);
-        D.flipX = Math.PI * rev; D.pz = 0.035; A[5] = -0.5 * J * rev; A[3] = 0.2 * s; A[0] = -0.05 * low; A[1] = -0.04 * low;
-        D.jolt = 0.5 * jolt(T.f, 0.12 * sec, k);
-        this.dcross(0.02, 'knifedraw'); this.dcross(T._f + 0.1 * (T.f - T._f), 'knifeflip'); this.dcross(T.f, 'knifecatch');
-      }
+    } else if (ds === 'knife' || ds === 'nade') {
+      // (the moves: keyed, in knifemoves.js, or round the finger ring, in twirl.js)
+      for (const [at, name] of (this.view.moves ? this.drawMove.cues : drawCues(this.id)) || []) this.dcross(at / this.drawDur, name);
     }
   }
   // mix of the live draw pose and a cut one still fading (DQ; this.drawW = weight of the cut pose)
@@ -700,29 +690,33 @@ export class ViewModel {
     this.cockDur = dur || (R && R.hammer) || 0.24;
   }
 
-  throw() { this.throwT = 0; this.primed = false; }
+  // the grenade leaves the hand (low: lobbed with the right mouse button)
+  throw(low = false) { this.throwT = 0; this.primed = false; this.throwLow = !!low; this.inspT = -1; if (this.view?.moves) { this.cutDraw(); this.drawT = 1; } }
   knife(heavy, combo) {
-    if ((this.pending ? this.pending.id : this.id) !== 'knife') return;   // (late, see fire)
+    if (WEAPONS[this.pending ? this.pending.id : this.id]?.type !== 'knife') return;   // (late, see fire)
     this.flushSwitch();
     this.inspT = -1; this.cutDraw();
     // light attacks alternate forehand (right to left) / backhand (left to right) for a karambit (view.altSlash);
     // the chain restarts with the forehand after a pause. Other knives keep the sim's combo flag.
     let back = combo;
-    if (this.view.altSlash && !heavy) {
+    if ((this.view.altSlash || this.view.moves) && !heavy) {
       const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
       back = now - (this.lastSlashAt ?? -9) < 1.2 ? !this.lastBack : false;
       this.lastSlashAt = now; this.lastBack = back;
     }
     const name = heavy ? 'stab' : back ? 'slashL' : 'slashR';
-    this.melee = swing(this, name);
+    this.melee = this.view.moves ? attack(this, name) : swing(this, name);
   }
   knifeImpact() { this.kickV += 0.6 * this.feel.w * 1.6; this.kickRoll = (Math.random() - 0.5); }
-  // a finger-spin inspect (twirl.js); a pair of pistols has it only with the real hands, not with the plain fallback ones
-  spins() { return !!SPIN[this.id] && !(this.dual && !this.rh.userData.arm); }
+  // a finger-spin inspect (twirl.js); a pair of pistols and the guns that stay in the fist have it only with the real hands, not with the plain fallback ones
+  spins() { return !!SPIN[this.id] && !((this.dual || SPIN[this.id].hold) && !this.rh.userData.arm); }
   inspect() {
+    if (this.primed || this.throwT < 0.5) return;
     if (this.drawT < 1 || this.dk < 1 || this.rk >= 0 || this.melee) return;
-    if (SPIN[this.id] && this.inspT >= 0) return;   // a finger spin runs to its end (the key held keeps it going)
-    this.inspT = 0; this.inspDur = this.spins() ? spinTime(this.id) : 2.2; this.spinFresh = true;
+    if (this.shotT < 1.1 && (this.boltHand || this.gun?.userData.pump)) return;   // (the bolt or the pump is still being worked)
+    if (this.spins() && this.inspT >= 0) return;   // it runs to its end (the key held keeps a finger spin going)
+    if (this.view.moves) { if (this.inspT >= 0) return; this.inspMove = pickMove(this, 'inspect'); }
+    this.inspT = 0; this.inspDur = this.view.moves ? this.inspMove.dur : this.spins() ? spinTime(this.id) : 2.2; this.spinFresh = true;
   }
 
   // scope: 'in' = the gun is hidden behind a scope / sight: a point just below the lens, so that a tracer comes in from its edge;
@@ -1077,7 +1071,8 @@ export class ViewModel {
     // crouch: a blended dip, not a snap
     this.crK += ((st.crouch ? 1 : 0) - this.crK) * Math.min(1, dt * 9);
     // draw: a quartic ease-out (fast up, settles) with a small overshoot wobble as it lands in the hands
-    const draw = 1 - Math.pow(1 - this.drawT, 4), drawRoll = Math.sin(Math.min(1, this.drawT) * Math.PI) * 0.3 + (1 - draw) * 0.3, drawSettle = jolt(0.6, 0.38, this.drawT);
+    const drawT = this.view.moves && this.drawFull ? 1 : this.drawT;   // (a keyed draw brings the hand up itself)
+    const draw = 1 - Math.pow(1 - drawT, 4), drawRoll = Math.sin(Math.min(1, drawT) * Math.PI) * 0.3 + (1 - draw) * 0.3, drawSettle = jolt(0.6, 0.38, drawT);
     const base = this.view.pos || (this.dual ? [0, -0.2, -0.56] : kind === 'pistol' ? [0.19, -0.2, -0.56] : kind === 'knife' ? [0.17, -0.165, -0.45] : kind === 'c4' ? [0.1, -0.24, -0.5]
       : kind === 'grenade' ? [0.15, -0.15, -0.46] : kind === 'mg' ? [0.17, -0.19, -0.5] : [0.19, -0.2, -0.5]);
     // idle breathing: slow rise and fall with a hint of lateral drift, fades while moving
@@ -1116,9 +1111,9 @@ export class ViewModel {
       else {
         this.inspT += dt;
         const u = Math.min(1, this.inspT / this.inspDur);
-        const o = this.spins() ? Z : track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
+        const o = this.spins() || this.view.moves ? Z : track(kind === 'knife' ? this.tracks.inspectKnife : this.dual ? TRACKS.inspectDual : kind === 'pistol' ? TRACKS.inspectPistol : this.gun.userData.grip?.rx < -0.7 ? TRACKS.inspectStock : TRACKS.inspect, u);
         for (let i = 0; i < 6; i++) dlt[i] += o[i];
-        if (kind === 'knife' && !SPIN[this.id]) {
+        if (kind === 'knife' && !SPIN[this.id] && !this.view.moves) {
           if (this.view.inspectSpin) { const sp = this.view.inspectSpin(u, sm); spinX += sp[0]; spin += sp[1]; }   // the module's own twirl (karambit: about the ring)
           else spin += Math.PI * (sm(0.3, 0.44, u) + sm(0.66, 0.8, u));   // flip the blade over, then back
         }
@@ -1243,7 +1238,12 @@ export class ViewModel {
     if (this.ejectAt >= 0 && (this.ejectGun === this.gun2 ? this.shotT2 : this.shotT) >= this.ejectAt) this.ejectShell(this.ejectType, this.ejectGun);
     if (st.planting) { y -= 0.06; rx -= 0.4 + Math.sin(performance.now() / 70) * 0.05; }
     // grenades: cock back while the pin is out, swing forward on release, then redraw
-    if (kind === 'grenade') {
+    if (kind === 'grenade' && this.view.moves) {   // (the moves: keyed, in knifemoves.js)
+      const was = this.primed; this.primed = !!st.primed && this.throwT > 0.45;
+      if (this.primed) { this.pinT = was ? this.pinT + dt : 0; this.inspT = -1; if (this.dk < 1 || this.drawT < 1) { this.cutDraw(); this.drawT = 1; } }
+      const next = this.throwT >= 0.5 && this.throwT - dt < 0.5; if (next) this.beginDraw(true);   // just over: the next grenade of this kind comes up
+      this.holder.visible = !next; if (ud.nade) ud.nade.visible = this.throwT >= 0.5;
+    } else if (kind === 'grenade') {
       this.primed = !!st.primed && this.throwT > 0.5 && this.dk >= 1;
       if (ud.pin) ud.pin.visible = !this.primed;
       if (this.primed) { y += 0.035; z += 0.03; rx += 0.35; x += 0.02; }
@@ -1261,6 +1261,7 @@ export class ViewModel {
     }
     if (armQ) this.holder.quaternion.premultiply(armQ);
     if (kind === 'knife' && this.view.swing) swingPose(this); else this.ks = null;
+    if (this.view.moves) movePose(this, dt);
     spinPose(this, kind);
     liveArms(this, kind, dt);
     this.flash.update(dt); this.flash2.update(dt);

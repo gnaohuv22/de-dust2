@@ -53,10 +53,7 @@ function buildMesh(part, materialFor) {
   return mesh;
 }
 
-export function buildWorld(scene, renderer) {
-  const look = mapMaterials(renderer), surface = buildMesh('surface', look.of), roof = buildMesh('roof', look.of), top = buildMesh('top', look.of);
-  scene.add(surface, roof, top);
-  const props = buildProps(scene, renderer);
+export function toneMapping(renderer) {
   // tone mapping + grade: exactly linear below 0.8 (shade and mid-tones keep their colour, unlike the
   // built-in curves that crush and saturate darks), a soft hue-preserving shoulder above that turns
   // sun-blasted highlights creamy instead of clipping them to flat yellow/white
@@ -72,6 +69,13 @@ export function buildWorld(scene, renderer) {
 }`);
   renderer.toneMapping = THREE.CustomToneMapping;
   renderer.toneMappingExposure = 1.0;
+}
+
+export function buildWorld(scene, renderer) {
+  const look = mapMaterials(renderer), surface = buildMesh('surface', look.of), roof = buildMesh('roof', look.of), top = buildMesh('top', look.of);
+  scene.add(surface, roof, top);
+  const props = buildProps(scene, renderer);
+  toneMapping(renderer);
   const SUN_DIR = new THREE.Vector3(50, 72, 35).normalize();   // must match the sun light below
 
   // sky dome: a photographed desert noon (square-root coded, down to 3 degrees under the horizon), turned so that its sun stands where

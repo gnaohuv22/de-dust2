@@ -336,6 +336,9 @@ export function computeSpread(W, s) {
   return Math.max(0, sp + (s.shotInacc || 0));
 }
 
+// seconds after a shot before a bolt-action sniper can zoom (again): the bolt is worked with the eye off the scope. 0 for every other gun
+export function boltTime(W) { return W.scope && !W.auto ? W.rof * 0.85 : 0; }
+
 // View punch starts to recover this long after a shot. Snipers recover right away, so a follow-up
 // shot (bolt cycled / next DMR shot) isn't thrown high by the previous one's kick.
 export function punchRecoverAfter(W) { return W.type === 'sniper' ? 0.15 : (W.rof || 0.2) + 0.06; }

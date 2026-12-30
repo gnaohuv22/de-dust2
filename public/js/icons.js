@@ -2,6 +2,8 @@
 // left), so every gun has its sign and a changed model changes it too. Utility and gear: drawn here, on a 24 x 24 grid.
 import * as THREE from 'three';
 import { gunInstance, isDual } from './models.js';
+import { gunView } from './guns/index.js';
+import { WEAPONS } from '../shared/weapons.js';
 
 // d: filled; cut: taken out of it again (holes, bands)
 const DRAWN = {
@@ -33,7 +35,7 @@ function shape(id) {
 function silhouette(id) {
   const g = gunInstance(id), path = new Path2D(), v = new THREE.Vector3();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  g.position.set(0, 0, 0); g.rotation.set(0, 0, 0); g.updateMatrixWorld(true);
+  g.position.set(0, 0, 0); g.rotation.set(WEAPONS[id]?.skin && !gunView(id)?.swing ? -Math.PI / 2 : 0, 0, 0); g.updateMatrixWorld(true);   // (the knives stand blade up)
   const add = (dz, dy) => g.traverseVisible(o => {
     if (!o.isMesh) return;
     const pos = o.geometry.attributes.position, idx = o.geometry.index, n = idx ? idx.count : pos.count, P = new Float32Array(pos.count * 2);
@@ -81,6 +83,7 @@ export function iconCanvas(id, h, color) {
 const rules = new Set();
 let sheet = null;
 export function iconHtml(id, h, color = '#f1ead8', title = '') {
+  if (WEAPONS[id]?.melee) h = Math.min(h, Math.round(3 * h * h / iconWidth(id, h)));   // a straight knife as high as the curved ones would be twice as long as a rifle
   const px = Math.round(h * Math.min(2, window.devicePixelRatio || 1)), cls = `ic-${id}-${px}-${color.slice(1)}`;
   if (!rules.has(cls)) {
     rules.add(cls);

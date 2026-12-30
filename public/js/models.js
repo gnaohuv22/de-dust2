@@ -5,7 +5,7 @@ import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 
 // cheap Lambert (`mat`) and PBR (`pbr`) materials live in guns/materials.js (shared with the per-gun modules)
 import { mat, pbr } from './guns/materials.js';
-import { GUN_MODULES } from './guns/index.js';
+import { GUN_MODULES, gunView } from './guns/index.js';
 import { BODY, CROUCH_BODY, MOVE, RIG, STAND_HIP, BULK, kneeBend, hipBack, armJoints } from '../shared/body.js';
 export { mat, pbr };
 
@@ -1071,7 +1071,7 @@ export function buildGun(id, hq = false, merge = hq) {
     merger(g);
     for (const o of moving) g.add(o);
     // the moving assemblies are rigid inside: merge their parts too (mag, slide, pump, MG cover / belt, knife, revolver, hammer, grenade body)
-    for (const o of [mag, slide, pump, bolt, ud.carrier, ud.cover, ud.belt, ud.blade, ud.crane, ud.cyl, ud.hammer, ud.pHammer, ud.nade]) if (o && !o.isMesh) merger(o);
+    for (const o of [mag, slide, pump, bolt, ud.carrier, ud.cover, ud.belt, ud.blade, ud.crane, ud.cyl, ud.hammer, ud.pHammer, ud.nade, ...Object.values(ud.parts || {})]) if (o && !o.isMesh) merger(o);
     // third person: the gun's shadow comes from its biggest merged piece only (the receiver / barrel / stock block), the small
     // parts and the moving ones cast none (High preset: player shadows are a simplified outline)
     if (!hq) {
@@ -1468,6 +1468,7 @@ export class PlayerModel {
     if (this.gun) this.gunMount.remove(this.gun);
     if (this.gun2) { this.gunMount.remove(this.gun2); this.gun2 = null; }
     this.gun = gunInstance(id);
+    if (WEAPONS[id]?.skin && !gunView(id)?.swing) this.gun.rotation.x = -1.05;   // (a knife stands blade up in its own space: held blade ahead)
     this.gunMount.add(this.gun);
     this.wtype = gunType(id);
     // Dual Berettas: a second pistol in the left hand

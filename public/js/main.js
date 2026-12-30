@@ -1,11 +1,13 @@
 // Menu wiring: offline (in-tab simulation) or LAN (server.js) games.
 import { Game, settings, saveSettings, QUALITY, WARM_GUNS, hipVFov, viewAspect } from './game.js';
 import { warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
-import { loadSounds } from './audio.js';
+import { Sfx, loadSounds } from './audio.js';
 import { drawCrosshair, XH_DEFAULT } from './hud.js';
 import { openLocal, WsConnection } from './net.js';
 import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
 import { createMenuBackground } from './menubg.js';
+import { createKnifePanel } from './knifepanel.js';
+import { knifeModel } from '../shared/knives.js';
 
 const $ = (id) => document.getElementById(id);
 let game = null, leaveTimer = 0;
@@ -16,7 +18,7 @@ loadSounds();
 // while the menu is up, build the gun models (first- and third-person) one per idle moment, so starting a match only has to
 // compile them; a match that starts first builds whatever is left on its loading screen
 {
-  const ids = WARM_GUNS.slice();
+  const ids = [...new Set([...WARM_GUNS.slice(0, 1), knifeModel(settings.knife), ...WARM_GUNS])];
   const idle = typeof requestIdleCallback === 'function' ? (cb) => requestIdleCallback(cb, { timeout: 200 }) : (cb) => setTimeout(cb, 30);
   const step = () => {
     if (game || !ids.length) return;
@@ -44,7 +46,7 @@ const getTeam = () => $('teamSel').value === 'auto' ? undefined : $('teamSel').v
 function startGame(conn) {
   if (game) { conn.close && conn.close(); return false; }
   cancelJoin();   // a match is already starting (double Enter / click)
-  placeXh(false);
+  placeXh(false); placeKnives(false);
   hideMenu();
   game = new Game(conn, { onExit: () => { game = null; showMenu(); syncSettingsUi(); } });
   syncSettingsUi();
@@ -57,7 +59,7 @@ let opening = false;
 async function playLocal(opts) {
   if (game || opening) return false;
   opening = true;
-  try { return startGame(await openLocal({ name: getName(), team: getTeam(), ...opts })); }
+  try { return startGame(await openLocal({ name: getName(), team: getTeam(), kn: settings.knife, ...opts })); }
   finally { opening = false; }
 }
 $('playOffline').onclick = () => playLocal({
@@ -85,7 +87,7 @@ $('joinLan').onclick = async () => {
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + host.replace(/^\w+:\/\//, '').replace(/\/$/, '') + '/ws';
   $('lanStatus').style.color = '#9c9';
   $('lanStatus').textContent = 'Connecting to ' + url + ' …';
-  const conn = new WsConnection(url, { name: getName(), team: getTeam() });
+  const conn = new WsConnection(url, { name: getName(), team: getTeam(), kn: settings.knife });
   const token = ++joinToken; joinConn = conn; joining = true; $('joinLan').disabled = true;
   try {
     await conn.ready;
@@ -239,6 +241,17 @@ for (const b of document.querySelectorAll('[data-preset]')) b.onclick = () => { 
 $('xhReset').onclick = () => { settings.xh = { ...XH_DEFAULT, color: settings.xh.color }; applyXh(); };
 syncXhUi();
 
+// ------------------------------------------------------------- knives (one panel, like the crosshair editor)
+const knWrap = document.querySelector('#tabKnife .knWrap');
+let menuSfx = null;
+const knPanel = createKnifePanel(knWrap, {
+  get: () => settings.knife,
+  pick: (k) => { settings.knife = k; saveSettings(); if (game) game.setKnife(k); },
+  team: () => game ? game.myTeam || 'CT' : getTeam() || 'CT',
+  sound: (name, id) => { const s = game ? game.sfx : (menuSfx ||= new Sfx()); if (!game) { s.setVolume(settings.vol); s.resume(); } s.reloadPart(name, null, 0, id); },
+});
+function placeKnives(inMenu) { $(inMenu ? 'knMenuHost' : 'tabKnife').append(knWrap); knPanel.sync(); }
+
 // ------------------------------------------------------------- main menu: living background, player card, tips, sheets
 const html = document.documentElement;
 const AUTOSTART = new URLSearchParams(location.search).get('autostart') === 'offline';
@@ -318,6 +331,7 @@ const shell = mm.querySelector('.mm-shell');
 function openSheet(id) {
   closeSheet(true);
   if (id === 'sheetXh') placeXh(true);
+  if (id === 'sheetKnife') placeKnives(true);
   sheet = $(id); sheetFrom = document.activeElement;
   sheet.classList.remove('hidden'); shell.inert = true;
   (sheet.querySelector('input, select') || sheet.querySelector('button')).focus({ preventScroll: true });

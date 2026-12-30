@@ -8680,7 +8680,7 @@ export class Bot {
     // snipers scope; sight rifles (AUG / SG 553) zoom for long shots
     const zoom = W.scope || (W.sight && dist > 18);
     if (sn && this.flkWide) c.scoped = false;
-    else if (zoom) { if (!c.scoped) { c.scoped = true; this.scopeAt = t; } } else c.scoped = false;
+    else if (zoom && !this.sim.scopeBusy(p)) { if (!c.scoped) { c.scoped = true; this.scopeAt = t; } } else c.scoped = false;
     p.crouch = crouchToShoot;
     const steady = (W.type === 'pistol' && !dgf) || W.type === 'smg' || W.type === 'shotgun' || speed < W.speed * 0.36;   // (the Deagle holder counter-strafes: it shoots standing, like a rifle)
     const scopedOk = !zoom || c.scoped && t - this.scopeAt > (sk.scopeT || 0.3);
@@ -8783,7 +8783,7 @@ export class Bot {
   // a sniper on his spot looks through the scope at the angle he holds (Normal and up), so the first shot does not wait for the zoom
   holdScope(c) {
     const p = this.p, W = WEAPONS[this.sim.curWeaponId(p)];
-    const on = BOT_TUNING.sniper && adv(this.sk) && W && W.type === 'sniper' && p.slot === 1 && this.holding && this.angleHold && !p.reloadEnd && !this.throwing && !this.utilGoal && !this.blind() && Math.hypot(p.vel.x, p.vel.z) < 0.6;
+    const on = BOT_TUNING.sniper && adv(this.sk) && W && W.type === 'sniper' && p.slot === 1 && this.holding && this.angleHold && !this.sim.scopeBusy(p) && !this.throwing && !this.utilGoal && !this.blind() && Math.hypot(p.vel.x, p.vel.z) < 0.6;
     if (on && !c.scoped) this.scopeAt = this.sim.time;
     c.scoped = !!on;
   }

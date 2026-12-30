@@ -33,10 +33,10 @@ class OfflineConnection {
 
 // The simulation in this page: the fallback where the worker below does not start (?sim=page asks for it).
 export class LocalConnection extends OfflineConnection {
-  constructor({ name, team, ...cfg }) {
+  constructor({ name, team, kn, ...cfg }) {
     super();
     this.sim = new Sim(cfg);
-    const me = this.sim.addPlayer({ name, team });
+    const me = this.sim.addPlayer({ name, team, kn });
     this.myId = me.id;
     this.sim.fillBots();
   }
@@ -105,8 +105,8 @@ class WorkerConnection extends OfflineConnection {
   close() { this.post({ t: 'stop' }); if (this.S.conn === this) this.S.conn = null; }
 }
 
-// An offline match: { name, team, ...simulation settings } -> its connection
-export async function openLocal({ name, team, ...cfg }) {
+// An offline match: { name, team, kn (the knife), ...simulation settings } -> its connection
+export async function openLocal({ name, team, kn, ...cfg }) {
   const S = simWorker;
   if (S && !S.dead) {
     const late = (ms) => new Promise((res) => setTimeout(res, ms, null));
@@ -114,14 +114,14 @@ export async function openLocal({ name, team, ...cfg }) {
       const up = await Promise.race([S.up.then(() => true), late(12000)]);
       if (up) {
         S.match++;
-        const first = await Promise.race([new Promise((res) => { S.waiting = res; S.w.postMessage({ t: 'start', match: S.match, player: { name, team }, cfg }); }), late(8000)]);
+        const first = await Promise.race([new Promise((res) => { S.waiting = res; S.w.postMessage({ t: 'start', match: S.match, player: { name, team, kn }, cfg }); }), late(8000)]);
         S.waiting = null;
         if (first) return new WorkerConnection(S, first);
       }
       throw new Error('no answer from the simulation worker');
     } catch (e) { console.warn('offline match in the page itself:', e.message); S.dead = true; S.w.terminate(); }
   }
-  return new LocalConnection({ name, team, ...cfg });
+  return new LocalConnection({ name, team, kn, ...cfg });
 }
 
 const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };
@@ -222,7 +222,7 @@ class RemoteView {
 
 // LAN: talks to server.js over WebSocket.
 export class WsConnection {
-  constructor(url, { name, team }) {
+  constructor(url, { name, team, kn }) {
     this.queue = [];
     this.myId = 0;
     this.ping = null; this.jitter = null; this.rtts = []; this.tickRate = null; this.lastTick = null;
@@ -232,7 +232,7 @@ export class WsConnection {
     this.ready = new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
       this.ws = ws;
-      ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, team, v: 2 }));
+      ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, team, kn, v: 2 }));
       ws.onmessage = (e) => {
         let m;
         try { m = JSON.parse(e.data); } catch { return; }

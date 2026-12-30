@@ -13,7 +13,8 @@ import { Hud, XH_DEFAULT } from './hud.js';
 import { NameTags } from './nametags.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
-import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, viewJolt, joltFirst } from '../shared/weapons.js';
+import { knifeOf, knifeModel, weaponModel } from '../shared/knives.js';
+import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, boltTime, viewJolt, joltFirst } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, tucked, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt, groundAt } from '../shared/physics.js';
 import { Lab } from './lab.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface, SPAWNS } from '../shared/map.js';
@@ -73,6 +74,7 @@ function roomReverb(pos) {
 export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, fov: 106, aspect: 'native', vmFov: 62, vol: 0.5, voice: true, name: '',
   quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60', fullscreen: true },
   JSON.parse(localStorage.getItem('csd2settings') || '{}'));
+settings.knife = knifeOf(settings.knife);   // (the panel: knifepanel.js)
 delete settings.shadows;   // replaced by the graphics quality presets
 // crosshair settings (older saves only stored a colour in `ch`)
 settings.xh = { ...XH_DEFAULT, ...(settings.ch ? { color: settings.ch } : {}), ...(settings.xh || {}) };
@@ -158,6 +160,7 @@ export class Game {
     this.pendingPickup = null;
     this.ss = -1; this.snap = null; this.me = null; this.players = new Map();
     this.ui = null; // null | 'pause' | 'buy' | 'chat'
+    this.myKnife = settings.knife;
     this.lockLostAt = -1e9; this.escAt = -1e9;   // performance.now() of the last pointer-lock loss / handled Esc
     this.mouseDX = 0; this.mouseDY = 0; this.stepAcc = 0; this.deathT = -99;   // (long ago: who joins while dead spectates at once)
      this.specId = 0; this.rv = { p: null, x: 0, z: 0, yaw: 0 }; this.rvT = null; this.rvX = 0; this.rvZ = 0; this.rvYaw = 0;
@@ -194,7 +197,7 @@ export class Game {
     const r = this.renderer, sets = [];
     const vmGuns = new THREE.Group(), tp = new THREE.Group();
     // every gun, first- and third-person (~0.4 s on a desktop): building them later, mid-round, is what made the first rounds stutter
-    for (const id of [...WARM_NOW, ...WARM_IDLE]) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
+    for (const id of new Set([...WARM_NOW, knifeModel(settings.knife), ...WARM_IDLE])) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
     const pms = ['T', 'CT'].map((team) => { const pm = new PlayerModel(team, ''); pm.setWeapon('ak47'); tp.add(pm.root); return pm; });   // the characters
     try { sets.push(r.compile(this.scene, this.camera)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(tp, this.camera, this.scene)); } catch (e) { console.warn(e); }
@@ -266,6 +269,8 @@ export class Game {
       alive: () => this.running,
     });
   }
+  // another knife from the panel: the others see it at once, my own hand draws it when the menu is closed (myKnife, in the view model's part of frame)
+  setKnife(k) { this.conn.send({ t: 'knife', k }); this.prewarm(knifeModel(k)); }
   prewarm(id) {
     if (!id || hasGunTemplate(id, true) || !WEAPONS[id]) return;
     try {
@@ -407,7 +412,7 @@ export class Game {
     switch (e.code) {
       case 'KeyM': this.mapOpen = !this.mapOpen; break;
       case 'KeyV': if (this.me && !this.me.alive) this.specChase = !this.specChase; break;   // spectating: first-person <-> chase view
-      case 'KeyF': this.vm.inspectHeld = true; this.vm.inspect(); break;   // (held: a finger spin goes on)
+      case 'KeyF': this.vm.inspectHeld = true; if (!this.scopeLevel) this.vm.inspect(); break;   // (held: a finger spin goes on)
       case 'Space': this.jumpQueued = true; break;
       case 'Digit1': this.setSlot(1); break;
       case 'Digit2': this.setSlot(2); break;
@@ -566,10 +571,16 @@ export class Game {
     const me = this.me, it = me && (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null);
     return !!(it && it[3] && WEAPONS[it[0]]?.burst);
   }
+  // the scope is locked unless the gun is idle: while it is drawn, reloaded, its bolt worked, or a bomb defused (the sim's scopeBusy; inspecting is simply cut short)
+  scopeBusy() {
+    const me = this.me, wid = this.curWeapon(), held = this.slot + wid + this.ss;
+    if (this.heldGun !== held) { this.heldGun = held; this.scopeFrom = this.time + (WEAPONS[wid].deploy || 0.5); }
+    return this.time < this.scopeFrom || (!!me && me.w === wid && me.rl >= 0) || this.defuseLocked();
+  }
   toggleScope() {
     const W = WEAPONS[this.curWeapon()];
-    if (!W.scope && !W.sight) return;   // sight = AUG / SG 553 light zoom
-    this.rezoom = 0;
+    if ((!W.scope && !W.sight) || this.scopeBusy()) return;   // sight = AUG / SG 553 light zoom
+    this.rezoom = 0; this.vm.inspT = -1;   // (zooming ends an inspect)
     this.scopeLevel = (this.scopeLevel + 1) % (W.zoom.length + 1);
     this.sfx.zoom();
   }
@@ -892,7 +903,7 @@ export class Game {
       wx = -sy * f + cy * rt; wz = -cy * f - sy * rt;
       const l = Math.hypot(wx, wz); if (l > 0) { wx /= l; wz /= l; }
     }
-    const speed = moveSpeed(W, this.scopeLevel > 0) * (crouch ? PHYS.crouchMul : walk ? PHYS.walkMul : 1) * tagMul(this.tagUntil - this.time);
+    const speed = moveSpeed(W, this.scopeLevel > 0) * (crouch ? (b.onGround ? PHYS.crouchMul : PHYS.walkMul) : walk ? PHYS.walkMul : 1) * tagMul(this.tagUntil - this.time);
     const jump = this.jumpQueued && canMove && b.onGround;
     this.jumpQueued = false;
     b.crouch = crouch;   // (head height for the roof slabs, as the sim uses p.crouch)
@@ -921,7 +932,9 @@ export class Game {
     { const k = 1 - Math.exp(-dt * 60); this.recP += (this.punchP * VIEW_PUNCH - this.recP) * k; this.recY += (this.punchY * VIEW_PUNCH - this.recY) * k; }
     this.stepJolt(dt);
     if (W.inacc) this.shotInacc *= Math.exp(-dt / W.inacc.recover);
-    if (this.rezoom && this.time >= this.rezoomAt) { if (WEAPONS[wid].scope && me.alive) this.scopeLevel = this.rezoom; this.rezoom = 0; }
+    const busy = this.scopeBusy();   // (asked every frame: it also notices a new gun in the hands)
+    if (busy && this.scopeLevel > 0) this.scopeLevel = 0;
+    if (this.rezoom && this.time >= this.rezoomAt && !busy) { if (WEAPONS[wid].scope && me.alive) this.scopeLevel = this.rezoom; this.rezoom = 0; }
     if (!me.alive) this.scopeLevel = 0;
   }
 
@@ -1014,7 +1027,7 @@ export class Game {
       // when the hitbox switches: the visible head is off the hittable one for ~15 ms (one frame) instead of ~70 ms
       const ca = iv ? this.conn.view.crouchAt(p.id, 0.008) : null;
       if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
-      m.setWeapon(p.w); m.setSafe(p.alive && p.im > 0);
+      m.setWeapon(weaponModel(p.w, p.kn)); m.setSafe(p.alive && p.im > 0);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, dry: !!p.re, shells: p.rn, primed: p.pr, hp: p.hp });
       if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
         m.stepAcc += speed * dt;
@@ -1256,8 +1269,9 @@ export class Game {
     this.sfx.setListener(cam.position, fwd);
     this.lab.update(cam);
     // view model
+    if (this.ui !== 'pause') this.myKnife = settings.knife;
     if (me.alive) {
-      this.vm.setWeapon(wid, me.team);
+      this.vm.setWeapon(weaponModel(wid, this.myKnife), me.team);
       if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
       const planting = me.pl >= 0;
       const primed = W.type === 'grenade' && !this.ui && !this.defuseLocked() && (me.pr || ((this.fireHeld || this.altHeld) && !this.fGuard));
@@ -1270,7 +1284,7 @@ export class Game {
       // the spectated player's weapon as a first-person view model (mouse sway from their view turning)
       // (a snapshot older than the latest shot must not swap the gun back)
       const ss = this.specShot, fw = ss && ss.id === fp.id && this.time - ss.t < 0.1 ? ss.w : fp.w;
-      if (this.vm.throwT >= 0.45 || !this.vm.id) this.vm.setWeapon(fw, fp.team);   // let a throw play out before the next weapon comes up
+      if (this.vm.throwT >= 0.45 || !this.vm.id) this.vm.setWeapon(weaponModel(fw, fp.kn), fp.team);   // let a throw play out before the next weapon comes up
       if (this.specJoin) { this.specJoin = false; if (fp.rl >= 0) this.vm.joinRk = true; }   // joining a reload in progress: do not replay the stages already passed
       if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
       const yaw = cam.rotation.y, kk = 2 * 0.022 * DEG;
@@ -1444,7 +1458,8 @@ export class Game {
           this.shotInacc = e.si ?? Math.min(this.shotInacc + W.inacc.fire, W.inacc.fireMax);
           // bolt-action snipers unscope after a shot and re-zoom; auto snipers and sights stay zoomed
           const out = W.scope && !W.auto && this.scopeLevel > 0;
-          if (out) { this.rezoom = this.scopeLevel; this.scopeLevel = 0; this.rezoomAt = t + W.rof * 0.85; }
+          if (out) { this.rezoom = this.scopeLevel; this.scopeLevel = 0; this.rezoomAt = t + boltTime(W); }
+          this.scopeFrom = Math.max(this.scopeFrom || 0, t + boltTime(W));
           from = this.vm.muzzleWorld(this.camera, new THREE.Vector3(), out ? 'out' : this.scopeLevel > 0 ? 'in' : '', out ? hipVFov() : undefined);
         } else {
           const m = this.models.get(e.id);
@@ -1486,7 +1501,7 @@ export class Game {
         if (mine) this.vm.knife(e.heavy, e.combo);
         else {
           const m = this.models.get(e.id); if (m) m.attack(e.heavy);
-          if (e.id === this.specViewId) { const sp = this.players.get(e.id); if (sp) this.vm.setWeapon('knife', sp.team); this.vm.knife(e.heavy, e.combo); }
+          if (e.id === this.specViewId) { const sp = this.players.get(e.id); if (sp) this.vm.setWeapon(knifeModel(sp.kn), sp.team); this.vm.knife(e.heavy, e.combo); }
         }
         this.sfx.knife(mine ? null : this.posOf(e.id), e.heavy);
         break;
@@ -1568,10 +1583,10 @@ export class Game {
       case 'pin': this.sfx.pin(mine ? null : this.posOf(e.id)); break;
       case 'throw':
         if (mine) {
-          this.vm.throw(); this.sfx.throwNade(null);
+          this.vm.throw(e.low); this.sfx.throwNade(null);
           // like CS: go back to the previous weapon after a throw
           if (this.lastSlot !== 4 && this.hasSlot(this.lastSlot)) { const ls = this.lastSlot; this.lastSlot = 4; this.slot = ls; }
-        } else { if (e.id === this.specViewId) this.vm.throw(); this.sfx.throwNade(this.posOf(e.id)); }
+        } else { if (e.id === this.specViewId) this.vm.throw(e.low); this.sfx.throwNade(this.posOf(e.id)); }
         break;
       case 'bounce': this.sfx.bounce([e.x, e.y, e.z], e.w); break;
       case 'det': {
@@ -1609,6 +1624,7 @@ export class Game {
             if (this.slot !== e.slot) this.lastSlot = this.slot;
             this.slot = e.slot;
             this.scopeLevel = 0; this.rezoom = 0;
+            this.heldGun = '';   // (drawn, also when it is the same kind of gun)
           }
         }
         break;

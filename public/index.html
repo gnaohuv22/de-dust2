@@ -71,6 +71,16 @@
   .tabs button { background: transparent; color: #bbb; border-radius: 3px 3px 0 0; padding: 7px 16px; }
   .tabs button.on { background: #2b2f36; color: #f0c674; }
   .tab { display: none; } .tab.on { display: block; }
+  .knWrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(216px, 34%); gap: 14px; margin-top: 12px; }
+  .knStage { position: relative; align-self: start; aspect-ratio: 16 / 9; border: 1px solid #4a3d28; border-radius: 4px; overflow: hidden; background: linear-gradient(#8fb0cf 0%, #d9cfb4 52%, #b79c6d 56%, #8f7650 100%); }
+  .knStage canvas { display: block; width: 100%; height: 100%; }
+  .knName { position: absolute; left: 12px; top: 9px; font-size: 20px; letter-spacing: .06em; text-transform: uppercase; color: #fff; text-shadow: 0 1px 3px #000c; }
+  .knActs { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; }
+  .knGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; }
+  .knCard { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 4px 6px; border: 1px solid #4a4438; border-radius: 3px; background: #262930; color: #d6cfc0; font-size: 12px; letter-spacing: 0 !important; }
+  .knCard canvas { width: 100%; height: auto; max-width: 132px; display: block; }
+  .knCard:hover { background: #353a43; } .knCard[aria-pressed="true"] { border-color: #f0b24a; background: #3d3322; color: #ffd98a; }
+  @media (max-width: 700px) { .knWrap { grid-template-columns: minmax(0, 1fr); } .knGrid { grid-template-columns: repeat(4, 1fr); } }
   .xhWrap { display: flex; gap: 18px; align-items: flex-start; }
   #xhPreview { width: 200px; height: 200px; border-radius: 4px; border: 1px solid #4a3d28; flex: none;
     background: linear-gradient(180deg, #8fb7e6 0%, #e7d6b1 48%, #c49a63 52%, #a37b4d 100%); }
@@ -468,6 +478,7 @@
   /* sheets (LAN / settings / controls) */
   .mm-sheetWrap { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: rgba(6,4,2,0.62); padding: 16px; animation: mmFade .18s ease; }
   .mm-sheet { width: min(760px, 100%); max-height: 100%; overflow-y: auto; background: rgba(20,17,13,0.97); border: 1px solid var(--edge); border-top: 3px solid var(--accent); border-radius: 3px; padding: 18px 24px 20px; box-shadow: 0 20px 60px #000c; animation: mmRise .22s ease; scrollbar-width: thin; }
+  #sheetKnife .mm-sheet { width: min(980px, 100%); }
   .mm-sheet h2 { margin: 0 0 4px; border: 0; padding: 0; font-size: 22px; letter-spacing: .14em; color: var(--ink); }
   .mm-sheet h4 { margin: 18px 0 6px; font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent2); border-bottom: 1px solid rgba(255,235,200,0.12); padding-bottom: 4px; }
   .mm-sheet .sub { margin-bottom: 10px; color: var(--mute); }
@@ -613,6 +624,10 @@
           <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
           <span>Settings</span>
         </button>
+        <button id="openKnife" class="mm-btn" type="button" data-sheet="sheetKnife">
+          <svg viewBox="0 0 24 24"><path d="M10.5 13.5L20 4c1 4-.5 8-6.5 12.5z"/><path d="M9 12l4 4M10 14.5L4.5 20"/></svg>
+          <span>Knife</span>
+        </button>
         <button id="openXh" class="mm-btn" type="button" data-sheet="sheetXh">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>
           <span>Crosshair</span>
@@ -691,6 +706,14 @@
     </div>
   </div>
 
+  <div id="sheetKnife" class="mm-sheetWrap hidden" data-sheet-root>
+    <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="knTitle">
+      <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
+      <h2 id="knTitle">KNIFE</h2>
+      <div id="knMenuHost"></div>
+    </div>
+  </div>
+
   <div id="sheetXh" class="mm-sheetWrap hidden" data-sheet-root>
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="xhTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
@@ -721,7 +744,7 @@
   <div class="panel">
     <h1 style="font-size:28px">PAUSED</h1>
     <div class="row"><button id="resumeBtn">RESUME</button><button id="teamT" class="secondary">Join T</button><button id="teamCT" class="secondary">Join CT</button></div>
-    <div class="tabs"><button data-tab="tabMatch" class="on">Match</button><button data-tab="tabXh">Crosshair</button><button data-tab="tabSet">Settings</button></div>
+    <div class="tabs"><button data-tab="tabMatch" class="on">Match</button><button data-tab="tabKnife">Knife</button><button data-tab="tabXh">Crosshair</button><button data-tab="tabSet">Settings</button></div>
 
     <div class="tab on" id="tabMatch">
       <div class="row"><label>Bots per team</label><button id="botMinus" class="secondary">&minus;</button><span id="quotaVal">5</span><button id="botPlus" class="secondary">+</button></div>
@@ -729,6 +752,8 @@
       <div class="row"><button id="restartBtn" class="secondary">Restart match</button></div>
       <div class="row" style="margin-top:14px"><button id="leaveBtn" class="secondary">Leave to main menu</button></div>
     </div>
+
+    <div class="tab" id="tabKnife"><div class="knWrap"></div></div>
 
     <div class="tab" id="tabXh">
       <div class="xhWrap">
