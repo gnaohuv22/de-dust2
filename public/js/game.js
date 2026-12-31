@@ -18,7 +18,7 @@ import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice,
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, tucked, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt, groundAt } from '../shared/physics.js';
 import { Lab } from './lab.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface, SPAWNS } from '../shared/map.js';
-import { LEGACY_GROW } from '../shared/map-mesh.js';
+import { LEGACY_GROW, BREAKS, setBroken } from '../shared/map-mesh.js';
 import { BODY, MOVE } from '../shared/body.js';
 import { dropYaw } from '../shared/sim.js';
 import { BOT_TUNING } from '../shared/bot.js';
@@ -827,7 +827,18 @@ export class Game {
     this.deathInfo = null; this.panelDirty = false; this.specPicked = false;
   }
 
+  // What is broken on the map (a bit per thing): the walls of the prediction and the picture. burst: the thing that breaks right now
+  breakUp(mask, burst = 0, dir = null) {
+    setBroken(mask);
+    if (!this.world.setBroken(mask, burst, dir)) return;
+    this.bakeShadows();
+    if (!burst) return;
+    const b = BREAKS[burst - 1], mid = [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2];
+    this.fx.breakUp(b, dir || [1, 0, 0]);
+    for (const [t, rate, vol] of [[0, 0.7, 1.6], [0.06, 0.55, 1.4], [0.42, 0.8, 1], [0.55, 0.62, 1.1], [0.7, 0.95, 0.6]]) this.sfx.play('impact.' + b.kind, mid, vol, { t, rate, vary: 0.06 });
+  }
   onSnap(s) {
+    if (BREAKS.length) this.breakUp(s.br || 0);
     this.snap = s; this.hud.lab = s.cfg?.mode === 'lab';
     this.players = new Map(s.players.map(p => [p.id, p]));
     this.deadNow.clear();
@@ -989,6 +1000,7 @@ export class Game {
     if (name === 'dropmag') this.fx.dropMag(new THREE.Vector3(pos[0], pos[1] - 0.4, pos[2])); else this.sfx.reloadAt(name, pos, p.w);
   }
   updateWorldObjects(dt) {
+    this.world.update?.(dt);
     const s = this.snap, me = this.me;
     const seen = this.seen; seen.clear();
     for (const p of s.players) {
@@ -1589,6 +1601,7 @@ export class Game {
         } else { if (e.id === this.specViewId) this.vm.throw(e.low); this.sfx.throwNade(this.posOf(e.id)); }
         break;
       case 'bounce': this.sfx.bounce([e.x, e.y, e.z], e.w); break;
+      case 'break': this.breakUp(e.br, e.k, e.d); break;
       case 'det': {
         const p = new THREE.Vector3(e.x, e.y, e.z), at = [e.x, e.y, e.z];
         if (e.k === 'he') {
@@ -1794,6 +1807,7 @@ export class Game {
     this.lab.dispose();
     this.smokeQuad.geometry.dispose(); this.smokeQuad.material.dispose();
     this.fx.dispose();
+    if (BREAKS.length) setBroken(0);
     this.world.dispose();
     this.vm.dispose();   // the first-person arms and guns: a renderer does not free shared textures itself
     this.renderer.dispose();

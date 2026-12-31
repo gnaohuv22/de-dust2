@@ -1,0 +1,21 @@
+<!DOCTYPE html><meta charset="utf-8"><script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<style>body{margin:0;background:#222;overflow:hidden}canvas{display:none}</style><canvas id="c"></canvas>
+<script type="module">
+// Used by film.sh: draws one animation of the view model as a grid of frames. Options: see film.sh
+import * as THREE from 'three';
+const q=new URLSearchParams(location.search), num=(k,d)=>q.has(k)?+q.get(k):d, id=q.get('gun'), act=q.get('act')||'reload', at=q.get('t')?.split(',').map(Number), n=at?at.length:num('n',30), cols=num('cols',6), k0=num('k0',0), k1=num('k1',1), E=q.get('empty')!=='0';
+const r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true}); r.setSize(1200,675); r.toneMapping=THREE.ACESFilmicToneMapping;
+const {ViewModel}=await import('./js/viewmodel.js'); const vm=new ViewModel(r); vm.scene.background=new THREE.Color('#b9a988');
+const st={moveSpeed:0,mouseDX:0,mouseDY:0,reload:-1,dry:E,empty:false,planting:false,crouch:false,aspect:16/9,onGround:true,primed:false,hammer:false};
+vm.setWeapon(id,'CT',true); for(let i=0;i<240;i++) vm.update(1/60,st); for(let i=0;vm.armJobs?.length&&i<200;i++){vm.update(1/60,st);await new Promise(r=>setTimeout(r,15));} for(let i=0;i<30;i++) vm.update(1/60,st);
+const nade=['pin','throw','lob','tap'].includes(act), melee=['slash','slash2','stab'].includes(act); if(q.has('v')) vm.forceVar=+q.get('v');
+if(nade){ st.primed=true; if(act!=='pin'){ for(let i=0;i<(act==='tap'?4:75);i++) vm.update(1/60,st); st.primed=false; vm.throw(act==='lob'); } } else if(act==='draw'){ vm.km=null; vm.beginDraw(true); } else if(melee){ if(act==='slash2') vm.knife(false,false); vm.knife(act==='stab',false); } else if(act==='inspect') vm.inspect(); else if(act!=='rest') { st.empty=E; Object.defineProperty(st,'reload',{get:()=>vm.rk<0?0:Math.min(1,vm.rk)}); }
+const mt=()=>vm.melee?vm.melee.t/vm.melee.dur:1, md=vm.melee?.dur; const nd=()=>act==='pin'?num('dur',vm.view.moves.pin.dur):0.5, nt=()=>act==='pin'?Math.max(0,vm.pinT):Math.min(0.5,vm.throwT), K=()=>nade?nt()/nd():act==='rest'?1:melee?mt():act==='draw'?vm.dk:act==='inspect'?(vm.inspT<0?1:vm.inspT/vm.inspDur):vm.rk<0?1:vm.rk, D=()=>nade?nd():act==='rest'?1:melee?md:act==='draw'?vm.drawDur:act==='inspect'?vm.inspDur:vm.rkDur;
+const snd=[]; vm.onSound=(s)=>snd.push(s+'@'+(K()*D()).toFixed(2));
+const V3=THREE.Vector3, wrist=(h)=>{ const a=h?.userData.arm; if(!a) return 0; vm.scene.updateMatrixWorld(true); const B=Object.fromEntries(a.b.map(b=>[b.name,b.getWorldPosition(new V3())])); const z=new V3(0,0,1).applyQuaternion(a.g.getWorldQuaternion(new THREE.Quaternion()).multiply(a.hand.quaternion).multiply(a.rest)); return Math.round(z.angleTo(B.arm.clone().sub(B.fore).normalize())*57.3)};
+const cx=num('x',0.1), cy=num('y',0.2), cw=num('w',0.8), W=innerWidth, w=W/cols, h=w*9/16, C=document.getElementById('c'); C.width=W; C.height=innerHeight; const x=C.getContext('2d');
+let i=0,guard=0,wl=0,wr=0,ml=0,mr=0,last=null,lv=null,ma=0; const hz=240, L=()=>vm.lh2||vm.lh, pos=o=>o.getWorldPosition(new V3());
+while(i<n&&guard++<6000){ const k=at?Math.min(1,at[i]/D()):k0+(k1-k0)*i/(n-1); vm.update(1/hz,st); const kk=K(); wl=Math.max(wl,wrist(L())); wr=Math.max(wr,wrist(vm.rh)); const p=pos(L()); if(last){const v=p.clone().sub(last).multiplyScalar(hz); if(lv) ma=Math.max(ma,v.distanceTo(lv)*hz); lv=v;} last=p;
+  if(kk>=k-1e-4){ r.render(vm.scene,vm.camera); x.drawImage(r.domElement,cx*1200,cy*675,cw*1200,cw*675,(i%cols)*w,Math.floor(i/cols)*h,w-2,h-2); x.fillStyle='#ff0'; x.font='bold 13px sans-serif'; x.fillText((kk*D()).toFixed(2)+' L'+wl+' R'+wr+' a'+ma.toFixed(0),(i%cols)*w+4,Math.floor(i/cols)*h+14); ml=Math.max(ml,wl); mr=Math.max(mr,wr); wl=wr=ma=0; i++; } }
+x.fillStyle='#fff'; x.font='14px sans-serif'; x.fillText(id+' '+act+' '+D().toFixed(2)+'s  '+snd.join('  ')+'   wrist max L'+ml+' R'+mr+(vm.TE?'   '+Object.entries(vm.TE).filter(([k])=>k[0]!=='_'&&act==='reload').map(([k,v])=>k+(v*D()).toFixed(2)).join(' '):''),6,innerHeight-10); C.style.display='block';
+</script>

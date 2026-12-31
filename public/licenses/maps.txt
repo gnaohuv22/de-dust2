@@ -1,0 +1,9 @@
+Maps that are not Valve's Dust II files (their models and textures are not in this project's repository)
+
+Mirage: "de_mirage_cs2" for Counter-Strike 1.6, by TheButch3r
+  https://gamebanana.com/mods/638743
+  Licence: Creative Commons BY-NC-ND (credit the author, no commercial use, no changed copies passed on)
+
+tools/bsp-to-obj.py and tools/bake-map.py turn them into the files the game loads.
+
+Inferno (trial): Valve's own map, made on this computer from an installed copy of Counter-Strike 2. Its files are not in the repository and must not be passed on.

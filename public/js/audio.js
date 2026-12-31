@@ -181,8 +181,14 @@ export class Sfx {
   fireCrackle(pos) { this.play('fire', pos, 1, { vary: 0.08 }); }
   // footstep on a surface ('sand' | 'tile' | 'wood' | 'metal', see map.js floorSurfaceAt): a teammate's steps are quieter,
   // like CS, so the loud ones are the enemies
-  step(pos, vol = 0.35, surf = 'sand', ally = false) { this.play('step.' + surf, pos, vol * (!pos ? 1.07 : ally ? 0.9 : 2), { room: true, vary: 0.05 }); }
-  land(pos, surf = 'sand') { this.play('land.' + surf, pos, 1, { room: true, vary: 0.05 }); }
+  step(pos, vol = 0.35, surf = 'sand', ally = false) { const k = this.carry(pos); if (k > 0) this.play('step.' + surf, pos, k * vol * (!pos ? 1.07 : ally ? 0.9 : 2), { room: true, vary: 0.05 }); }
+  land(pos, surf = 'sand') { const k = this.carry(pos); if (k > 0) this.play('land.' + surf, pos, k, { room: true, vary: 0.05 }); }
+  // how much of a footstep at pos arrives (the panner alone never lets a sound end)
+  carry(pos) {
+    if (!pos) return 1;
+    const d = Math.hypot(pos[0] - this.listenerPos[0], pos[1] - this.listenerPos[1], pos[2] - this.listenerPos[2]);
+    return d < STEP_FULL ? 1 : d >= STEP_REACH ? 0 : stepCarry(d, this.occluder ? this.occluder(pos) : 0);
+  }
   hitFlesh(pos) { this.play('flesh', pos, 1, { vary: 0.06 }); }
   headshot(pos) { this.play('dink', pos, 0.5, { far: true }); }
   // my own bullet into somebody's head: at any distance, right at the ear and just after the report, which would cover it
@@ -199,6 +205,14 @@ export class Sfx {
   whiz(pos) { this.play('whiz', pos, 1, { vary: 0.08 }); }   // a bullet passing close by
   // the empty case of my own sniper rifle on the floor
   casing(surf, t) { if (surf !== 'sand') this.play('case', null, 1, { t, vary: 0.08, room: true }); }
+}
+
+// Footsteps keep their level up to STEP_FULL metres, then fade out: silent from STEP_REACH on (about CS2's 1100 units), behind solid walls
+// from STEP_WALLED on. occ: 0 (clear line) .. 1 (behind walls). Pure.
+const STEP_FULL = 8, STEP_REACH = 28, STEP_WALLED = 20;
+export function stepCarry(d, occ = 0) {
+  const k = Math.max(0, Math.min(1, (d - STEP_FULL) / (STEP_REACH + (STEP_WALLED - STEP_REACH) * occ - STEP_FULL)));
+  return 1 - k * k * (3 - 2 * k);
 }
 
 // Occlusion for k = 0 (clear line) .. 1 (behind solid walls): the low-pass cutoff slides from 20 kHz to ~700 Hz

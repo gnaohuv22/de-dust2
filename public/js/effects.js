@@ -556,6 +556,21 @@ export class Effects {
         cr * k, cg * k, cb * k, 0.7 + Math.random() * 0.5, -0.15);
     }
   }
+  // a thing of the map in box b breaks (map-mesh.js BREAKS): the bullet marks on it go with it, dust and sparks fly along d
+  breakUp(b, d) {
+    const m = this.holeMesh, o = this.holeObj, near = 0.06;
+    for (let i = 0; i < this.holeN; i++) {
+      m.getMatrixAt(i, o.matrix); const e = o.matrix.elements;
+      if (e[12] < b.x0 - near || e[12] > b.x1 + near || e[13] < b.y0 - near || e[13] > b.y1 + near || e[14] < b.z0 - near || e[14] > b.z1 + near) continue;
+      m.setMatrixAt(i, o.matrix.makeScale(0, 0, 0)); m.instanceMatrix.needsUpdate = true;
+    }
+    for (let i = 0; i < 36; i++) {
+      const x = b.x0 + Math.random() * (b.x1 - b.x0), y = b.y0 + Math.random() * (b.y1 - b.y0), z = b.z0 + Math.random() * (b.z1 - b.z0), s = 0.4 + Math.random() * 1.6, metal = b.kind === 'metal', c = 0.36 + Math.random() * 0.14, j = () => (Math.random() - 0.5) * 1.4;
+      if (i < 12 && metal) this.sparks.spawn(x, y, z, d[0] * 3 + j() * 2, 1 + Math.random() * 2, d[2] * 3 + j() * 2, 0.8, 0.5, 0.22, 0.25);
+      if (i < 14) this.puffs.spawn(x, y, z, d[0] * s * 0.5 + j() * 0.3, 0.1 + Math.random() * 0.3, d[2] * s * 0.5 + j() * 0.3, c, c * 0.95, c * 0.88, 0.8 + Math.random() * 0.6, -0.1);
+      this.dust.spawn(x, y, z, d[0] * s * 1.6 + j(), Math.random() * 1.5, d[2] * s * 1.6 + j(), c * 0.8, c * 0.74, c * 0.68, 0.6 + Math.random() * 0.5, 3);
+    }
+  }
   // puts one drawing of the atlas on a surface at p with the normal n, w x h metres; turn: radians in the surface, counted from
   // `along` (a direction the drawing's long side follows) or, without it, from level
   wallMark(p, n, kind, w, h, turn, along = null, tint = '#ffffff') {

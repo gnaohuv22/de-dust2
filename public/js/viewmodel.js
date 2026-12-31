@@ -14,7 +14,7 @@ import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { MOVE } from '../shared/body.js';
 import { gunView } from './guns/index.js';
-import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin, drawCues } from './twirl.js';
+import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin, spunDraw, drawCues } from './twirl.js';
 import { swing, swingPose, restView, restElbow } from './knifeswing.js';
 import { movePose, pickMove, attack, restAt, THROWN } from './knifemoves.js';
 import { KNIFE_MODELS } from '../shared/knives.js';
@@ -477,6 +477,7 @@ export class ViewModel {
     else if (ud.pump) ds = 'pump';
     else if (bh) ds = R.rel === 'hk' ? 'hk' : Math.abs(bh.x) > 0.01 ? 'side' : bh.z > -0.02 ? 'rear' : 'top';
     this.drawStyle = ds;
+    this.spun = ds === 'r8' || k === 'pistol' && spunDraw(this.id) && !!this.rh?.userData.arm;   // drawn with a turn round the trigger finger (twirl.js), not racked
     // how the hand works it, in the draw and at the end of a reload (LIFT, FLY)
     this.racks = ds === 'side' || ds === 'top' || ds === 'rear' || ds === 'slide' || ds === 'knob';
     this.act = k === 'mg' ? 'mgRack' : ds === 'side' ? (bh.x > 0 ? 'right' : 'left') : ds === 'top' ? 'over' : ds === 'hk' ? 'slap' : ds;
@@ -501,9 +502,9 @@ export class ViewModel {
     if (ud.cover) { _box.makeEmpty(); ud.cover.traverse(o => { if (o.isMesh) { o.geometry.computeBoundingBox(); _box.union(_box2.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld)); } }); this.coverE.x = _box.min.x; this.coverE.z = (_box.max.z - ud.cover.position.z) * 0.38; }
     // the action runs over the deploy time less the holster (the draw starts that much after the sim's switch);
     // a knife's flourish may run past its short deploy (a slash cuts it); the knives of knifemoves.js: as long as the draw picked in beginDraw
-    this.drawDur = Math.max(0.25, ((W && W.deploy) || 0.5) - HOLSTER, ds === 'r8' || ds === 'knife' && !this.view.moves ? drawSpin(this.id) : ds === 'dual' ? 0.8 : 0);   // (these two run on past the moment they may fire, too: a shot cuts them)
-    this.DT = scheduleReload(DRAW_TPL[DRAW_TPL_OF[ds]], this.drawDur, {});
-    if (this.racks || ds === 'hk') this.DT._e = this.DT.b2;   // (it has let go: the hand goes straight home)
+    this.drawDur = Math.max(0.25, ((W && W.deploy) || 0.5) - HOLSTER, this.spun || ds === 'knife' && !this.view.moves ? drawSpin(this.id) : ds === 'dual' ? 0.8 : 0);   // (these two run on past the moment they may fire, too: a shot cuts them)
+    this.DT = scheduleReload(DRAW_TPL[this.spun ? 'r8' : DRAW_TPL_OF[ds]], this.drawDur, {});
+    if (!this.spun && (this.racks || ds === 'hk')) this.DT._e = this.DT.b2;   // (it has let go: the hand goes straight home)
     this.raiseSec = Math.max(0.09, this.DT.r * this.drawDur);
   }
   // start a draw: the raise always, the action (dk) only on a real switch
@@ -551,15 +552,15 @@ export class ViewModel {
   }
   // the draw pose at action progress k (0..1): writes this.DS (no allocation), plays the cues as k passes them
   drawPose(k) {
-    const D = this.DS, T = this.DT, sec = 1 / this.drawDur, ds = this.drawStyle, B = this.dGrab, J = this.drawJit, k0 = this.kind(WEAPONS[this.id]);
+    const D = this.DS, T = this.DT, sec = 1 / this.drawDur, ds = this.spun ? 'r8' : this.drawStyle, racks = this.racks && !this.spun, B = this.dGrab, J = this.drawJit, k0 = this.kind(WEAPONS[this.id]);
     zeroDraw(D);
     const lean = DRAW_LEAN[ds];
     if (lean) {
       const inAt = T.b0 !== undefined ? T.b0 : T._b1, w = sm(T.r * 0.6, inAt, k) * (1 - sm(T._e, T.e, k));
       for (let i = 0; i < 6; i++) D.pos[i] = lean[i] * w;
     }
-    if (this.racks || ds === 'hk' || ds === 'bolt') this.flow(k, 'draw' + this.act, T, D.pos, (this.drawKeys ||= {})[this.act] ||= LIFT[this.act].filter(p => p[0] !== '~b0'), LIFT.home);
-    if (this.racks) {
+    if (racks || ds === 'hk' || ds === 'bolt') this.flow(k, 'draw' + this.act, T, D.pos, (this.drawKeys ||= {})[this.act] ||= LIFT[this.act].filter(p => p[0] !== '~b0'), LIFT.home);
+    if (racks) {
       D.lhOn = true; const z = this.rackMove(k, T, sec, null, 0, D.lh);
       if (ds === 'slide') D.slide = z; else D.bolt = z;
       D.jolt = 0.35 * knock(T.b2 - 0.01 * sec, 0.14 * sec, k);
@@ -579,7 +580,7 @@ export class ViewModel {
       this.dcross(T.b0, 'grab'); this.dcross(T.u, 'boltlift'); this.dcross(T.b1, 'boltpull');
       this.dcross(T.f, 'boltpush'); this.dcross(T.b2, 'boltlock');
     } else if (ds === 'r8') {
-      // (the R8 spins round the trigger finger: twirl.js)
+      // (the R8 and the Desert Eagle spin round the trigger finger: twirl.js)
     } else if (ds === 'pump') {
       // pump racked hard, the support hand riding it; the gun rocks back with the pull
       D.pump = this.pumpD * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k));

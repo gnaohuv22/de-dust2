@@ -6,8 +6,11 @@ import * as THREE from 'three';
 import { buildWorld, makeRadarCanvas } from './world.js';
 import { heightAt } from '../shared/map.js';
 import { scaleMapPoint } from '../shared/map-mesh.js';
+import { DUST2 } from '../shared/map-id.js';
+import { HERE } from '../shared/map.js';
 
-export const AREAS = [
+// (from: where the camera stands, at: what it looks at)
+export const AREAS = DUST2 ? [
   { id: 'long', name: 'Long A', from: [72.8, 46.5], at: [73.5, 32], lore: 'The long lane. One angle, one AWP, one very bad decision.' },
   { id: 'mid', name: 'Mid', from: [43.6, 50], at: [43.5, 38], lore: 'Everything crosses Mid sooner or later. Smoke it, flash it, or lose it.' },
   { id: 'btun', name: 'B Tunnels', from: [20.2, 42.25], at: [27, 42.85], lore: 'Dark, narrow and loud. Footsteps carry further than you think.' },
@@ -15,7 +18,7 @@ export const AREAS = [
   { id: 'b', name: 'B Site', from: [23.8, 24], at: [18.5, 17], lore: 'Boxes, windows and doors: five ways in, one way to hold.' },
   { id: 'ct', name: 'CT Tunnel', from: [52, 26.7], at: [45, 27.5], lore: 'Quiet before the rotation. Somebody always forgets the kit.' },
   { id: 'tsp', name: 'T Spawn', from: [42.25, 74.25], at: [32.8, 74.1], lore: 'Buy fast, decide faster. The round starts here.' },
-].map(area => ({ ...area, from: scaleMapPoint(...area.from), at: scaleMapPoint(...area.at) }));
+].map(area => ({ ...area, from: scaleMapPoint(...area.from), at: scaleMapPoint(...area.at) })) : HERE.AREAS;
 
 export const TODS = [
   { id: 'noon', label: 'High noon', sky: ['#5089d2', '#a2c4e8', '#e9e5da'], sunCol: '#ffe6be', sunI: 3.4, hemi: ['#e4d2b8', '#c08850'], hemiI: 1.1, fog: '#dcd3bf', exp: 1.0,

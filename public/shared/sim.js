@@ -6,7 +6,7 @@ import { knifeOf } from './knives.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, boltTime, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, heDamage, HE_TEAM_DAMAGE, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, smokeDepthAt, SMOKE_HOLE, smokeHoleRadius, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
-import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround } from './map-mesh.js';
+import { LEGACY_GROW, STEP_HEIGHT, floorLevels, meshGround, BREAKS, isBroken, setBroken } from './map-mesh.js';
 import { PROPS } from './props.js';
 import { reloadTable, insertTime, shellsFor, SHELL, SHELL_IN } from './reload.js';
 import { LAB_MAX, LAB_DEFAULTS, LabBrain, labGuns, labEquip, labWhole, labPlace, labSpot, labHit, labSnap } from './lab.js';
@@ -126,6 +126,7 @@ export class Sim {
     this.nades = []; this.smokes = []; this.fires = []; this.nextNadeId = 1;
     this.plan = { site: 'A' };
     this.botNameIdx = Math.floor(Math.random() * BOT_NAMES.length);
+    this.mend();
     this.lagComp = null;   // LAN server only (LagComp below); offline play never rewinds
   }
 
@@ -233,8 +234,17 @@ export class Sim {
     return out.length ? out[Math.floor(Math.random() * out.length)] : null;
   }
 
+  // What breaks on this map (map-mesh.js BREAKS): bit k - 1 of broken = thing k is gone until the next round
+  mend() { this.broken = 0; this.wear = BREAKS.map(() => 0); setBroken(0); }
+  chip(part, dmg, dir) {
+    if (isBroken(part) || (this.wear[part - 1] += dmg) < BREAK_HP) return;
+    this.broken |= 1 << (part - 1); setBroken(this.broken);
+    this.emit({ type: 'break', k: part, br: this.broken, d: dir ? dir.map(r2) : null });
+  }
+
   startRound() {
     this.roundNum++;
+    this.mend();
     this.bomb = null;
     this.lost = { T: 0, CT: 0 };
     this.tDown = 0;   // Terrorists eliminated by the CTs this round (CT_KILL_BONUS)
@@ -970,6 +980,11 @@ export class Sim {
         this.damage(q, owner, dmg, 'chest', W, dir, 'he');
       }
       this.blowDrops(g);
+      BREAKS.forEach((b, i) => {   // (it breaks what it reaches: nothing but the thing itself may stand between)
+        const near = [Math.max(b.x0, Math.min(b.x1, g.x)), Math.max(b.y0, Math.min(b.y1, g.y)), Math.max(b.z0, Math.min(b.z1, g.z))], mid = [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2];
+        const v = [mid[0] - g.x, mid[1] - g.y, mid[2] - g.z], l = Math.hypot(...v) || 1, wall = raycastSeg([g.x, g.y + 0.15, g.z], mid);
+        if (!wall || wall.part === i + 1) this.chip(i + 1, heDamage(Math.hypot(near[0] - g.x, near[1] - g.y, near[2] - g.z)) * 2, v.map(x => x / l));
+      });
       for (const q of this.players.values()) if (q.brain && q.alive) q.brain.hearAt(g, 30 * LEGACY_GROW);
     } else if (g.kind === 'flash') {
       this.emit(ev);
@@ -1102,6 +1117,7 @@ export class Sim {
     if (mode) ev.m = mode;
     if (W.dual) ev.lh = p.dualSide = p.dualSide ? 0 : 1;   // Dual Berettas alternate hands
     this.emit(ev);
+    if (this.chips) { for (const c of this.chips) this.chip(...c); this.chips = null; }   // (after the shot: its marks belong on the whole sheet)
     // bots hear gunfire (players' teams too); silenced weapons only carry a short distance
     for (const q of this.players.values()) {
       if (!q.alive || !this.foe(q, p)) continue;
@@ -1119,6 +1135,7 @@ export class Sim {
   // where holes lists the entry and exit points ([x, y, z, nx, ny, nz]) of every surface the bullet went through.
   // rw (lag compensation): id -> rewound { pos, crouch, yaw, run }, null = not hittable then (dead / another life), missing = as now
   trace(p, eye, d, maxT, W, acc, rw = null) {
+    let chipped = 0;   // (a sheet has two sides and overlaps the next one: one bullet counts once)
     const budget = this.cfg.penetration === false ? 0 : wallPen(W), holes = [];
     let o = eye, left = maxT, travelled = 0, mul = 1, used = 0;
     for (let s = 0; ; s++) {
@@ -1145,6 +1162,7 @@ export class Sim {
       } else if (!wall) end.push(0, 0, 0, 2);
       else end.push(wall.nx, wall.ny, wall.nz, 0);
       if (holes.length) end.push(holes);
+      if (!best && wall?.part && wall.part !== chipped) { chipped = wall.part; (this.chips ||= []).push([wall.part, damageAt(W, travelled + bestT) * mul, d]); }
       if (best || !wall || s >= PEN_MAX_SURFACES || used >= budget) return end;
       const ex = penetrate(wall, d, budget - used);
       if (!ex) return end;
@@ -1202,6 +1220,7 @@ export class Sim {
     }
     const wall = raycast(eye[0], eye[1], eye[2], f[0], f[1], f[2], range);
     if (wall) this.emit({ type: 'knife_hit', id: p.id, heavy, flesh: false, x: r2(wall.x), y: r2(wall.y), z: r2(wall.z), n: [wall.nx, wall.ny, wall.nz] });
+    if (wall?.part) this.chip(wall.part, heavy ? W.heavy.damage : W.damage, f);
   }
 
   // kind: undefined = bullet, 'wb' (bullet through a wall), 'knife', 'he', 'fire'. Bullets, knives and HE blasts tag
@@ -1676,6 +1695,7 @@ export class Sim {
       fires: this.fires.map(f => ({ id: f.id, x: r2(f.x), y: r2(f.y), z: r2(f.z), left: r2(f.until - t), cells: f.cells })),
       cfg: { quota: this.cfg.quota, difficulty: this.cfg.difficulty, mode: this.cfg.mode, ...(this.dm() ? { dmTime: this.cfg.dmTime } : {}) },
       ...(this.dm() ? { dmPh: this.dmPhase() } : {}),
+      ...(this.broken ? { br: this.broken } : {}),
       ...(this.free() ? {} : { hist: this.history }),
       ...(this.lab() ? { lab: { ...this.labCfg } } : {}),
     };
@@ -1784,6 +1804,7 @@ const partMul = (part, W) => part === 'head' ? (W && W.hs) || 4 : part === 'stom
 function wid(W) { for (const k in WEAPONS) if (WEAPONS[k] === W) return k; return 'world'; }
 
 // tunnel roof slab height per cell (0 = none) for the penetration march (map.js keeps its own copy for raycast)
+const BREAK_HP = 90;   // three or four rifle rounds, one HE grenade close by
 function r2(v) { return Math.round(v * 100) / 100; }
 function r3(v) { return Math.round(v * 1000) / 1000; }
 function norm(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }

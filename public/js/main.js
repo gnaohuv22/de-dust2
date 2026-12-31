@@ -8,6 +8,7 @@ import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
 import { createMenuBackground } from './menubg.js';
 import { createKnifePanel } from './knifepanel.js';
 import { knifeModel } from '../shared/knives.js';
+import { MAP_ID, MAPS } from '../shared/map-id.js';
 
 const $ = (id) => document.getElementById(id);
 let game = null, leaveTimer = 0;
@@ -92,6 +93,7 @@ $('joinLan').onclick = async () => {
   try {
     await conn.ready;
     if (token !== joinToken || game) { conn.close(); return; }   // cancelled / another match started meanwhile
+    if (conn.map !== MAP_ID && MAPS[conn.map]) { conn.close(); $('lanStatus').textContent = `Loading ${MAPS[conn.map].name} …`; loadMap(conn.map, host); return; }
     joinConn = null; joining = false; $('joinLan').disabled = false;
     $('lanStatus').textContent = 'Connected.';
     startGame(conn);
@@ -103,6 +105,30 @@ $('joinLan').onclick = async () => {
     if (token === joinToken) { joining = false; joinConn = null; $('joinLan').disabled = false; }
   }
 };
+
+// ------------------------------------------------------------- the map
+// A map is loaded with the page, so another one means loading the page again; the match setup is kept. join: the LAN server to join then.
+const KEEP = ['teamSel', 'modeSel', 'quotaSel', 'diffSel', 'roundsSel'], url = new URLSearchParams(location.search);
+function loadMap(id, join) {
+  try {
+    sessionStorage.setItem('csd2setup', JSON.stringify(Object.fromEntries(KEEP.map(k => [k, $(k).value]))));
+    if (!join) localStorage.setItem('csd2map', id);
+  } catch { /* storage off: the address names the map */ }
+  url.set('map', id); url.delete('autostart');
+  if (join) url.set('join', join); else url.delete('join');
+  location.search = url;
+}
+try {
+  for (const [k, v] of Object.entries(JSON.parse(sessionStorage.getItem('csd2setup')) || {})) if (KEEP.includes(k) && [...$(k).options].some(o => o.value === v)) $(k).value = v;
+  sessionStorage.removeItem('csd2setup');
+} catch { /* nothing kept */ }
+$('mapSel').value = MAP_ID;
+$('mapSel').onchange = () => loadMap($('mapSel').value);
+if (MAP_ID !== 'dust2') document.querySelector('.mm-wordmark b').textContent = MAPS[MAP_ID].name.toUpperCase();
+document.title = `Counter-Strike: ${MAPS[MAP_ID].name} (three.js)`;
+for (const el of document.querySelectorAll('[data-map-name]')) el.textContent = MAPS[MAP_ID].name;
+// (a copy of the game without the files of the other map does not offer it)
+for (const o of $('mapSel').options) if (o.value !== 'dust2' && o.value !== MAP_ID) fetch(`assets/${o.value}/map.json`, { method: 'HEAD' }).then(r => { if (!r.ok) o.remove(); }).catch(() => o.remove());
 
 // ------------------------------------------------------------- pause menu
 const cmd = (m) => game && game.conn.send({ t: 'cmd', ...m });
@@ -397,4 +423,7 @@ function hideMenu() {
 
 // ?autostart=offline — skip the menu (handy for quick testing)
 if (AUTOSTART) $('playOffline').onclick();
-else showMenu();
+else {
+  showMenu();
+  if (url.has('join')) { $('serverInput').value = url.get('join'); url.delete('join'); history.replaceState(null, '', '?' + url); openSheet('sheetLan'); $('joinLan').onclick(); }
+}

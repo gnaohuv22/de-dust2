@@ -4,8 +4,10 @@ import { WEAPONS, BUY_MENU, GRENADES, itemInfo, fireModeLabel, DM_PHASES, dmAllo
 import { makeRadarCanvas } from './world.js';
 import { iconHtml } from './icons.js';
 import { KNIVES, knifeOf, weaponModel } from '../shared/knives.js';
-import { SIZE, CALLOUTS, calloutAt } from '../shared/map.js';
+import { SIZE, CALLOUTS as PLACES, calloutAt, HERE } from '../shared/map.js';
+import { DUST2 } from '../shared/map-id.js';
 import { LEGACY_GROW } from '../shared/map-mesh.js';
+import { MAP_ID, MAPS } from '../shared/map-id.js';
 
 const $ = (id) => document.getElementById(id);
 // per-frame HUD writes only touch the DOM when the value changed (each write costs a style / layout pass)
@@ -17,8 +19,10 @@ const setStyle = (id, prop, v) => { const k = id + '.' + prop; if (shown.get(k) 
 const setClass = (id, cls, on) => { const k = id + '!' + cls; if (shown.get(k) !== on) { shown.set(k, on); $(id).classList.toggle(cls, on); } };
 const fmtTime = (s) => { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const CALLOUTS = DUST2 ? PLACES : PLACES.filter((c, i) => PLACES.findIndex(d => d[0] === c[0]) === i);   // (labels: a long place has several points, one name is enough)
 // small callouts only appear as your location, not as radar labels (they would overlap)
-const RADAR_SKIP = new Set(['Goose', 'Side Pit', 'Stairs', 'Big Box', 'Back Site', 'Xbox', 'A Car', 'A Long', 'Mid Doors', 'Jump boxes', 'A Default', 'Blue', 'B Tunnel', 'Tunnels', 'T Ramp', 'Top Mid', 'Pit', 'B Plat', 'A Short']);
+const RADAR_SKIP = new Set(DUST2 ? ['Goose', 'Side Pit', 'Stairs', 'Big Box', 'Back Site', 'Xbox', 'A Car', 'A Long', 'Mid Doors', 'Jump boxes', 'A Default', 'Blue', 'B Tunnel', 'Tunnels', 'T Ramp', 'Top Mid', 'Pit', 'B Plat', 'A Short']
+  : HERE.QUIET);
 // the kill cards' signs (24 x 24): a bullet, and for a headshot a skull
 const KC_KILL = '<path d="M12 1c3 2.6 4.5 5.800 4.500 9.200V14h-9v-3.800C7.500 6.800 9 3.600 12 1zM7.500 15.500h9V21h-9zM6.500 22h11v1.500h-11z"/>';
 const KC_HEAD = '<path fill-rule="evenodd" d="M12 1.500c5.500 0 9.500 3.800 9.500 9 0 3.300-1.500 5.700-3.700 7.100V21.500c0 .6-.4 1-1 1H14.600v-2.700h-1.500v2.700h-2.200v-2.700H9.400v2.700H7.200c-.6 0-1-.4-1-1v-3.900C4 16.200 2.500 13.800 2.500 10.500c0-5.200 4-9 9.500-9zM8.200 9.200a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM15.800 9.200a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM12 14.200l-1.300 2.700h2.600z"/>';
@@ -762,7 +766,7 @@ export class Hud {
       `<div class="sbTop"><span class="sCT">${snap.score.CT}</span><div class="mid"><div class="clk">${clock}</div>` +
       `<div class="rd">${roundLabel(snap)}${phase ? ' · ' + phase : ''}</div></div><span class="sT">${snap.score.T}</span></div>` +
       (this.lab ? '' : roundHistory(snap, order)) + team(order[0]) + team(order[1]) +
-      `<div class="sbFoot">de_dust2${this.lab ? '' : ` · bots ${snap.cfg.quota}/team · ${esc(snap.cfg.difficulty)}`}</div>`);
+      `<div class="sbFoot">${MAPS[MAP_ID].file}${this.lab ? '' : ` · bots ${snap.cfg.quota}/team · ${esc(snap.cfg.difficulty)}`}</div>`);
   }
 
   // Deathmatch leaderboard (Tab, and the whole time after the match): one list for everybody, the phases of the match on a
@@ -796,7 +800,7 @@ export class Hud {
     const gap = me && top ? top.kills - me.kills : 0, next = ranked[1];
     const standing = !me ? '' : at === 0 ? (over ? 'You won' : !next || me.kills > next.kills ? `You lead${next ? ' by ' + (me.kills - next.kills) : ''}` : `Level with ${esc(next.name)}`) : `You: #${at + 1} of ${ranked.length} · ${gap ? gap + (gap > 1 ? ' kills' : ' kill') + ' behind ' : 'level with '}${esc(top.name)}`;
     setHtml('sbPanel',
-      `<div class="dmHead"><div><h2>Deathmatch</h2><small>de_dust2 · ${ranked.length} players</small></div>` +
+      `<div class="dmHead"><div><h2>Deathmatch</h2><small>${MAPS[MAP_ID].file} · ${ranked.length} players</small></div>` +
       `<div class="dmClk">${over ? (top ? `${esc(top.name)} wins` : 'Match over') : fmtTime(snap.phase === 'live' ? snap.left : 0)}<small>${over ? 'final standings' : 'time left'}</small></div></div>` +
       `<div class="dmPhases">${phases}</div>${podium}` +
       `<table class="dmT"><thead><tr><th class="rk">#</th><th class="nm">Player</th><th class="wp" title="the weapon with the most kills">Best weapon</th><th>K</th><th>D</th><th class="ex">A</th><th>K/D</th>` +

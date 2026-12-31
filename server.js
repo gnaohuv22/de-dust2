@@ -1,7 +1,7 @@
 // LAN server: serves the game (static files) and runs the authoritative simulation.
 // Zero dependencies – includes a minimal WebSocket implementation (RFC 6455).
 //   node server.js [--port 5858] [--quota 5] [--difficulty beginner|easy|normal|hard|expert] [--rounds 16] [--priority normal] [--stats]
-//                  [--maxrewind 200] [--lagcomp-debug]
+//                  [--maxrewind 200] [--lagcomp-debug] [--map dust2|mirage]
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +11,9 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Sim, LagComp } from './public/shared/sim.js';
 import { diffSnap } from './public/shared/netcodec.js';
+import { MAP_ID, MAPS } from './public/shared/map-id.js';
 
+if (MAPS[MAP_ID].trial) { console.error(`${MAPS[MAP_ID].name} is on trial: only offline, from the menu of the game.`); process.exit(1); }
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, 'public');
 const args = Object.fromEntries(process.argv.slice(2).join(' ').split('--').filter(Boolean).map(s => s.trim().split(/\s+/)));
@@ -96,7 +98,7 @@ const server = http.createServer((req, res) => {
   if (p === null) { res.writeHead(400); res.end(); return; }
   if (p === '/api/info') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ server: true, ips: lanIPs(), port: PORT, players: clients.size, cfg: sim.cfg }));
+    res.end(JSON.stringify({ server: true, ips: lanIPs(), port: PORT, players: clients.size, cfg: sim.cfg, map: MAP_ID }));
     return;
   }
   if (p === '/') p = '/index.html';
@@ -222,7 +224,7 @@ server.on('upgrade', (req, socket) => {
       clients.set(ws, p.id);
       ws.delta = m.v >= 2;   // the browser client understands delta snapshots; older / simple clients get full ones
       sim.fillBots();
-      ws.send(JSON.stringify({ t: 'welcome', id: p.id, hz: 60, se: SNAP_EVERY }));
+      ws.send(JSON.stringify({ t: 'welcome', id: p.id, hz: 60, se: SNAP_EVERY, map: MAP_ID }));
       console.log(`+ ${p.name} joined (${p.team}) from ${socket.remoteAddress}`);
       if (timer && clients.size === 1) { clearTimeout(timer); timer = setTimeout(loop, 0); }
       return;
@@ -315,7 +317,7 @@ function flush(snapDue) {
 timer = setTimeout(loop, 50);
 
 server.listen(PORT, () => {
-  console.log(`\n  CS Dust2 server running`);
+  console.log(`\n  CS ${MAPS[MAP_ID].name} server running`);
   console.log(`  Local:   http://localhost:${PORT}`);
   for (const ip of lanIPs()) console.log(`  LAN:     http://${ip}:${PORT}`);
   console.log(`  Mode: ${SIM_OPTS.mode === 'dm' ? `Deathmatch (${SIM_OPTS.dmTime / 60} min)` : 'classic'}`);

@@ -515,7 +515,7 @@
 </head>
 <body>
 <div id="boot"><div class="bt">DUST II</div><div class="bb"><i id="bootBar"></i></div><div id="bootLbl">Loading…</div></div>
-<script>window.boot.draw();</script>
+<script>{ let m = new URLSearchParams(location.search).get('map'); try { m ||= localStorage.getItem('csd2map'); } catch {} if (m === 'mirage' || m === 'inferno') document.querySelector('#boot .bt').textContent = m.toUpperCase(); } window.boot.draw();</script>
 <canvas id="view"></canvas>
 
 <!-- HUD -->
@@ -657,6 +657,7 @@
         </section>
         <section class="mm-card" aria-label="Match setup">
           <h3>Match setup</h3>
+          <div class="mm-field"><label for="mapSel">Map</label><select id="mapSel"><option value="dust2">Dust II</option><option value="mirage">Mirage</option><option value="inferno">Inferno (trial, offline only)</option></select></div>
           <div class="mm-field"><label for="modeSel">Mode</label><select id="modeSel"><option value="classic" selected>Classic (bomb defusal)</option><option value="dm">Deathmatch (free-for-all)</option><option value="lab">Practice range</option></select></div>
           <div class="mm-field"><label for="quotaSel">Players / team</label><select id="quotaSel"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
           <div class="mm-field"><label for="diffSel">Bot difficulty</label><select id="diffSel"><option value="beginner">Beginner</option><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option><option value="expert">Expert</option></select></div>

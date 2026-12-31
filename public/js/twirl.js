@@ -192,6 +192,30 @@ const DRAW = {
     grip: [[0, 1], [0.14, 1], [0.24, 0], [0.43, 0], [0.53, 1], [0.66, 1], [0.8, 0]],
     turn: [[0, -0.62], [0.1, -0.32], [0.22, 0], [0.45, 0], [0.56, 0.36], [0.66, 0.78], [0.76, 1]],
     left: [[0, 1], [0.56, 1], [0.82, 0]] },
+  // the Desert Eagle's draw (CS2, boSwnyDyezU 111.0 to 111.73 s): it comes up on its side, the hand turns its palm to the eye and lets go; the pistol goes once
+  // round the finger, muzzle up, over to the eye, down and away, and is caught as the hand turns back; the other hand comes in, both settle into the aim
+  deagle: { pivot: [0, -0.009, -0.068], dur: 0.74, up: 0.01, back: 0.2, bob: 0,
+    hand: [
+      [0, { at: [0.1, -0.4, -0.46], m: [-0.7, -0.4, -0.58], u: [-0.25, 0.9, 0], e: [0.45, -0.72, 0.52] }],
+      [0.07, { at: [0.115, -0.26, -0.46], m: [-0.7, -0.3, -0.62], u: [-0.2, 0.95, 0], e: [0.45, -0.72, 0.52] }],
+      [0.1, { at: [0.125, -0.2, -0.46], m: [-0.72, -0.02, -0.68], u: [0, 1, 0.05], e: [0.45, -0.72, 0.52] }],
+      [0.133, { at: [0.14, -0.175, -0.46], m: [-0.6, 0.42, -0.66], u: [0.4, 0.87, 0.2], e: [0.45, -0.74, 0.5] }],
+      [0.167, { at: [0.155, -0.15, -0.46], z: [0.6, -0.42, 0.66], k: [0.05, 0.96, 0.25], e: [0.45, -0.74, 0.5] }],
+      [0.2, { at: [0.175, -0.125, -0.46], z: [0.63, -0.42, 0.62], k: [0.08, 0.98, 0.15], e: [0.45, -0.74, 0.5] }],
+      [0.233, { at: [0.195, -0.1, -0.46], z: [0.65, -0.5, 0.5], k: [0.32, 0.93, 0.12], e: [0.44, -0.76, 0.48] }],
+      [0.27, { at: [0.215, -0.075, -0.45], z: [0.66, -0.56, 0.36], k: [0.58, 0.8, 0.1], e: [0.42, -0.78, 0.46] }],
+      [0.33, { at: [0.24, -0.055, -0.45], z: [0.68, -0.54, 0.3], k: [0.55, 0.82, 0.1], e: [0.42, -0.78, 0.46] }],
+      [0.37, { at: [0.25, -0.05, -0.45], z: [0.7, -0.5, 0.32], k: [0.5, 0.85, 0.1], e: [0.43, -0.77, 0.47] }],
+      [0.41, { at: [0.255, -0.058, -0.45], z: [0.7, -0.46, 0.4], k: [0.4, 0.9, 0.1], e: [0.45, -0.74, 0.5] }],
+      [0.467, { at: [0.255, -0.088, -0.45], m: [-0.78, 0.22, -0.58], u: [0.2, 0.97, 0.1], e: [0.52, -0.64, 0.57] }],
+      [0.5, { at: [0.24, -0.11, -0.45], m: [-0.7, 0.34, -0.63], u: [0.3, 0.92, 0.18], e: [0.5, -0.66, 0.57] }],
+      [0.533, { at: [0.22, -0.135, -0.46], m: [-0.55, 0.4, -0.73], u: [0.3, 0.9, 0.25], e: [0.47, -0.68, 0.57] }],
+      [0.6, { at: [0.19, -0.16, -0.47], m: [-0.32, 0.32, -0.88], u: [0.18, 0.93, 0.3], e: [0.44, -0.7, 0.57] }],
+      [0.74, { at: [0.17, -0.16, -0.47], m: [-0.1, 0.2, -0.97], u: [0.05, 0.97, 0.2], e: [0.42, -0.7, 0.57] }],
+    ],
+    grip: [[0.135, 0], [0.205, 1], [0.383, 1], [0.465, 0]],
+    turn: [[0.12, 0], [0.167, 0.15], [0.2, 0.22], [0.233, 0.26], [0.267, 0.36], [0.3, 0.51], [0.333, 0.64], [0.367, 0.735], [0.4, 0.82], [0.433, 0.91], [0.467, 0.98], [0.5, 1]],
+    left: [[0, 1], [0.36, 1], [0.56, 0]] },
   // the karambit's draw (CS2): the hand comes up index finger first, the knife hanging from it by the ring; it swings up behind the hand, over the top and
   // down in front, on round behind while the hand turns palm down, and is caught as it comes out to the right
   knife: { dur: 0.8, up: 0.01, back: 0.18, bob: 0.003, cues: [[0.2, 'knifeflip'], [0.54, 'knifecatch']],
@@ -244,6 +268,7 @@ const DRAW = {
 // carries the gun). hold: it stays in the fist, no finger goes through the guard. left: how far the support hand is off the gun, out of view;
 // mag: how far it is on the magazine instead of its usual place
 for (const id in WEAPONS) { const I = gunView(id)?.inspect; if (I && !SPIN[id]) SPIN[id] = { hold: true, ...I }; }
+export const spunDraw = (id) => !!DRAW[id];
 export const drawSpin = (id) => DRAW[id].dur, drawCues = (id) => DRAW[id]?.cues, spinFor = (id) => SPIN[id] && !SPIN[id].hold ? SPIN[id] : DRAW[id];   // (spinFor: the one with an open finger)
 export const spinTime = (id) => SPIN[id].dur;
 

@@ -18,6 +18,7 @@ Known good ones:
 - CS2, every knife (draw, inspects, attacks; chapters in the description, some seconds off): https://www.youtube.com/watch?v=CgZXBBJnqkk and https://www.youtube.com/watch?v=d2PTSb3PBOQ
 - CS2, knives before a clear sky (some parts mirrored, for the left hand): https://www.youtube.com/watch?v=dggdg8vnbGk
 - CS2, grenades (draw, pin, throw): https://www.youtube.com/watch?v=vzNhk6k3JS8 (HE 807 s, incendiary 819 s, Molotov 832 s, flash 859 s, smoke 870 s)
+- CS2 after the July 2025 animation update, every gun (draw, shot, inspect, reload), at real speed: https://www.youtube.com/watch?v=boSwnyDyezU (Desert Eagle draw: 111.0 to 111.73 s)
 - CS2, grenade inspects: https://www.youtube.com/watch?v=zwgHbnEq2S8 and https://www.youtube.com/watch?v=gzXUb2AggOw
 
 If none shows the move, search the web for another. If a video is in slow motion, work out its real speed before you note times. If you find no usable video, tell the user before you animate.

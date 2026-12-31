@@ -1,8 +1,8 @@
 // Player movement against the imported map mesh. Used by the client for the
 // local player and by the sim for bots, so both move identically.
 import { raycast, standHeight } from './map.js';
-import { meshBlocked, meshGround, meshCeiling, meshRaycast, meshRayBlocked, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
-  aShortCrates, steepContact, bWallRoofLimit } from './map-mesh.js';
+import { meshBlocked, meshGround, meshFloor, meshCeiling, meshRaycast, meshRayBlocked, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT,
+  aShortCrates, steepContact, bWallRoofLimit, MAP_INFO } from './map-mesh.js';
 import { NADE } from './weapons.js';
 import { BODY, CROUCH_BODY, MOVE, HITBOX, HEAD_Y, HEAD_R, RUN_SPEED, rayCapsule } from './body.js';
 
@@ -120,6 +120,31 @@ function slipOff(b, head) {
   }
 }
 
+// Ladders (Dust2 has none): walking into one climbs it, moving away from it climbs down, standing still holds on, a jump lets go.
+const LADDERS = MAP_INFO?.ladders || [], CLIMB = 3.6;
+function climb(b, wish, dt, head) {
+  const reach = PHYS.radius + 0.08;
+  if (b.off > 0) { b.off -= dt; return false; }
+  const l = LADDERS.find(l => b.x > l.x0 - reach && b.x < l.x1 + reach && b.z > l.z0 - reach && b.z < l.z1 + reach && b.y > l.y0 - 0.5 && b.y < l.y1 + 0.1);
+  if (!l) return false;
+  const thinX = l.x1 - l.x0 < l.z1 - l.z0, side = Math.sign(thinX ? (l.x0 + l.x1) / 2 - b.x : (l.z0 + l.z1) / 2 - b.z) || 1;
+  const into = wish.speed > 0 ? side * (thinX ? wish.x : wish.z) : 0;
+  if (b.onGround && (into < 0.3 || b.y > l.y1 - 0.3)) return false;   // (walking past its foot or its top)
+  if (wish.jump) { b.off = 0.4; b.vx = thinX ? -side * 2.5 : 0; b.vz = thinX ? 0 : -side * 2.5; b.vy = 0; return false; }
+  const slow = b.crouch ? 0.5 : 1, up = into > 0.3 ? CLIMB * slow : into < -0.3 ? -CLIMB * slow : 0;
+  b.onGround = false; b.hang = 0; b.vy = 0;
+  const y = Math.min(b.y + up * dt, Math.max(b.y, ceilingAt(b.x, b.z, b.y) - head)), g = meshGround(b.x, b.z, PHYS.radius, b.y + 0.05);
+  if (y <= g) { b.y = g; b.onGround = true; b.vx = b.vz = 0; return true; }
+  b.y = y;
+  // sideways along it, and off its top end onto the floor there
+  const k = Math.min(wish.speed, 1.6) * dt, nx = b.x + wish.x * k, nz = b.z + wish.z * k, step = b.y > l.y1 - 0.5 ? PHYS.stepH : 0.05;
+  if (wish.speed > 0) { if (!blockedInAir(nx, b.z, b.y, step, head)) b.x = nx; if (!blockedInAir(b.x, nz, b.y, step, head)) b.z = nz; }
+  b.vx = wish.speed > 0 ? wish.x * k / dt : 0; b.vz = wish.speed > 0 ? wish.z * k / dt : 0;
+  const floor = meshGround(b.x, b.z, PHYS.radius, b.y + step);
+  if (floor > b.y - 0.02 && floor <= b.y + step) { b.y = floor; b.onGround = true; }
+  return true;
+}
+
 // b: {x,y,z,vx,vy,vz,onGround, crouch?; hang, slips, stuck: kept here from step to step}; wish: {x,z (normalised or 0), speed, jump}
 // Roof slabs are ceilings: the head (headStand, or headCrouch when b.crouch) never rises through a slab's underside (a jump
 // that touches it loses its upward speed: b.bonk = true for that step) and the body cannot move sideways into a slab.
@@ -128,6 +153,7 @@ export function moveBody(b, wish, dt) {
   b.landed = 0; b.bonk = false;
   if (!b.crouch) b.duck = 0;
   const head = b.crouch ? P.headCrouch : P.headStand;
+  if (LADDERS.length && climb(b, wish, dt, head)) return;
   const stam = b.stam > 0 ? (b.stam = Math.max(0, b.stam - dt)) / P.stamT : 0;   // 1 right after landing -> 0
   if (b.onGround) {
     const sp = Math.hypot(b.vx, b.vz);
@@ -286,10 +312,11 @@ function smokeSegHits(a, b, s) {
 // brackets these): age = seconds since the pop, left = seconds until it is gone
 export const smokeSolid = (age, left) => age >= 0.8 && left >= 1.5;
 
-// The floor of a grenade at height y: never the roof over a ceiling it touches from below
+// The floor of a grenade at height y: never the roof over a ceiling it touches from below, nor the top of a railing or grille it flies through
+const floorUnder = (x, z, refY) => { const y = meshFloor(x, z, refY + STEP_HEIGHT); return Number.isFinite(y) ? y : standHeight(x, z, refY); };
 export function nadeFloor(x, y, z) {
-  const g = standHeight(x, z, y - NADE.radius + 0.025);
-  return g > y && meshRayBlocked(x, y, z, 0, 1, 0, g - y + 0.01, 1) ? standHeight(x, z, y - STEP_HEIGHT) : g;
+  const g = floorUnder(x, z, y - NADE.radius + 0.025);
+  return g > y && meshRayBlocked(x, y, z, 0, 1, 0, g - y + 0.01, 1) ? floorUnder(x, z, y - STEP_HEIGHT) : g;
 }
 
 // Grenade projectile step: gravity, bounces off the map mesh, comes to rest on floors.

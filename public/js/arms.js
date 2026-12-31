@@ -737,7 +737,7 @@ function movesOf(vm, kind) {
     const b0 = rel === 'rack' || rel === 'hk' ? [['b0', 'rack']] : rel === 'pump' || rel === 'bolt' ? [['b0', 'fore']] : [];
     E = T = [...(rel === 'hk' && ud.bolt ? [['l0', 'rack']] : []), ['g', 'mag'], ...b0, home];
   }
-  const up = vm.racks || vm.drawStyle === 'hk';   // (these come up with the hand on the handle)
+  const up = vm.racks && !vm.spun || vm.drawStyle === 'hk';   // (these come up with the hand on the handle)
   return { E, T, up: up ? 'rack' : 'fore', D: up ? [home] : vm.DT._b0 !== undefined && !vm.boltHand ? [['b0', 'rack'], home] : [] };
 }
 // The hold it is in or on its way to. From one side of the gun to the other it goes round it: half closed, out on the near side ('way')
@@ -803,6 +803,7 @@ export function liveArms(vm, kind, dt) {
   if (r) {
     if (tk) vm.rh.updateWorldMatrix(true, false);
     const far = tk && vm.tw.elbow ? vm.rh.localToWorld(_v2.copy(r.hand.position)).addScaledVector(vm.tw.elbow, 0.3) : null;   // the elbow of a finger spin
+    if (tk && vm.spun && vm.drawLive) r.aimed = false;   // (a draw round the finger is too quick for a forearm that follows late)
     if (vm.km) { vm.rh.updateWorldMatrix(true, false); r.aimed = false; r.aim(vm.rh.localToWorld(_v.copy(r.hand.position)).addScaledVector(vm.km.e, 0.25), SHOULDER[0], 0, 0.61); }   // (knifemoves.js: keyed with the hand)
     else if (kind !== 'knife') r.aim(far ? far.lerp(E[0], 1 - tk) : E[0], SHOULDER[0], dt * 18, isLong(vm.id) || tk || vm.dual || k >= 0 && ud?.crane ? WRIST : undefined);
     else if (vm.ks) {   // the way the forearm goes is part of the pose, in gun space (no lag: a slash is over in a tenth of a second)

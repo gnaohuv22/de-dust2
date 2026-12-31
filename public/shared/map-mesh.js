@@ -1,5 +1,6 @@
 // The same transformed OBJ triangles feed Three.js and the dedicated server's collision queries.
 import { BODY } from './body.js';
+import { DUST2, MAP_ID } from './map-id.js';
 import { bWindowFaces } from './map-window.js';
 import { PROPS, PROP_MATERIAL, propFaces } from './props.js';
 import { GRID, FLATS, RISERS } from './roofs.js';
@@ -19,22 +20,40 @@ export const PLAYER_RADIUS = 0.4;
 export const STEP_HEIGHT = 0.46;
 export const STAND_HEIGHT = 1.83 * BODY;
 
-const assetDir = new URL('../assets/dust2/', import.meta.url);
-async function readAsset(name) {
+const assetDir = new URL(`../assets/${MAP_ID}/`, import.meta.url);
+async function readAsset(name, binary = false) {
   const url = new URL(name, assetDir);
   if (url.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
     const { readFile } = await import('node:fs/promises');
-    return readFile(url, 'utf8');
+    if (!binary) return readFile(url, 'utf8');
+    const b = await readFile(url); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
   }
   globalThis.boot?.add();
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: DUST2 ? 'default' : 'no-cache' });   // (another map may have been packed anew)
+  // (this copy of the game does not have the map picked last: back to Dust II instead of a page that never loads)
+  if (response.status === 404 && !DUST2 && name !== 'nav.bin' && typeof document !== 'undefined') { try { localStorage.removeItem('csd2map'); } catch { /* storage off */ } location.search = '?map=dust2'; }
   if (!response.ok) throw new Error(`Map asset ${name}: HTTP ${response.status}`);
-  const text = await response.text();
+  const text = await (binary ? response.arrayBuffer() : response.text());
   globalThis.boot?.done('the map');
   return text;
 }
 
-const [obj, mtl] = await Promise.all([readAsset('de_dust2.obj'), readAsset('de_dust2.mtl')]);
+const [obj, mtl] = DUST2 ? await Promise.all([readAsset('de_dust2.obj'), readAsset('de_dust2.mtl')]) : ['', ''];
+// Another map: triangles in metres with their kind of surface, and its spawns, zones and ladders (tools/bake-map.py)
+// nav.bin: its walkable grid, worked out beforehand (tools/bake-nav.mjs); without it, or made for other triangles, map-nav.js works it out itself (13 s in a browser without JIT)
+const [raw, places, grid] = DUST2 ? [null, null, null] : await Promise.all([readAsset('solid.bin', true), readAsset('map.json').then(JSON.parse), globalThis.__NO_NAV ? null : readAsset('nav.bin', true).then(unpack).catch(() => null)]);
+const solid = raw && unpack(raw);
+function stamp() { const w = new Uint32Array(raw, 0, raw.byteLength >> 2); let s = raw.byteLength; for (let i = 0; i < w.length; i += 7) s = (Math.imul(s, 31) + w[i]) >>> 0; return [s, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT].join(); }
+export const NAV_STAMP = raw && stamp();
+export const NAV_BAKED = grid && grid.stamp === NAV_STAMP ? grid : null;
+export const MAP_INFO = places;
+// a file of arrays: the length of its header, the header (JSON: name -> [type, place, count]), the arrays
+export function unpack(buffer) {
+  const long = new DataView(buffer).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, long)));
+  const types = { f8: Float64Array, f4: Float32Array, u1: Uint8Array, u2: Uint16Array, u4: Uint32Array };
+  for (const [name, [type, at, count]] of Object.entries(head.arrays)) head[name] = new types[type](buffer, 4 + long + at, count);
+  return head;
+}
 export const materials = new Map();
 let name;
 for (const line of mtl.split(/\r?\n/)) {
@@ -110,14 +129,14 @@ const roofCaps = [
 material = 10;
 group = geometryGroups.get(material);
 groupId = 0;
-for (const [x0, y0, x1, y1, z] of roofCaps) {
+if (DUST2) for (const [x0, y0, x1, y1, z] of roofCaps) {
   const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
   addPolygon(corners.map(([x, y]) => ({ point: toWorld([x, y, z]), uv: [x / 1024, y / 768] })), true);
 }
 
 // One more crate, 40 units, on top of the 64-unit one of the jump boxes at the CT passage's mouth, against the wall to its west:
 // the step from those boxes (4.27 m) over the A site's parapet (6.50 m). Solid and drawn with the map's own crate textures.
-{
+if (DUST2) {
   groupId = -1;
   const [x0, y0, z0] = toWorld([544, 2400, 40]), [x1, y1, z1] = toWorld([584, 2360, 80]);
   const side = [[0, -1], [1, -1], [1, 0], [0, 0]], lid = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -142,7 +161,7 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
 
 // The step in Mid: a panel of three thick boards, one above the other, against the south side of the big crate, just deep enough to stand on.
 // 52 units up: one jump from the street onto it, one onto the crate (96 units), a crouch-jump from there over the parapet of Catwalk (160)
-{
+if (DUST2) {
   const X0 = 71.21, X1 = 73.61, Z = 65.5, HIGH = 1.32, DEEP = 0.22, GAP = 0.025, board = HIGH / 3;
   material = 9; group = geometryGroups.get(material); groupId = 4;   // (the boards are only drawn)
   for (let i = 0; i < 3; i++) {
@@ -155,13 +174,13 @@ for (const [x0, y0, x1, y1, z] of roofCaps) {
 
 // The props' solids: collision only, props.js draws the models
 groupId = -1;
-for (const prop of PROPS) {
+if (DUST2) for (const prop of PROPS) {
   material = PROP_MATERIAL[prop.kind];
   for (const face of propFaces(prop)) addPolygon(face.map(point => ({ point })), false, propDensity[prop.kind]);
 }
 
 // The roofs (tools/gen-roofs.mjs): a grenade that clears a wall lands on the building behind it. Solid and drawn, nobody walks there.
-if (!globalThis.noRoofs) {
+if (DUST2 && !globalThis.noRoofs) {
   for (const id of [ROOF, ROOF + 1, ROOF + 2]) geometryGroups.set(id, { positions: [], normals: [], uv: [], roof: { positions: [], normals: [], uv: [] }, top: true });
   const X = i => GRID.x + i * GRID.u, Z = k => GRID.z + k * GRID.u, put = corners => addPolygon(corners.map(point => ({ point, uv: [0, 0] })), false);
   material = ROOF; group = geometryGroups.get(material);
@@ -238,6 +257,24 @@ function addPolygon(corners, doubleSided, solid = 0) {
     }
   }
 }
+// The other maps' triangles. material: the kind of surface (KINDS), through: it stops bodies only (a grille, a wall nobody sees)
+export const KINDS = ['stone', 'tile', 'wood', 'metal', 'sand', 'glass', 'cloth', 'roof'];
+const DENSITY = [1.2, 1.2, 0.85, 1, 1.2, 0.1, 0.1, 1.2];
+if (solid) {
+  const V = solid.tri;
+  for (let i = 0; i < V.length; i += 9) {
+    const a = [V[i], V[i + 1], V[i + 2]], b = [V[i + 3], V[i + 4], V[i + 5]], c = [V[i + 6], V[i + 7], V[i + 8]];
+    const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let nx = e[1] * f[2] - e[2] * f[1], ny = e[2] * f[0] - e[0] * f[2], nz = e[0] * f[1] - e[1] * f[0];
+    const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    const x0 = Math.min(a[0], b[0], c[0]), x1 = Math.max(a[0], b[0], c[0]), y0 = Math.min(a[1], b[1], c[1]), y1 = Math.max(a[1], b[1], c[1]), z0 = Math.min(a[2], b[2], c[2]), z1 = Math.max(a[2], b[2], c[2]);
+    if (x1 < 0 || x0 > SIZE || z1 < 0 || z0 > SIZE) continue;
+    const kind = solid.kind[i / 9], material = kind & 127;
+    const at = triangles.push({ a, b, c, e, f, nx, ny, nz, x0, x1, y0, y1, z0, z1, material, density: DENSITY[material] / LEGACY_GROW, steepBank: false, through: kind > 127, part: solid.part ? solid.part[i / 9] : 0 }) - 1;
+    for (let z = Math.max(0, Math.floor(z0 - 1e-7)); z <= Math.min(SIZE - 1, Math.floor(z1)); z++) for (let x = Math.max(0, Math.floor(x0 - 1e-7)); x <= Math.min(SIZE - 1, Math.floor(x1)); x++) collisionCells[z * SIZE + x].push(at);
+    for (let k = 0; k < 3; k++) { const p = [a, b, c][k]; for (let q = 0; q < 3; q++) { bounds.min[q] = Math.min(bounds.min[q], p[q]); bounds.max[q] = Math.max(bounds.max[q], p[q]); } }
+  }
+}
 if (!triangles.length) throw new Error('The supplied map has no collision triangles.');
 
 const EPS = 1e-5;
@@ -250,10 +287,29 @@ const cellAt = (x, z) => x >= 0 && x < SIZE && z >= 0 && z < SIZE ? collisionCel
 // CELL_TRI[CELL_AT[c]] .. CELL_TRI[CELL_AT[c + 1] - 1].
 const TRI = new Float64Array(triangles.length * 15);
 triangles.forEach((t, i) => TRI.set([...t.a, ...t.e, ...t.f, t.x0, t.x1, t.y0, t.y1, t.z0, t.z1], i * 15));
+// What breaks (map.json 'breaks', numbered from 1 as in the triangles' part): a broken thing's triangles are moved out of every ray's and body's reach
+export const BREAKS = MAP_INFO?.breaks || [];
+let gone = 0;   // bit k - 1: thing k is broken
+export const isBroken = (part) => (gone >> (part - 1) & 1) === 1;
+export function setBroken(mask) {
+  if (mask === gone) return;
+  const was = gone; gone = mask;
+  triangles.forEach((t, i) => {
+    if (!t.part || !((was ^ mask) >> (t.part - 1) & 1)) return;
+    if (isBroken(t.part)) { t.at = t.x0; t.x0 = TRI[i * 15 + 9] = Infinity; } else t.x0 = TRI[i * 15 + 9] = t.at;
+  });
+}
 const CELL_AT = new Int32Array(SIZE * SIZE + 1);
 collisionCells.forEach((cell, i) => { CELL_AT[i + 1] = CELL_AT[i] + cell.length; });
 const CELL_TRI = new Int32Array(CELL_AT[SIZE * SIZE]);
 collisionCells.forEach((cell, i) => CELL_TRI.set(cell, CELL_AT[i]));
+// what a ray meets: everything on Dust2, without the see-through triangles elsewhere
+let RAY_AT = CELL_AT, RAY_TRI = CELL_TRI;
+if (solid) {
+  RAY_AT = new Int32Array(SIZE * SIZE + 1); const list = [];
+  for (let c = 0; c < SIZE * SIZE; c++) { for (const i of collisionCells[c]) if (!triangles[i].through) list.push(i); RAY_AT[c + 1] = list.length; }
+  RAY_TRI = Int32Array.from(list);
+}
 const SLACK = 0.01;   // for the bounds test: a hit may lie EPS of an edge outside its triangle (under a millimetre on this map)
 
 // Möller–Trumbore on both sides. The sign also distinguishes entering from exiting a solid. o: the triangle's place in TRI
@@ -311,8 +367,8 @@ function castRay(x, y, z, dx, dy, dz, max, side, min, any) {
   let ly = (ey < y ? ey : y) - SLACK, hy = (ey > y ? ey : y) + SLACK;
   while (cx >= 0 && cx < SIZE && cz >= 0 && cz < SIZE) {
     const c = cz * SIZE + cx;
-    for (let k = CELL_AT[c], end = CELL_AT[c + 1]; k < end; k++) {
-      const i = CELL_TRI[k];
+    for (let k = RAY_AT[c], end = RAY_AT[c + 1]; k < end; k++) {
+      const i = RAY_TRI[k];
       if (visited[i] === mark) continue;
       visited[i] = mark;
       const o = i * 15;
@@ -338,7 +394,7 @@ export function meshRaycast(x, y, z, dx, dy, dz, max, side = 0, min = EPS) {
   const hit = triangles[i], best = rayT;
   const flip = side === 0 && hit.nx * dx + hit.ny * dy + hit.nz * dz > 0 ? -1 : 1;
   return { t: best, x: x + dx * best, y: y + dy * best, z: z + dz * best,
-    nx: flip * hit.nx, ny: flip * hit.ny, nz: flip * hit.nz, material: hit.material, density: hit.density };
+    nx: flip * hit.nx, ny: flip * hit.ny, nz: flip * hit.nz, material: hit.material, density: hit.density, ...(hit.part ? { part: hit.part } : null) };
 }
 // Is anything in the way: meshRaycast(...) !== null, without looking for the nearest
 export const meshRayBlocked = (x, y, z, dx, dy, dz, max, side = 0, min = EPS) => castRay(x, y, z, dx, dy, dz, max, side, min, true) >= 0;
@@ -378,7 +434,7 @@ function clipHeight(t, x0, x1, z0, z1) {
 }
 
 const GROUND = 0, WALL = 1, CEILING = 2;
-// strict (a body in the air): no steep face counts as a step up, a jump at a sloped ledge must not end inside it
+// strict (WALL, a body in the air): no steep face counts as a step up, a jump at a sloped ledge must not end inside it; (GROUND): without the see-through triangles, the floor of what rays meet
 function footprint(mode, x, z, radius, bottom, top, feet = bottom, strict = false) {
   const x0 = x - radius + EPS, x1 = x + radius - EPS;
   const z0 = z - radius + EPS, z1 = z + radius - EPS;
@@ -395,7 +451,7 @@ function footprint(mode, x, z, radius, bottom, top, feet = bottom, strict = fals
         const o = i * 15;
         if (x1 < T[o + 9] || x0 > T[o + 10] || z1 < T[o + 13] || z0 > T[o + 14]) continue;
         const t = triangles[i];
-        if (mode === GROUND && (t.ny < WALKABLE_NORMAL || t.y0 > top + EPS || t.y1 <= result)) continue;
+        if (mode === GROUND && (strict && t.through || t.ny < WALKABLE_NORMAL || t.y0 > top + EPS || t.y1 <= result)) continue;
         if (mode === CEILING && (t.ny > -WALKABLE_NORMAL || t.y1 < bottom - EPS || t.y0 >= result)) continue;
         // The rock bank can be slid down, but must never count as a step up.
         const wallBottom = t.steepBank || strict && t.ny > STEEP_MIN && t.ny < WALKABLE_NORMAL ? feet : bottom;
@@ -411,11 +467,12 @@ function footprint(mode, x, z, radius, bottom, top, feet = bottom, strict = fals
 }
 
 export const meshGround = (x, z, radius, maxY) => footprint(GROUND, x, z, radius, -Infinity, maxY);
+export const meshFloor = (x, z, maxY) => footprint(GROUND, x, z, 0.001, -Infinity, maxY, -Infinity, true);
 export const meshCeiling = (x, z, radius, feet) => footprint(CEILING, x, z, radius, feet, Infinity);
 
 // Keep player feet below the B wall trim while leaving the doors, window and sill usable.
 export function bWallRoofLimit(x, z, radius) {
-  return x + radius > roofX0 && x - radius < roofX1 && z + radius > roofZ0 && z - radius < roofZ1
+  return DUST2 && x + radius > roofX0 && x - radius < roofX1 && z + radius > roofZ0 && z - radius < roofZ1
     ? roofFeet : Infinity;
 }
 

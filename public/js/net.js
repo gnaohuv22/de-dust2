@@ -1,6 +1,7 @@
 // Connections share one interface: send(msg), poll(dt) -> incoming messages, myId.
 import { Sim } from '../shared/sim.js';
 import { applyDelta } from '../shared/netcodec.js';
+import { MAP_ID } from '../shared/map-id.js';
 
 const STEP = 1 / 60;
 const FRAME_STEPS = 15;   // a frame of up to 0.25 s is simulated in full
@@ -60,7 +61,7 @@ export class LocalConnection extends OfflineConnection {
 // player's input and the steps now due; what they produce is there by the next frame, as soon as the in-page simulation shows it.
 let simWorker = null;
 function startSimWorker() {
-  const w = new Worker(new URL('./simworker.js', import.meta.url), { type: 'module' });
+  const w = new Worker(new URL('./simworker.js?map=' + MAP_ID, import.meta.url), { type: 'module' });
   const S = { w, match: 0, conn: null, waiting: null };
   S.up = new Promise((res, rej) => {
     w.onerror = (e) => { rej(new Error(e.message || 'the simulation worker did not load')); if (S.waiting) S.waiting(null); };
@@ -238,7 +239,7 @@ export class WsConnection {
         try { m = JSON.parse(e.data); } catch { return; }
         if (!m || typeof m !== 'object') return;
         if (m.t === 'welcome') {
-          this.myId = m.id;
+          this.myId = m.id; this.map = m.map || 'dust2';
           if (m.hz > 0) this.view.hz = m.hz;
           if (m.se > 0) this.view.snapDt = m.se / this.view.hz;
           resolve(); this.startPing();

@@ -1,9 +1,14 @@
 import * as THREE from 'three';
 import { SIZE, LEGACY_GROW as MK, geometryGroups, bounds } from '../shared/map-mesh.js';
-import { mapMaterials, skyImage } from './mapmaterials.js';
-import { buildProps } from './props.js';
 import { navNodes } from '../shared/map-nav.js';
-import { PLANT_ZONES } from '../shared/map.js';
+import { PLANT_ZONES, HERE } from '../shared/map.js';
+import { DUST2 } from '../shared/map-id.js';
+// (each map loads only its own textures)
+const [{ mapMaterials, skyImage: dustSky }, { buildProps }, baked] = DUST2 ? await Promise.all([import('./mapmaterials.js'), import('./props.js'), null]) : [{}, {}, await import('./mapbaked.js')];
+const skyImage = DUST2 ? dustSky : baked.skyImage;
+const SUN = DUST2 ? [50, 72, 35] : HERE.LOOK.sun;   // where the sun stands, seen from the middle of the map
+// what the shadows have to reach: all of Dust2, elsewhere the part with streets (the far houses need none)
+const SHADED = DUST2 ? bounds : HERE.LOOK.shaded;
 
 // The height of the ground in front of every wall corner: the plaster stops short of it (mapmaterials.js). The nearest walkable cell on the
 // side the wall faces, not above the corner; without one (outside the playable area) the wall's own foot.
@@ -72,11 +77,12 @@ export function toneMapping(renderer) {
 }
 
 export function buildWorld(scene, renderer) {
-  const look = mapMaterials(renderer), surface = buildMesh('surface', look.of), roof = buildMesh('roof', look.of), top = buildMesh('top', look.of);
-  scene.add(surface, roof, top);
-  const props = buildProps(scene, renderer);
+  const look = DUST2 ? mapMaterials(renderer) : baked.buildMap(scene, renderer);
+  const surface = DUST2 && buildMesh('surface', look.of), roof = DUST2 && buildMesh('roof', look.of), top = DUST2 && buildMesh('top', look.of);
+  if (DUST2) scene.add(surface, roof, top);
+  const props = DUST2 ? buildProps(scene, renderer) : [];
   toneMapping(renderer);
-  const SUN_DIR = new THREE.Vector3(50, 72, 35).normalize();   // must match the sun light below
+  const SUN_DIR = new THREE.Vector3(...SUN).normalize();   // must match the sun light below
 
   // sky dome: a photographed desert noon (square-root coded, down to 3 degrees under the horizon), turned so that its sun stands where
   // the light comes from, a little richer in blue, with the pale dust of the fog over the horizon and a sharp sun disc. (photo 0: a plain
@@ -114,7 +120,7 @@ void main() {
   // lights: warm ambient (sky + sun-bounce off the sand) keeps the shade golden-brown like Dust 2, not grey-blue
   scene.add(new THREE.HemisphereLight('#fff3dc', '#a89b81', 1.65));
   const sun = new THREE.DirectionalLight('#fff0d6', 2.3);
-  sun.position.set(SIZE / 2 + 50, 72, SIZE / 2 + 35);
+  sun.position.set(SIZE / 2 + SUN[0], SUN[1], SIZE / 2 + SUN[2]);
   sun.target.position.set(SIZE / 2, 0, SIZE / 2);
   sun.castShadow = true;
   // Fit the shadow frustum to the imported map's bounds.
@@ -123,7 +129,7 @@ void main() {
     sc.up.set(Math.cos(a), 0, Math.sin(a)); lc.up.copy(sc.up);   // (three aims the shadow camera with its own 'up', so both must match)
     lc.position.copy(sun.position); lc.lookAt(sun.target.position); lc.updateMatrixWorld(); lc.matrixWorldInverse.copy(lc.matrixWorld).invert();
     const lo = new THREE.Vector3(Infinity, Infinity, Infinity), hi = new THREE.Vector3(-Infinity, -Infinity, -Infinity), v = new THREE.Vector3();
-    for (const x of [bounds.min[0], bounds.max[0]]) for (const y of [bounds.min[1], bounds.max[1]]) for (const z of [bounds.min[2], bounds.max[2]]) { v.set(x, y, z).applyMatrix4(lc.matrixWorldInverse); lo.min(v); hi.max(v); }
+    for (const x of [SHADED.min[0], SHADED.max[0]]) for (const y of [SHADED.min[1], SHADED.max[1]]) for (const z of [SHADED.min[2], SHADED.max[2]]) { v.set(x, y, z).applyMatrix4(lc.matrixWorldInverse); lo.min(v); hi.max(v); }
     const m = 0.5;
     sc.left = lo.x - m; sc.right = hi.x + m; sc.bottom = lo.y - m; sc.top = hi.y + m; sc.near = Math.max(0.1, -hi.z - m); sc.far = -lo.z + m;
     sc.updateProjectionMatrix();
@@ -135,10 +141,10 @@ void main() {
   // Free the GPU memory (about 170 MB of textures): the match's canvas keeps its context, so nothing else would. Before renderer.dispose().
   const dispose = () => {
     look.dispose(); skyMap.dispose(); sky.material.dispose(); sun.dispose();
-    for (const mesh of [surface, roof, top, sky, ...props]) mesh.geometry.dispose();
+    for (const mesh of [surface, roof, top, sky, ...props]) if (mesh) mesh.geometry.dispose();
     for (const mesh of props) { mesh.material.map?.dispose(); mesh.material.userData.normalMap?.dispose(); mesh.material.normalMap?.dispose(); mesh.material.dispose(); mesh.dispose?.(); }
   };
-  return { sun, roof, top, dispose };
+  return { sun, roof: roof || look.roof || null, top: top || null, setBroken: look.setBroken || null, update: look.update || null, dispose };
 }
 
 const radarCache = new Map();
@@ -160,9 +166,9 @@ export function makeRadarCanvas(px = 3) {
   g.strokeStyle = 'rgba(255,90,70,0.65)';
   g.lineWidth = Math.max(1, px * 0.45 * MK);
   g.setLineDash([px * 0.8 * MK, px * 0.5 * MK]);
-  for (const [name, { x, z, radius }] of Object.entries(PLANT_ZONES)) {
+  for (const [name, { x, z, radius, hx, hz }] of Object.entries(PLANT_ZONES)) {
     g.beginPath();
-    g.arc(x * px, z * px, radius * px, 0, 2 * Math.PI);
+    if (hx) g.rect((x - hx) * px, (z - hz) * px, 2 * hx * px, 2 * hz * px); else g.arc(x * px, z * px, radius * px, 0, 2 * Math.PI);
     g.stroke();
     g.fillText(name, x * px, z * px);
   }

@@ -1,11 +1,17 @@
 // Shared gameplay metadata for the supplied OBJ. Physics uses the source triangles;
 // the metre grid is a view of the walkable surfaces for radar and bot queries.
-import { SIZE, STEP_HEIGHT, MAP_SCALE, LEGACY_GROW, fromLegacy, scaleMapPoint, floorLevels, meshGround, meshRayBlocked, meshRaycast } from './map-mesh.js';
+import { KINDS, SIZE, STEP_HEIGHT, MAP_SCALE, LEGACY_GROW, fromLegacy, scaleMapPoint, floorLevels, meshGround, meshRayBlocked, meshRaycast } from './map-mesh.js';
 import { MOVE } from './body.js';
 import { navNodes, nearestNode } from './map-nav.js';
-import { LINEUPS } from './lineups.js';
+import { LINEUPS as DUST2_LINEUPS } from './lineups.js';
+import { DUST2, MAP_ID } from './map-id.js';
 export { SIZE } from './map-mesh.js';
 export { findPath, distField, lineWalkable } from './map-nav.js';
+
+const OTHER = DUST2 ? null : await import(`./map-${MAP_ID}.js`);   // the same tables for another map
+export const HERE = OTHER;   // (its look and its menu views: LOOK, QUIET, AREAS)
+export const LINEUPS = DUST2 ? DUST2_LINEUPS : OTHER.LINEUPS;
+export const SETUPS = OTHER ? OTHER.SETUPS : null;   // (null: Dust2's own, setups.js)
 
 export const MAT = { WALL: 0, SAND: 1, TILE: 2, CRATE: 3 };
 export const H = new Float32Array(SIZE * SIZE);
@@ -14,7 +20,7 @@ export const WALK = new Uint8Array(SIZE * SIZE);
 export const DECK = new Map();
 export const JUMPS = [];
 
-const floorPalette = new Map([[5, MAT.TILE], [15, MAT.TILE], [25, MAT.TILE]]);
+const floorPalette = new Map(DUST2 ? [[5, MAT.TILE], [15, MAT.TILE], [25, MAT.TILE]] : [[KINDS.indexOf('stone'), MAT.TILE], [KINDS.indexOf('tile'), MAT.TILE]]);
 const index = (x, z) => Math.floor(z) * SIZE + Math.floor(x);
 const inBounds = (x, z) => x >= 0 && z >= 0 && x < SIZE && z < SIZE;
 const samples = Array.from({ length: SIZE * SIZE }, () => []);
@@ -36,7 +42,7 @@ export const inRect = (r, x, z) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z
 export function heightAt(x, z) {
   if (!inBounds(x, z)) return 0;
   const cell = index(x, z);
-  const levels = floorLevels(x, z).filter(level => level.material < 43);   // (streets and floors, not the roofs over them)
+  const levels = floorLevels(x, z).filter(level => DUST2 ? level.material < 43 : level.y < 12 && level.material !== KINDS.indexOf('roof'));   // (streets and floors, not the roofs over them)
   if (!WALK[cell]) return levels[0]?.y ?? 0;
   const ref = H[cell];
   let height = ref, best = Infinity;
@@ -54,8 +60,8 @@ export function standHeight(x, z, refY) {
 
 // Footstep surface under (x, z) at about height y: the walkable face closest to y, by its texture
 // ('tile' = the paved floors, 'wood' = crates / planks / doors, 'metal' = the army crates, barrels and cars, else 'sand').
-const WOOD_MATS = new Set([2, 7, 9, 12, 17, 23, 26, 28, 29, 30]), METAL_MATS = new Set([20, 21, 31, 40, 41]);   // (40, 41: barrels and cars, props.js)
-const SAND_MATS = new Set([6, 22, 42]);
+const WOOD_MATS = new Set(DUST2 ? [2, 7, 9, 12, 17, 23, 26, 28, 29, 30] : [KINDS.indexOf('wood')]), METAL_MATS = new Set(DUST2 ? [20, 21, 31, 40, 41] : [KINDS.indexOf('metal')]);   // (40, 41: barrels and cars, props.js)
+const SAND_MATS = new Set(DUST2 ? [6, 22, 42] : [KINDS.indexOf('sand')]);
 // what a wall face sounds like when something hits it
 export const wallSurface = (material) => METAL_MATS.has(material) ? 'metal' : WOOD_MATS.has(material) ? 'wood' : SAND_MATS.has(material) ? 'sand' : 'stone';
 export function floorSurfaceAt(x, z, y) {
@@ -86,7 +92,7 @@ export function scaleMapRect(x0, z0, x1, z1) {
   return { x0: left, z0: north, x1: right, z1: south };
 }
 
-export const SITES = {
+export const SITES = OTHER ? OTHER.SITES : {
   A: { ...scaleMapRect(65.4, 12.8, 73.2, 23.25), minY: 3.35 * MAP_SCALE, maxY: 4.25 * MAP_SCALE },
   B: { ...scaleMapRect(15.45, 12.55, 25.95, 26.9), minY: 2 * MAP_SCALE, maxY: 3.2 * MAP_SCALE },
 };
@@ -95,11 +101,13 @@ export const SITES = {
 export const PLANT_HEIGHT_TOLERANCE = 0.22;
 const PLANT_RADIUS = 1.8 * LEGACY_GROW;
 const plantZone = (x, y, z) => { const [px, pz] = fromLegacy(x, z); return { x: px, y: y * LEGACY_GROW, z: pz, radius: PLANT_RADIUS }; };
-export const PLANT_ZONES = { A: plantZone(73.9072, 3.9424, 25.2608), B: plantZone(25.2256, 2.2528, 20.3) };
+// (Dust2: circles round the marks; elsewhere boxes, half sides hx and hz)
+const plantBox = (s) => { const x = (s.x0 + s.x1) / 2, z = (s.z0 + s.z1) / 2, hx = (s.x1 - s.x0) / 2, hz = (s.z1 - s.z0) / 2; return { x, y: s.floor ?? meshGround(x, z, 0.1, s.y1 + 0.5), z, hx, hz, radius: Math.min(hx, hz) }; };
+export const PLANT_ZONES = OTHER ? { A: plantBox(SITES.A), B: plantBox(SITES.B) } : { A: plantZone(73.9072, 3.9424, 25.2608), B: plantZone(25.2256, 2.2528, 20.3) };
 const plantZones = Object.entries(PLANT_ZONES);
 const withinPlantZone = (zone, x, y, z, margin = 0) =>
   Math.abs(y - zone.y) <= PLANT_HEIGHT_TOLERANCE &&
-  (x - zone.x) ** 2 + (z - zone.z) ** 2 <= (zone.radius - margin) ** 2;
+  (zone.hx ? Math.abs(x - zone.x) <= zone.hx - margin && Math.abs(z - zone.z) <= zone.hz - margin : (x - zone.x) ** 2 + (z - zone.z) ** 2 <= (zone.radius - margin) ** 2);
 
 export const SITE_LABEL = Object.fromEntries(plantZones.map(([site, { x, z }]) => [site, [x, z]]));
 export const siteAt = (x, y, z) => plantZones.find(([, zone]) => withinPlantZone(zone, x, y, z))?.[0] ?? null;
@@ -108,19 +116,19 @@ export const siteAt = (x, y, z) => plantZones.find(([, zone]) => withinPlantZone
 export const PLANT_SPOTS = Object.fromEntries(plantZones.map(([site, zone]) =>
   [site, navNodes.filter(({ x, y, z }) => withinPlantZone(zone, x, y, z, 0.45))]));
 
-export const BUYZONES = {
+export const BUYZONES = OTHER ? OTHER.BUYZONES : {
   T: scaleMapRect(34, 72.25, 54, 77.6),
   CT: [scaleMapRect(45.8, 22, 56.6, 28.7)],
 };
 export const inBuyZone = (team, x, z) => [].concat(BUYZONES[team] || []).some(rect => inRect(rect, x, z));
-export const SPAWN_LOOK = { T: scaleMapPoint(37, 74.1), CT: scaleMapPoint(43, 27.35) };
+export const SPAWN_LOOK = OTHER ? OTHER.SPAWN_LOOK : { T: scaleMapPoint(37, 74.1), CT: scaleMapPoint(43, 27.35) };
 const spawnSeeds = {
   T: [[42.25, 74.25], [44.25, 74.25], [46.25, 74.25], [48.25, 74.25], [50.25, 74.25],
     [41.25, 76.25], [43.25, 76.25], [45.25, 76.25], [47.25, 76.25], [49.25, 76.25]],
   CT: [[46.75, 26.75], [48.75, 26.75], [50.75, 26.75], [52.75, 26.75], [54.75, 26.75],
     [47.75, 27.75], [49.75, 27.75], [51.75, 27.75], [53.75, 27.75], [55.75, 27.75]],
 };
-export const SPAWNS = Object.fromEntries(Object.entries(spawnSeeds).map(([team, points]) => [
+export const SPAWNS = OTHER ? Object.fromEntries(Object.entries(OTHER.SPAWNS).map(([team, points]) => [team, points.map(([x, y, z]) => { const n = nearestNode(x, z, 2, y - 1); return [n.x, n.z]; })])) : Object.fromEntries(Object.entries(spawnSeeds).map(([team, points]) => [
   team, points.map(([x, z]) => {
     const node = nearestNode(...scaleMapPoint(x, z), 2, team === 'CT' ? 0 : undefined);
     if (!node) throw new Error(`Invalid ${team} spawn at ${x}, ${z}`);
@@ -188,15 +196,15 @@ function translateTactics(value, key) {
   return value;
 }
 
-const calloutLocations = landmarks.map(([name, , , x, z]) => [name, ...scaleMapPoint(x, z)]);
+const calloutLocations = OTHER ? OTHER.CALLOUTS : landmarks.map(([name, , , x, z]) => [name, ...scaleMapPoint(x, z)]);
 export const CALLOUTS = calloutLocations.filter(([name], i, all) => all.findIndex(row => row[0] === name) === i);
 const [shortX, shortZ] = scaleMapPoint(53, 33);
 export function calloutAt(x, z, y) {
-  const deck = DECK.get(index(x, z));
+  const deck = DUST2 ? DECK.get(index(x, z)) : undefined;
   if (deck !== undefined && Math.abs(deck - y) < 0.55 && x >= shortX && z <= shortZ) return 'A Short';
   let label = '', best = Infinity;
-  for (const [name, cx, cz] of calloutLocations) {
-    const distance = (x - cx) ** 2 + (z - cz) ** 2;
+  for (const [name, cx, cz, cy] of calloutLocations) {
+    const distance = (x - cx) ** 2 + (z - cz) ** 2 + (cy !== undefined && Math.abs(cy - y) > 2 ? 900 : 0);
     if (distance < best) { label = name; best = distance; }
   }
   return label;
@@ -572,8 +580,8 @@ referenceTactics.laneHolds = {
   ],
 };
 
-export const SPOTS = translateTactics(referenceSpots);
-export const TACTICS = translateTactics(referenceTactics);
+export const SPOTS = OTHER ? OTHER.SPOTS : translateTactics(referenceSpots);
+export const TACTICS = OTHER ? OTHER.TACTICS : translateTactics(referenceTactics);
 // regenerated grenade lineup cells (tools/gen-lineups.mjs, map coordinates: not translated) replace the baked ones
 if (!globalThis.__NO_LINEUPS) {
   for (const e of TACTICS.entries) Object.assign(e, LINEUPS.entries[e.name] || {});
@@ -582,6 +590,7 @@ if (!globalThis.__NO_LINEUPS) {
 }
 // Points below were measured on the loaded map (legacy scale, map-mesh.js): post = a place to stand (the closest nav node),
 // fromLegacy = a point to look at.
+if (DUST2) {
 const post = (x, z) => {
   const p = fromLegacy(x, z), node = nearestNode(...p, 1.5);
   return node ? [node.x, node.z] : p;
@@ -647,5 +656,6 @@ TACTICS.pistolMid.T.hold[0] = post(48.87, 57.18);
 TACTICS.pistolMid.T.hold[2] = post(48.52, 55.8);
 TACTICS.zones = referenceTactics.zones.map(([name, x0, z0, x1, z1, weights]) =>
   [name, ...translateRect(x0, z0, x1, z1), weights]);
+}
 export const REGIONS = TACTICS.zones.map(([name, x0, z0, x1, z1]) => ({ kind: 'floor', name, x0, z0, x1, z1 }));
 export const regionsAt = (x, z) => REGIONS.filter(rect => inRect(rect, x, z));
