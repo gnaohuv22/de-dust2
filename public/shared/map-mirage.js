@@ -157,12 +157,12 @@ export const TACTICS = {
     A: [
       { name: 'ramp', edge: [84, 89], pts: [[84, 89], [88, 88], [93, 88]], tIn: 1, ctIn: 0.35 },
       { name: 'palace', edge: [83.5, 99], pts: [[83.5, 99], [85.5, 101], [85.5, 105]], tIn: 0.8, ctIn: 0.15 },
-      { name: 'short', edge: [66.5, 88], pts: [[66.5, 88], [67, 84], [67.5, 80]], tIn: 0.6, ctIn: 1 },
+      { name: 'short', way: 'connector', edge: [66.5, 88], pts: [[66.5, 88], [67, 84], [67.5, 80]], tIn: 0.6, ctIn: 1 },
       { name: 'ticket', edge: [62.5, 107], pts: [[62.5, 107], [59, 107], [56, 107]], tIn: 0, ctIn: 1 },
     ],
     B: [
-      { name: 'tunnel', edge: [32.5, 31], pts: [[32.5, 31], [33, 29.5], [38, 29]], tIn: 1, ctIn: 0.25 },
-      { name: 'arch', edge: [46, 43], pts: [[46, 43], [51, 43], [57, 43]], tIn: 0.8, ctIn: 0.7 },
+      { name: 'tunnel', way: 'apps', edge: [32.5, 31], pts: [[32.5, 31], [33, 29.5], [38, 29]], tIn: 1, ctIn: 0.25 },
+      { name: 'arch', way: 'catwalk', edge: [46, 43], pts: [[46, 43], [51, 43], [57, 43]], tIn: 0.8, ctIn: 0.7 },
       { name: 'market', edge: [25.5, 53.5], pts: [[25.5, 53.5], [25.2, 57], [27, 61]], tIn: 0, ctIn: 1 },
     ],
   },
@@ -252,6 +252,10 @@ export const TACTICS = {
     A: [{ name: 'Ticket', grp: 'S', via: cells([56, 107]) }, { name: 'Jungle', grp: 'N', via: cells([58, 83]) }],
     B: [{ name: 'Market', grp: 'S', via: cells([28, 62]) }, { name: 'Short', grp: 'E', via: cells([67.5, 72], [64, 54], [55, 43]) }],
   },
+  // where CTs wait for each other outside a site the Ts are on, hidden from it (bot.js joinEval): A the Ticket Booth and Jungle, B the Market
+  joinAt: { A: cells([58.25, 105.25], [54.75, 104.75], [59.25, 86.25], [56.75, 84.75], [54.75, 84.75], [52.75, 104.75], [52.75, 83.75]), B: cells([27.75, 60.75], [29.75, 60.75], [27.75, 62.25], [31.75, 60.75], [33.25, 63.75], [36.25, 63.25]) },
+  // the last guard of a quiet site: at its door towards the other one (bot.js shallowEval)
+  shallow: { A: hold(62, 84, [[67.5, 82], [66.5, 88]]), B: hold(26, 60, [[25.4, 54]]) },
   // in and out of the lane at the Window: far back in line with it, beside it, and the steps from there into view
   midGap: { deep: cells([54.25, 66.25], [54.75, 66.3]), hide: cells([53, 67.5], [53, 69]), look: cells([54.5, 66.2], [54.25, 66]), watch: [MID, TOP] },
 };

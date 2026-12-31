@@ -161,7 +161,7 @@ export const TACTICS = {
     ],
     B: [
       { name: 'banana', edge: [79, 42], pts: [[79, 42], [80, 46], [80, 51]], tIn: 1, ctIn: 0.1 },
-      { name: 'road', edge: [81, 38], pts: [[81, 38], [86, 38], [91, 37]], tIn: 0.1, ctIn: 1 },
+      { name: 'road', way: 'ct', edge: [81, 38], pts: [[81, 38], [86, 38], [91, 37]], tIn: 0.1, ctIn: 1 },
       { name: 'ruins', edge: [77, 19], pts: [[77, 19], [81, 19.5], [84, 21]], tIn: 0, ctIn: 0.6 },
     ],
   },
@@ -250,6 +250,10 @@ export const TACTICS = {
     A: [{ name: 'Library', grp: 'N', via: cells([122, 71], [120.5, 78.5]) }, { name: 'Short', grp: 'W', via: cells([106, 74], [96.5, 84], [97, 104]) }],
     B: [{ name: 'Road', grp: 'E', via: cells([96, 35]) }, { name: 'Ruins', grp: 'N', via: cells([91, 29], [84, 21]) }],
   },
+  // where CTs wait for each other outside a site the Ts are on, hidden from it (bot.js joinEval): A the Library and Arch, B the road and Ruins
+  joinAt: { A: cells([123.25, 78.75], [124.75, 79.25], [123.25, 75.25], [125.25, 76.25], [106.25, 73.75], [105.75, 72.25], [106.75, 72.25]), B: cells([89.25, 34.25], [92.25, 33.75], [90.25, 32.25], [82.75, 19.75], [84.75, 22.25], [84.75, 19.75], [82.75, 21.75]) },
+  // the last guard of a quiet site: at its door towards the other one (bot.js shallowEval)
+  shallow: { A: hold(107, 77, [ARCHL, [117, 79]]), B: hold(91, 37.5, [EXIT]) },
   // the look down Long from Arch: beside the lane, and the steps from there into view
   midGap: { deep: cells([118, 77.5], [120, 78]), hide: cells([106.8, 72.5], [105.5, 73.5], [106.5, 74]), look: cells([106, 77], [107, 76.8]), watch: [ARCHL, [96.5, 81]] },
 };
