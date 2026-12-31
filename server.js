@@ -1,6 +1,6 @@
 // LAN server: serves the game (static files) and runs the authoritative simulation.
 // Zero dependencies – includes a minimal WebSocket implementation (RFC 6455).
-//   node server.js [--port 5858] [--quota 5] [--difficulty beginner|easy|normal|hard|expert] [--rounds 16] [--priority normal] [--stats]
+//   node server.js [--port 5858] [--quota 5] [--difficulty beginner|easy|normal|hard|expert|ultra] [--rounds 16] [--priority normal] [--stats]
 //                  [--maxrewind 200] [--lagcomp-debug] [--map dust2|mirage]
 import http from 'node:http';
 import fs from 'node:fs';

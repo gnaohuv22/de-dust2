@@ -20,6 +20,22 @@ cert.pem
 # local Claude Code settings (machine-specific)
 .claude/settings.local.json
 
+# game files that are not ours to pass on: maps (Mirage, Inferno), what they were made from, raw rips and downloads
+/public/assets/mirage/
+/public/assets/inferno/
+/tools/*-src/
+*.vpk
+*.bsp
+*.wad
+*.vmdl_c
+*.vtex_c
+*.vmat_c
+*.fbx
+*.blend
+*.blend1
+*.rar
+*.7z
+
 # OS / editor
 .DS_Store
 Thumbs.db

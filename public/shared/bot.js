@@ -63,6 +63,8 @@ const SKILLS = {
     ...HARD_PACE, post: true, gap: [2, 4], go: 0.5, peekRate: 2.2, jumpPeek: 0.3, probe: 0.55, probeCd: [4, 8], sret: 1, srelo: 0.75, rail: 0.95, dgGate: 1.8, wsw: [4.5 * MOVE, 6.5 * MOVE] },
 };
 const coopOn = (sk, part) => sk.coop === true || (!!sk.coop && sk.coop.includes(part));
+// Ultra Instinct: Expert that also shoots sooner (freshFight and stopFirst below; both are off in Deathmatch, where it plays like Expert)
+SKILLS.ultra = { ...SKILLS.expert, freshFight: true, stopFirst: true };
 export const DIFFICULTIES = Object.keys(SKILLS);
 const SETUPS = MAP_SETUPS || DUST2_SETUPS;
 const NADE_OF = { smoke: 'smokegrenade', fire: 'molotov', flash: 'flashbang', he: 'hegrenade' };   // (what a T throws for a lineup's kind)
@@ -288,12 +290,12 @@ export const BOT_TUNING = { kitPlan: true, kitFetch: true, rushPlays: true, fall
   ctGuard: true, readRot: true, sniper: true, sniperPlay: true, lastAwp: true, ppSwing: true, ppProbe: true, ppView: true, awpMid: true, ppRim: true, duelDisc: true, shop: true, noFamas: true,
   // ctTradeR: before the plant a CT (Normal and up) leaves his place for a fallen / fighting mate only within this many metres; further off he keeps the angle and lets the Ts come (a third of the CTs died on that walk)
   ctTradeR: 22,
-  // gunplay (Normal and up, both teams): freshFight = a fight never opens with the burst pause of shots that are not its own: the first look at an enemy each round took the last shot of the round before for a new
+  // gunplay (both teams; holdTrack from Normal up, the other two only on Ultra Instinct, sk.freshFight / sk.stopFirst): freshFight = a fight never opens with the burst pause of shots that are not its own: the first look at an enemy each round took the last shot of the round before for a new
   //   one and held the fire back for 0.2-0.65 s, which cost whoever was ready first, the one holding the angle (duel lab, a holder against one T coming in: 41% -> 46% won on Hard, 31% -> 46% on Expert)
   // stopFirst = with a rifle the first shot of a fight comes from a stand, the strafing starts after it; holdTrack = who stands still on an angle follows a target crossing his view (sk.trk: the share of its
   //   motion he keeps up with; the aim used to trail a runner by half a metre, while a man on an angle is an easy target)
-  // (freshFight and stopFirst are off: with them Hard kills a player who stands still 0.78 s after seeing him instead of 1.07 s, Expert 0.57 s instead of 0.97 s: too hard to play against)
-  freshFight: false, stopFirst: false, holdTrack: true,
+  // (why only there: with both, Hard kills a player who stands still 0.78 s after seeing him instead of 1.07 s, Expert 0.57 s instead of 0.97 s)
+  freshFight: true, stopFirst: true, holdTrack: true,
   // CT team defence (Normal and up; bots-only rules unless noted). Each flag was measured on its own: 5v5 bench matches with every flag switched on or off at random, the effect on the T win rate in brackets
   // ctJoin = before the plant nobody walks alone into a site the team knows two or more Ts on (half of the CTs that died before the plant did just that): who is outside waits at a covered cell
   //   (JOIN_AT), throws what he has at the Ts known there, and they go in together behind a flash (TeamBrain.joinEval, Bot.joinGoal)
@@ -9032,7 +9034,7 @@ export class Bot {
         const W = WEAPONS[sim.curWeaponId(p)];
         this.aimHead = Math.random() < (W.type !== 'sniper' ? this.sk.head : sim.curWeaponId(p) === 'ssg08' ? this.sk.scoutHead || 0 : 0);   // (a Scout body shot on armour does not kill)
         this.burstLeft = 0;
-        if (BOT_TUNING.freshFight && adv(this.sk) && !sim.dm()) { this.lastShotSeen = p.lastShot; if (t - p.lastShot > 0.15) this.burstPauseUntil = 0; }
+        if (BOT_TUNING.freshFight && this.sk.freshFight && !sim.dm()) { this.lastShotSeen = p.lastShot; if (t - p.lastShot > 0.15) this.burstPauseUntil = 0; }
         // a player holding an angle stays put (and crouches at range); movers strafe
         this.strafes = Math.random() < this.sk.strafe * (this.holding ? (this.ppSpot && sim.bomb ? 0 : 0.35) : 1);
       }
@@ -9225,7 +9227,7 @@ export class Bot {
     // movement: stand still to shoot rifles, strafe between bursts
     const shooting = firing || t - p.lastShot < 0.12;
     // (a Deagle holder strafes only between shots, and not once the cone is nearly closed for a head shot: it stops for the tap)
-    const stand = BOT_TUNING.stopFirst && adv(sk) && !sim.dm() && ranged && p.lastShot < this.seenAt && t - this.seenAt < this.reactT + 0.6;
+    const stand = BOT_TUNING.stopFirst && sk.stopFirst && !sim.dm() && ranged && p.lastShot < this.seenAt && t - this.seenAt < this.reactT + 0.6;
     if (this.strafes && !stand && !legMode && (dgf ? !shooting && (!dgHead || p.shotInacc > dgLim * 1.8) : (!shooting || W.type === 'pistol' || W.type === 'smg'))) {
       if (t > this.strafeUntil) { this.strafeDir = -this.strafeDir; this.strafeUntil = t + rnd(0.25, 0.7); }
       this.wish = { x: Math.cos(p.yaw) * this.strafeDir, z: -Math.sin(p.yaw) * this.strafeDir, speed: moveSpeed(W, c.scoped), jump: false };

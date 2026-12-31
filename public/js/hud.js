@@ -766,7 +766,7 @@ export class Hud {
       `<div class="sbTop"><span class="sCT">${snap.score.CT}</span><div class="mid"><div class="clk">${clock}</div>` +
       `<div class="rd">${roundLabel(snap)}${phase ? ' · ' + phase : ''}</div></div><span class="sT">${snap.score.T}</span></div>` +
       (this.lab ? '' : roundHistory(snap, order)) + team(order[0]) + team(order[1]) +
-      `<div class="sbFoot">${MAPS[MAP_ID].file}${this.lab ? '' : ` · bots ${snap.cfg.quota}/team · ${esc(snap.cfg.difficulty)}`}</div>`);
+      `<div class="sbFoot">${MAPS[MAP_ID].file}${this.lab ? '' : ` · bots ${snap.cfg.quota}/team · ${esc(snap.cfg.difficulty === 'ultra' ? 'ultra instinct' : snap.cfg.difficulty)}`}</div>`);
   }
 
   // Deathmatch leaderboard (Tab, and the whole time after the match): one list for everybody, the phases of the match on a
