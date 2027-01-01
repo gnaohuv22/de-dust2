@@ -320,6 +320,7 @@ export class Game {
     on(window, 'wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false, capture: true });
     // this.keys: what the fingers hold down, menu or not (updateLocal asks for no open menu). Windows repeats only the key pressed last, so a held
     // key that was forgotten (menu opened, pointer lock lost) stayed dead until pressed again: A of Ctrl + A, say. Only a lost window forgets them.
+    // Never conclude from e.ctrlKey / e.shiftKey that Ctrl or Shift is up: locking the keyboard (holdKeys) makes the browser forget that they are held.
     const first = (e) => {   // (called by the listener at the top of index.html)
       const typing = e.target.matches?.('input[type=number], input[type=text]');
       if (e.type === 'keyup') { this.keys.delete(e.code); if (e.key === 'Meta') this.keys.clear(); }   // (macOS sends no keyup of a letter while Cmd is down)
@@ -327,7 +328,6 @@ export class Game {
         if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || !typing)) e.preventDefault();
         if (!typing) { if (e.code) this.keys.add(e.code); else this.typingTool(e); }
       }
-      this.syncModifiers(e);
     };
     window.keysFirst = first;
     (this.unbind ||= []).push(() => { if (window.keysFirst === first) window.keysFirst = null; });
@@ -379,12 +379,6 @@ export class Game {
     const order = [1, 2, 3, 4, 5].filter(s => this.hasSlot(s));
     const i = order.indexOf(this.slot);
     this.setSlot(order[(i + dir + order.length) % order.length]);
-  }
-  // a Ctrl or Shift whose keyup never came: every key event tells whether one is down. Never ask a mouse event: a click may come without
-  // the Ctrl that is held, and the first shot of a crouched walk stood the player up
-  syncModifiers(e) {
-    if (!e.ctrlKey) { this.keys.delete('ControlLeft'); this.keys.delete('ControlRight'); }
-    if (!e.shiftKey) { this.keys.delete('ShiftLeft'); this.keys.delete('ShiftRight'); }
   }
   // letters typed by a program instead of the keyboard: a Vietnamese input tool (UniKey) takes W A S D away and sends these, and its usual switch is Ctrl + Shift
   typingTool(e) {
@@ -470,6 +464,7 @@ export class Game {
       return;
     }
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});   // (needs a click or a key)
+    if (this.held && document.fullscreenElement) return;   // (locked already. Every shot comes by here, and locking again clears the browser's Ctrl and Shift)
     this.held = true;
     kb.lock(HELD_KEYS).catch(() => {});
   }
