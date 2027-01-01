@@ -5252,7 +5252,7 @@ export class Bot {
     this.pf = null; this.nextPred = 0; this.nextPre = 0; this.pfTried = new Map(); this.preAt = new Map(); this.preMiss = new Set(); this.pfWatch = null;
     this.movedAt = -9; this.lookNow = null; this.dmgBy = 0; this.bold = Math.random();
     // lane holding (CT micro-adjusts / angle checks) and post-plant spots (T)
-    this.nextRefund = 0; this.refundFor = null;   // buy-time refunds for a better gun on the floor
+    this.nextRefund = 0; this.refundFor = null; this.gearGun = null;   // buy-time refunds for a better gun on the floor
     this.leakFix = null; this.leakAt = 0; this.thrAt = 0; this.nudges = new Map(); this.ppFor = null; this.plantBad = null; this.plantChk = false; this.plantRepicks = 0; this.plantGateAt = 0; this.chk = null; this.nextChk = 0; this.micro = null; this.microAt = 0; this.ppSpot = null; this.ppAt = 0; this.ppRepo = 0; this.ppFarBan = 0; this.ppBan = new Set(); this.crouchHold = false; this.ppMoves = 0; this.ppKill = -9; this.ppSpray = null; this.ppContest = 0;
     this.rushFlash = false; this.grpWait = null; this.grpWaitAt = 0; this.ecoKey = null; this.ecoAt = 0; this.ecoDone = null;   // eco / pistol group plays
     this.xw = null; this.fbDelay = rnd(PC.fb[0], PC.fb[1]);   // CT: the Mid crossing decision (midCross); how long a defender stays on a lost site
@@ -6077,9 +6077,10 @@ export class Bot {
           // the gift is on the floor but not picked up yet (pickups run after think): wait a tick
           if (sim.drops.some(d => d.forId === p.id)) wait = true;
         }
-        if (!wait) { this.bought = true; if (sim.dm()) this.dmBuy(); else this.buy(); }
+        if (!wait) { this.bought = true; if (sim.dm()) this.dmBuy(); else this.buy(); this.gearGun = p.inv[1]; }
       }
       if (this.bought && BOT_TUNING.dropRefund) this.refundCheck();
+      if (this.bought) this.regearCheck();
       this.kitRefund();
       this.pickWeapon();
       return this.wish;
@@ -6088,6 +6089,7 @@ export class Bot {
     if (BOT_TUNING.idleT && p.team === 'T' && !sim.dm()) this.idleWatch();
     if (BOT_TUNING.awpShift && this.sk.tac >= 1) this.awpWatch();
     if (BOT_TUNING.dropRefund && sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime + 0.5) this.refundCheck();
+    if (sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime) this.regearCheck();
     if (sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime) this.kitRefund();
     if (BOT_TUNING.econ && this.sk.tac >= 1 && sim.phase === 'live' && t < sim.liveStart + sim.cfg.buyTime && t >= (this.nextLateGift || 0)) this.lateGift();
     if (this.saveKind === 'pre' && this.saveDec && this.saveDec.key.split(':')[0] !== this.team.members(false).length + 'v' + this.team.aliveEnemies()) { this.saving = false; this.saveKind = null; this.saveDec = null; this.sh = null; }   // a kill changed the numbers: re-decide
@@ -8794,11 +8796,51 @@ export class Bot {
     if (!armed && p.money >= (ot ? 300 : 900) && basicPistol() && (ot || (mode === 'force' ? Math.random() < 0.6 : plan.deagleBy === p.id))) { const got = first(!ot && this.wantFive(plan) && Math.random() < 0.5 ? ['fiveseven', 'deagle', 'p250'] : ['deagle', T ? 'tec9' : 'fiveseven', 'p250']); if (got === 'fiveseven') bump('buy2.' + (ot ? 'ot' : mode) + '.fiveseven'); if (got === 'deagle') bump('deagle.bought.' + (ot ? 'ot' : mode)); if (got && ot) bump('ot.poorPistol'); }
     // utility with whatever is left; CTs value smokes and incendiaries for holding chokes
     if (armed || ot) {
-      const order = T ? [['smokegrenade', 0.7], ['flashbang', 0.8], ['molotov', 0.55], ['hegrenade', 0.55], ['flashbang', 0.4]]
-        : blk ? [['incgrenade', 1], ['smokegrenade', 0.85], ['flashbang', 0.8], ['hegrenade', 0.5]]
-          : [['smokegrenade', 0.8], ['incgrenade', 0.75], ['flashbang', 0.8], ['hegrenade', 0.5], ['flashbang', 0.35]];
-      for (const [id, pr] of plan.sp ? this.smartUtil(plan, order) : order) if (p.money >= price(id) && Math.random() < pr) get(id);
+      for (const [id, pr] of this.utilOrder(plan)) if (p.money >= price(id) && Math.random() < pr) get(id);
     } else if (p.money >= 300 && Math.random() < 0.3) get('hegrenade');
+  }
+
+  // grenades with what is left: [item, chance] in buying order
+  utilOrder(plan) {
+    const p = this.p, order = p.team === 'T' ? [['smokegrenade', 0.7], ['flashbang', 0.8], ['molotov', 0.55], ['hegrenade', 0.55], ['flashbang', 0.4]]
+      : plan.blocker === p.id ? [['incgrenade', 1], ['smokegrenade', 0.85], ['flashbang', 0.8], ['hegrenade', 0.5]]
+        : [['smokegrenade', 0.8], ['incgrenade', 0.75], ['flashbang', 0.8], ['hegrenade', 0.5], ['flashbang', 0.35]];
+    return plan.sp ? this.smartUtil(plan, order) : order;
+  }
+  // A primary a human threw down (sim.humanGuns), picked up after our own buy: the money kept for a gun, or spent on a pistol instead of one, now goes into armour, a kit and grenades.
+  // (humans drop later than the bots, whose gifts are waited for before buying; a gun bought this round for which the gift is better was refunded by refundCheck)
+  regearCheck() {
+    const p = this.p, sim = this.sim, g = p.inv[1];
+    if (!g || g === this.gearGun || sim.dm()) return;
+    if (!sim.humanGuns.has(g)) { this.gearGun = g; return; }
+    if (!sim.canBuy(p)) return;
+    this.gearGun = g;
+    this.regear();
+  }
+  regear() {
+    const p = this.p, sim = this.sim, T = p.team === 'T', plan = this.team.buyPlan();
+    const get = (id) => !(id === 'defuser' && BOT_TUNING.kitPlan && this.team.kitCount() >= KIT_MAX) && sim.buy(p, id);
+    const last = sim.ot > 0 || sim.lastRoundOfHalf() || sim.matchPoint('T') || sim.matchPoint('CT');
+    const saving = !last && p.money < 5600 && (plan.mode === 'eco' || plan.mode === 'half');
+    // armour first, on an eco too (as with a gun saved from the last round); a pistol bought this round goes back when it pays for it
+    const armour = () => {
+      const want = !plan.sp || this.wantHelmet(plan) ? 'helmet' : 'kevlar';
+      if (want === 'helmet' && !(p.helmet && p.armor >= 100) && get('helmet')) return true;
+      return p.armor >= 100 || get('kevlar');
+    };
+    if (!armour()) {
+      const b = (p.bought || []).find(x => WEAPONS[x.item] && WEAPONS[x.item].slot === 2 && x.ws === p.inv[2]);
+      if (b && p.money + b.cost >= EQUIPMENT.kevlar.price && sim.sell(p, b.item)) { bump('regear.pistolBack'); armour(); }
+    }
+    if (!T && !p.defuser && p.money >= EQUIPMENT.defuser.price) get('defuser');
+    // on an eco only what the next full buy does not need, but one grenade to go with the gun; else the usual list, less what he already carries
+    const spare = () => saving ? p.money + sim.lossPay(p.team) - (T ? 3900 : 4100) : p.money, seen = {};
+    for (const [id, pr] of this.utilOrder(plan)) {
+      seen[id] = (seen[id] || 0) + 1;
+      if ((p.nades[id] || 0) < seen[id] && spare() >= WEAPONS[id].price && Math.random() < pr) get(id);
+    }
+    if (saving && !sim.nadeCount(p) && Math.random() < 0.6) get(T ? 'flashbang' : 'smokegrenade');
+    bump('regear.' + plan.mode);
   }
 
   // the AWP for the team's sniper: ours from the last round (then a rifle for us), or a new one we can well afford
@@ -8833,6 +8875,8 @@ export class Bot {
     if (mode === 'full') { if (!p.helmet) get('helmet', EQUIPMENT.helmet.price); get('hegrenade', 300); if (p.team === 'CT' && this.team.kitCount() < KIT_MAX) get('defuser', 400); }
     return true;
   }
+  // a CT against probable armour (enemy on a full buy or a force): the Five-SeveN goes through Kevlar and helmet, the Dual Berettas do not
+  wantFive(plan) { return this.p.team === 'CT' && !!plan.sp && (plan.sp.foe.kind === 'full' || plan.sp.foe.kind === 'force'); }
   // buySmart, eco: only money that the next full buy does not need (what is left + the next loss bonus still pays rifle, Kevlar and a smoke), best use first: Dual Berettas to fight up close,
   // Kevlar, a flash
   smartEco(plan, get, first) {
@@ -8840,6 +8884,7 @@ export class Bot {
     const next = sim.lossPay(p.team), spare = () => last ? p.money : p.money + next - (T ? 3900 : 4100);
     const basic = !p.inv[2] || p.inv[2].id === (T ? 'glock' : 'usp');
     if (basic && spare() >= 700 && (plan.deagleBy === p.id || Math.random() < 0.6) && get('deagle')) bump('deagle.bought.eco');
+    else if (basic && spare() >= 500 && this.wantFive(plan) && get('fiveseven')) bump('buy2.eco.fiveseven');
     else if (basic && spare() >= 300 && get('elite')) bump('buy2.eco.elite');
     if (spare() >= 650 && p.armor < 70 && get('kevlar')) bump('buy2.eco.kevlar');
     if (spare() >= 200 && get('flashbang')) bump('buy2.eco.flash');
@@ -8875,8 +8920,6 @@ export class Bot {
 
   // run 4 (econ): in the buy window of the first seconds, a bot with a lot of spare money buys a rifle for a teammate (bot or human) within 10 m who is still without a
   // primary and cannot afford one (the freeze-time gift plan missed him: a failed buy, a swap, a gun lost early); never on an eco, never for an AWPer's money
-  // a CT against probable armour (enemy on a full buy or a force): the Five-SeveN goes through Kevlar and helmet, the Dual Berettas do not
-  wantFive(plan) { return this.p.team === 'CT' && !!plan.sp && (plan.sp.foe.kind === 'full' || plan.sp.foe.kind === 'force'); }
   lateGift() {
     const p = this.p, sim = this.sim, t = sim.time, T = p.team === 'T';
     this.nextLateGift = t + 1.5;
@@ -8884,7 +8927,6 @@ export class Bot {
     if (plan.mode === 'eco' || plan.mode === 'pistol' || plan.mode === 'half' || !sim.canBuy(p)) return;
     const id = T ? 'ak47' : plan.sp ? 'm4a1s' : 'm4a4', W = WEAPONS[id];
     if (p.money < W.price + 2000 || (!p.inv[1] && p.money < W.price + 5200)) return;
-    else if (basic && spare() >= 500 && this.wantFive(plan) && get('fiveseven')) bump('buy2.eco.fiveseven');
     for (const q of sim.players.values()) {
       if (q === p || !q.alive || q.team !== p.team || q.inv[1] || q.money >= W.price + 650 || dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) > 10 * MK) continue;
       if (sim.drops.some(d => d.forId === q.id)) continue;
@@ -8904,6 +8946,8 @@ export class Bot {
       const owner = team.claims.get(d.id);
       if (owner && owner !== p.id && sim.players.get(owner)?.alive) continue;
       const v = this.lootVal(d.ws), dist = dist2(p.pos.x, p.pos.z, d.x, d.z);
+      // (a gun a human threw down at the feet of a bot it is better for is his: nobody further away sells his own for it)
+      if (sim.humanGuns.has(d.ws) && team.members().some(q => { const dq = dist2(q.pos.x, q.pos.z, d.x, d.z); return q !== p && dq < 4 * MK && dq < dist && gunValue(d.ws) > gunValue(q.inv[1]); })) continue;
       const need = (sim.phase === 'freeze' ? sim.phaseEnd - t : 0) + dist * 1.3 / (5 * MOVE) + 1.5;   // (nobody moves in freeze time)
       if (v < minVal || dist > 30 * MK || need > left) continue;
       if (v - dist * 0.01 > bv) { bv = v - dist * 0.01; best = d; }

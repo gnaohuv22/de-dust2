@@ -124,6 +124,7 @@ export class Sim {
     this.bomb = null;
     this.drops = [];
     this.nextDropId = 1;
+    this.humanGuns = new WeakSet();   // primaries a human threw down: a bot that gets one buys again around it (Bot.regear)
     this.nades = []; this.smokes = []; this.fires = []; this.nextNadeId = 1;
     this.plan = { site: 'A' };
     this.botNameIdx = Math.floor(Math.random() * BOT_NAMES.length);
@@ -1382,7 +1383,7 @@ export class Sim {
       p.inv[slot] = null; d = { id: this.nextDropId++, kind: 'gun', w: ws.id, ws, x, y, z, sk: p.sk[ws.id] };   // (it keeps his finish on the floor; whoever takes it sees his own)
     }
     d.noPick = p.id; d.noPickUntil = this.time + 1.0;
-    if (throwDist > 0 && slot === 1 && !p.bot) { d.own = true; p.lastThrow = d.id; }   // (a primary a human threw down himself, see ownGun)
+    if (throwDist > 0 && slot === 1 && !p.bot) { d.own = true; p.lastThrow = d.id; this.humanGuns.add(d.ws); }   // (a primary a human threw down himself, see ownGun)
     if (throwDist > 0) d.noPickAway = true;   // a gun we threw / swapped out by buying is not walked back up until we have stepped out of reach (E still takes it)
     if (p.passTo) { if (slot === 5) { d.forId = p.passTo; d.forUntil = this.time + 6; } p.passTo = 0; }   // (batch B awpGiveC4: the bot that drops the C4 for a named mate reserves it for him, giftReserve)
     this.tossDrop(d, p);
