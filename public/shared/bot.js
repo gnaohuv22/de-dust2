@@ -7,7 +7,7 @@ import { heDamage, WEAPONS, EQUIPMENT, NADE, HIT_PUNCH_BOT, damageAt, moveSpeed,
 import { SETUPS as DUST2_SETUPS } from './setups.js';
 import { navNodes, GATES, HOPS, shutHops } from './map-nav.js';
 import { LEGACY_GROW as MK, isBroken } from './map-mesh.js';
-import { DUST2 } from './map-id.js';
+import { DUST2, MAP_ID } from './map-id.js';
 import { BODY, CROUCH_BODY, BULK, HEAD_R, HEAD_Y, RIG, MOVE } from './body.js';
 import { eyeHeight, anglesFromDir, wrapAngle, dirFromAngles, hitboxes, stepNade, penetrate, blockedAt, PHYS, SMOKE, smokeSegBlocks } from './physics.js';
 // Heights on a body (eyes, chest ...) are written for the 1.83 m rig: x BK standing, x CK crouched (body.js BODY; the crouch is a lower one)
@@ -248,7 +248,7 @@ export const BOT_TUNING = { kitPlan: true, kitFetch: true, rushPlays: true, fall
   // ctRoamP / pistolMidP = how often the CT budget squads (ctRoam, eco / force) and the pistol-round Mid fight (pistolMid) are played at all; else the normal layout. Played every time, the squads walked
   // into the Mid Doors gap in view of rifles at Top Mid: a third of the first deaths. Without them CT eco / force rounds 24% of 255 against 18% of 266, pistols no worse (5v5 bench)
   ctRoamP: 0.25, pistolMidP: 0.35,
-  // buying (Normal / Hard): buyPistol = a team plan for the pistol round (entries with Dual Berettas / Tec-9 + flashes, a Kevlar front man, support with smoke, CT kits; TeamBrain.pistolPlan), the front slots of the
+  // buying (Normal / Hard): buyPistol = a team plan for the pistol round (what each role carries: PISTOL_KITS; TeamBrain.pistolPlan), the front slots of the
   // pistol Mid go to the front roles; pistolFlash / pistolHE = the bought flashes and HEs are used in the Mid fight (Bot.pistolNades), pistolOpen = and on pistol rounds without the Mid fight at fresh contacts; pistolSpam = the Dualies / Tec-9 are fired at their real rate, on the move and closing in
   buyPistol: true, pistolFlash: true, pistolHE: true, pistolOpen: true, pistolSpam: true, pistolClose: true, buySmart: true,
   ffAware: true, bodyAvoid: true, goalSpread: true, throwLand: true, throwRecheck: true, execSmokeWalk: true,   // throwLand: landUseful; throwRecheck: throwCheck (nade audit: off = 16 of 347 T exec smokes off the map again; on cost ~2.6 pp of head-to-head round wins, ~2 sigma)
@@ -342,14 +342,22 @@ const PISTOL_PLANS = {
 };
 // plays built on Dust2's Long, its Mid Doors and its railing
 if (!DUST2) Object.assign(BOT_TUNING, { ctLong: false, ctLongDoors: false, ctLongSmoke: false, ctSmokeMan: false, ctBlock: false, midLane: false, doorGate: false, railJump: false, tunnelPick: false, smokeMidHold: false, smokeMidRot: false });
+// T: the default Glock or a P250 with grenades, Dual Berettas / Tec-9 for some entries only. CT: Kevlar, or the USP-S with grenades and a kit; the Dual Berettas are for one man who anchors B
+// (pistolAnchor), where a rush comes in close - not on Inferno, where he takes Kevlar. The user's choice: on Expert CT wins 72% of the pistol rounds with both lists, 59% with the old ones
+// (CT list alone 62%, T list alone 63%; 600 rounds each)
 const PISTOL_KITS = {
   T: {
-    tank: [['kevlar']], entry: [['elite', 'flashbang', 'flashbang'], ['tec9', 'flashbang'], ['elite', 'hegrenade', 'flashbang']], trade: [['elite', 'hegrenade', 'flashbang'], ['elite', 'hegrenade', 'flashbang'], ['tec9', 'flashbang']],
-    support: [['elite', 'smokegrenade', 'flashbang'], ['elite', 'hegrenade', 'flashbang']],
+    tank: [['kevlar']],
+    entry: [['elite', 'hegrenade', 'flashbang'], ['tec9', 'flashbang'], ['smokegrenade', 'flashbang', 'flashbang']],
+    trade: [['p250', 'hegrenade', 'flashbang'], ['hegrenade', 'smokegrenade', 'flashbang']],
+    support: [['smokegrenade', 'flashbang', 'flashbang'], ['p250', 'smokegrenade', 'flashbang']],
   },
   CT: {
-    tank: [['kevlar']], entry: [['elite', 'hegrenade', 'flashbang']], hold: [['p250', 'hegrenade', 'flashbang'], ['flashbang', 'flashbang', 'smokegrenade']], trade: [['kevlar']],
-    support: [['elite', 'defuser'], ['defuser', 'flashbang', 'flashbang']],
+    tank: [['kevlar']],
+    entry: [['kevlar'], ['hegrenade', 'flashbang', 'flashbang']],
+    trade: [['kevlar']],
+    hold: MAP_ID === 'inferno' ? [['kevlar']] : [['elite', 'hegrenade', 'flashbang'], ['kevlar']],
+    support: [['defuser', 'flashbang', 'flashbang'], ['defuser', 'smokegrenade']],
   },
 };
 // pistolHE data (loaded-map coordinates, found by trying every cell with the real throw physics): from = standing cells that land an HE on the enemies' way into Mid without being seen from
@@ -2214,6 +2222,10 @@ class TeamBrain {
     if (BOT_TUNING.awpMid && n === 4 && adv(this.skill()) && awp(bots[0]) && bots[0].id === this.sniperId && !layout.includes('mid')) { layout = layout.slice(); layout[layout.lastIndexOf(style === 'stackB' ? 'B' : 'A')] = 'mid'; }   // (four of us, a stacked site: he still has Mid)
     if (BOT_TUNING.sniper && this.tac() >= 1 && bots.length && awp(bots[0]) && layout[0] !== 'mid' && Math.random() < (BOT_TUNING.sniperPlay ? 0.8 : 0.5)) { const m = layout.indexOf('mid'); if (m > 0) { layout = layout.slice(); layout[m] = layout[0]; layout[0] = 'mid'; } }   // (the sniper: Mid or Long, the wide lanes)
     if (BOT_TUNING.buySmart && this.tac() >= 1) this.buyAreas(bots, layout, awp);
+    if (kind === 'pistol' && BOT_TUNING.buyPistol && this.tac() >= 1) {   // (pistolAnchor: the man with the Dual Berettas is the first one on B, its anchor)
+      const i = bots.findIndex(q => q.inv[2] && q.inv[2].id === 'elite'), j = layout.indexOf('B');
+      if (i >= 0 && j >= 0) { [bots[i], bots[j]] = [bots[j], bots[i]]; bump('buy2.anchorB'); }
+    }
     // the long blocker (chosen with the buy: it carries the incendiary) takes an A slot; needs a second A player
     const bi = this.buyInfo, B = TACTICS.ctPlan.block;
     let blockId = 0;
