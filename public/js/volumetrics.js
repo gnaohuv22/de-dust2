@@ -354,7 +354,7 @@ export class Volumetrics {
   constructor(renderer, scene, root, sun, { extras, bodies, still }) {
     this.r = renderer; this.scene = scene; this.root = root; this.sun = sun; this.extras = extras; this.bodies = bodies; this.still = still;
     this.scale = 0.5; this.steps = 56; this.traces = 8; this.clock = 0; this.used = false; this.hot = false;
-    this.smokes = new Map(); this.fires = new Map(); this.blasts = []; this.lights = [];
+    this.ownDepth = new Map(); this.smokes = new Map(); this.fires = new Map(); this.blasts = []; this.lights = [];
     const half = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
     this.depthRT = new THREE.WebGLRenderTarget(4, 4, { depthTexture: new THREE.DepthTexture(4, 4, THREE.UnsignedIntType), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.volRT = new THREE.WebGLRenderTarget(4, 4, { ...half, count: 2 });
@@ -508,6 +508,19 @@ export class Volumetrics {
     this.cubeCam.update(r, S);
     S.overrideMaterial = mat; r.autoClear = auto; r.toneMapping = tone; S.fog = fog; for (const o of hidden) o.visible = true;
   }
+  // what a piece of the map is drawn with in the depth picture: the same sides and the same holes as in the real one (null: it has no depth, like the sky)
+  depthSkin(o) {
+    const own = this.ownDepth, one = (m) => {
+      if (!m.depthWrite) return null;
+      let d = own.get(m); if (d) return d;
+      if (m.alphaTest > 0) d = new THREE.MeshBasicMaterial({ map: m.map, alphaTest: m.alphaTest, colorWrite: false, side: m.side });
+      else if (o.customDepthMaterial && m.side === THREE.DoubleSide) {   // (mapbaked.js: its shadow knows the holes)
+        const c = o.customDepthMaterial; d = c.clone(); d.onBeforeCompile = c.onBeforeCompile; d.customProgramCacheKey = c.customProgramCacheKey; d.colorWrite = false;
+      } else d = new THREE.MeshBasicMaterial({ colorWrite: false, side: m.side });
+      own.set(m, d); return d;
+    };
+    return Array.isArray(o.material) ? o.material.map(m => one(m) || this.depthMat) : one(o.material);
+  }
   resize() {
     const s = this.r.getDrawingBufferSize(this.size), W = s.x, H = s.y;
     if (this.depthRT.width !== W || this.depthRT.height !== H) this.depthRT.setSize(W, H);
@@ -531,11 +544,18 @@ export class Volumetrics {
       if (L.cube < 0) { L.cube = this.cubes.findIndex(q => !q.of); this.cubes[L.cube].of = L; this.shadowCube(L, L.cube); }
       u.uLP.value[L.cube].set(L.pos.x, L.pos.y, L.pos.z, L.reach); u.uLC.value[L.cube].fromArray(L.col).multiplyScalar(L.power);
     }
-    // 1: depth. Leaves (cut out of their cards by the picture's alpha) come after the rest, with a material that knows the picture
-    if (!this.leaves) this.leaves = [...this.still].filter(o => o.material?.alphaTest > 0).map(o => ({ o, m: new THREE.MeshBasicMaterial({ map: o.material.map, alphaTest: o.material.alphaTest, colorWrite: false, side: THREE.DoubleSide }) }));
-    const hide = [this.root, ...this.extras(), ...this.leaves.map(l => l.o)].filter(o => o && o.visible), mat = S.overrideMaterial, fog = S.fog; for (const o of hide) o.visible = false;
-    S.overrideMaterial = this.depthMat; r.setRenderTarget(this.depthRT); r.clear(); r.render(S, cam); S.overrideMaterial = mat; for (const o of hide) o.visible = true;
-    for (const { o, m } of this.leaves) if (o.visible) { const was = o.material; o.material = m; r.render(o, cam); o.material = was; }
+    // 1: depth. Of the map only what the picture shows, or the smoke is cut off by something nobody sees: a wall seen from behind is not drawn,
+    // and fences and leaves have holes. Shadows wait for the picture itself (here half the scene is hidden)
+    if (!this.skins) this.skins = [...this.still].filter(o => o.material).map(o => ({ o, m: this.depthSkin(o) }));
+    const mat = S.overrideMaterial, fog = S.fog, back = S.background, sm = r.shadowMap, redraw = sm.needsUpdate, autoS = sm.autoUpdate, seen = S.children.filter(o => o.visible && !o.isLight);
+    const hide = [this.root, ...this.extras()].filter(o => o && o.visible); sm.needsUpdate = sm.autoUpdate = false; S.background = null;   // (a background would clear the depth between the two halves)
+    for (const o of hide) o.visible = false; for (const { o } of this.skins) o.visible = false;
+    S.overrideMaterial = this.depthMat; r.setRenderTarget(this.depthRT); r.clear(); r.render(S, cam); S.overrideMaterial = null;
+    for (const o of seen) o.visible = false;
+    const shown = new Set(seen), drawn = this.skins.filter(k => k.m && shown.has(k.o)); for (const k of drawn) { k.was = k.o.material; k.o.material = k.m; k.o.visible = true; }
+    r.render(S, cam); for (const k of drawn) k.o.material = k.was;
+    for (const o of seen) o.visible = true; for (const o of hide) o.visible = true;
+    S.overrideMaterial = mat; S.background = back; sm.needsUpdate = redraw; sm.autoUpdate = autoS;
     const col = this.oldCol || (this.oldCol = new THREE.Color()), alpha = r.getClearAlpha(); r.getClearColor(col); r.setClearColor(0, 0);
     const burning = this.fires.size > 0 || this.blasts.some(b => b.age < b.B.fire * 1.6);
     // where the players are seen, in the colour of the depth picture: the hot air leaves them alone
@@ -584,7 +604,7 @@ export class Volumetrics {
     this.clear(); cover.uCovA.value = cover.uCovI.value = null;
     for (const t of [this.depthRT, this.volRT, this.lightRT, ...this.glowRT, this.noise, ...this.cubes.map(c => c.rt)]) t.dispose();
     this.depthRT.depthTexture.dispose(); this.pic?.dispose(); this.white.dispose(); this.box.dispose(); this.tri.dispose();
-    for (const m of [this.depthMat, this.bodyMat, this.distMat, this.lightMat, this.glowMat, this.hazeMat, this.litQuad.material, this.putQuad.material, ...Object.values(this.volMats), ...(this.leaves || []).map(l => l.m)]) m.dispose();
+    for (const m of [this.depthMat, this.bodyMat, this.distMat, this.lightMat, this.glowMat, this.hazeMat, this.litQuad.material, this.putQuad.material, ...Object.values(this.volMats), ...this.ownDepth.values()]) m.dispose();
     this.root.remove(this.litQuad, this.putQuad);
   }
 }
