@@ -762,7 +762,9 @@ export class Sim {
     if (p.slot === 4) {
       // change grenade type while holding one (key 4 cycles on the client)
       const want = this.pickNade(p, c.nt || p.nadeSel);
-      if (want !== p.nadeSel && !p.primed) {
+      if (want !== p.nadeSel) {
+        // (the pin was out: that grenade is put away unthrown, and the button still held does not pull the next one's pin)
+        if (p.primed) { p.primed = 0; if (!p.brain) p.fireGuard = true; }
         p.nadeSel = want;
         p.nextFire = Math.max(p.nextFire, t + WEAPONS[want].deploy);
       }
@@ -873,7 +875,7 @@ export class Sim {
     this.emit({ type: 'hammer', id: p.id });
   }
 
-  // Hold LMB (long throw), RMB (short lob) or both (medium) to pull the pin; release to throw.
+  // Hold LMB (long throw), RMB (short lob) or both (medium) to pull the pin; release to throw. Let go sooner, it flies once the pin is out (W.pin).
   updateGrenade(p, wid, newPress) {
     const c = p.ctl, t = this.time, held = c.fire || c.alt;
     if (!p.primed) {
@@ -882,6 +884,7 @@ export class Sim {
       this.emit({ type: 'pin', id: p.id });
     }
     if (held) { p.primeMode |= (c.fire ? 1 : 0) | (c.alt ? 2 : 0); return; }
+    if (t - p.primed < WEAPONS[wid].pin - 1e-6) return;
     const mode = p.primeMode || 1;
     this.throwNade(p, wid, mode === 1 ? 1 : mode === 2 ? 0.3 : 0.62);
   }

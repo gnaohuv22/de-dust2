@@ -190,13 +190,14 @@ export const WEAPONS = {
     inacc: { stand: 0.0023, crouch: 0.0018, unscoped: 0.0261, move: 0.1505, air: 0.3, fire: 0.0186, fireMax: 0.0558, recover: 0.2362 },
     recoil: rc(0.65, 6, 3, 0.3, 2, 0.8) },   // DMR: soft kick, little bloom
 
-  // grenades (slot 4): fuse in seconds, max = how many one player may carry
+  // grenades (slot 4): fuse in seconds, max = how many one player may carry, pin = seconds from pulling the pin until it can leave the hand
+  // (as long as the pin animation: dur of `pin` in js/nadehold.js and js/guns/<grenade>.js)
   hegrenade: { name: 'HE Grenade', slot: 4, type: 'grenade', nade: 'he', price: 300, max: 1, fuse: 1.6, damage: 99, radius: 8.89, pen: 0.575,
-    speed: 6.1, reward: 300, deploy: 0.55 },
-  flashbang: { name: 'Flashbang', slot: 4, type: 'grenade', nade: 'flash', price: 200, max: 2, fuse: 1.6, speed: 6.1, deploy: 0.55 },
-  smokegrenade: { name: 'Smoke Grenade', slot: 4, type: 'grenade', nade: 'smoke', price: 300, max: 1, fuse: 1.2, speed: 6.1, deploy: 0.55 },
-  molotov: { name: 'Molotov', slot: 4, type: 'grenade', nade: 'fire', team: 'T', price: 400, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55 },
-  incgrenade: { name: 'Incendiary', slot: 4, type: 'grenade', nade: 'fire', team: 'CT', price: 500, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55 },
+    speed: 6.1, reward: 300, deploy: 0.55, pin: 1 },
+  flashbang: { name: 'Flashbang', slot: 4, type: 'grenade', nade: 'flash', price: 200, max: 2, fuse: 1.6, speed: 6.1, deploy: 0.55, pin: 1 },
+  smokegrenade: { name: 'Smoke Grenade', slot: 4, type: 'grenade', nade: 'smoke', price: 300, max: 1, fuse: 1.2, speed: 6.1, deploy: 0.55, pin: 1 },
+  molotov: { name: 'Molotov', slot: 4, type: 'grenade', nade: 'fire', team: 'T', price: 400, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55, pin: 1.1 },
+  incgrenade: { name: 'Incendiary', slot: 4, type: 'grenade', nade: 'fire', team: 'CT', price: 500, max: 1, fuse: 2.0, damage: 34, pen: 1, speed: 6.1, reward: 300, deploy: 0.55, pin: 1.08 },
 };
 // from here on in game speeds (body.js MOVE)
 for (const W of Object.values(WEAPONS)) { if (W.speed) W.speed *= MOVE; if (W.scopedSpeed) W.scopedSpeed *= MOVE; }

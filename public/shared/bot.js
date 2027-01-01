@@ -8092,11 +8092,14 @@ export class Bot {
         if (this.dupLate(T)) return;
         if (this.ffVeto(T)) return;
         if (this.flashVeto(T)) return;
-        this.holdPin(T); T.primed = t;
+        this.holdPin(T); T.primed = t; T.faced = !!(this.enemy && this.visible);
       }
       return;
     }
-    const holdMax = 1.2;
+    const pin = WEAPONS[T.id].pin, holdMax = pin + 0.4;
+    // somebody came into view with the pin animation still to go: the grenade is put away for the gun
+    if (!T.faced && this.enemy && this.visible && pin - (t - T.primed) > 0.35) { this.throwing = null; this.nadeCd = t + 1.5; c.fire = c.alt = false; this.pickWeapon(); bump('throw.putAway'); return; }
+    if (t - T.primed < pin) { this.holdPin(T); return; }   // (the sim lets it go no sooner: keep the aim until then)
     if ((!aimed || Math.hypot(p.vel.x, p.vel.z) > 0.6) && t - T.primed < holdMax) { this.holdPin(T); return; }
     // the last look before the release (a push while the pin was out moves the throw): re-aim from here if it no longer lands
     if (BOT_TUNING.throwRecheck && !T.exact && t - T.primed < holdMax) {
