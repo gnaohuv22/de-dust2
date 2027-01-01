@@ -355,7 +355,7 @@ export class Game {
     if (this.inspector.on) return;
     if (button === 0) {
       if (this.me && !this.me.alive) { this.cycleSpec(1); return; }
-      this.fireHeld = true; if (!this.defuseLocked()) this.fs++;   // (defuse lock: the press is not even sent; inspecting stays allowed)
+      this.fireHeld = true; this.fGuard = false; if (!this.defuseLocked()) this.fs++;   // (defuse lock: the press is not even sent; inspecting stays allowed)
     } else if (button === 2) {
       if (this.me && !this.me.alive) { this.cycleSpec(-1); return; }
       const W = WEAPONS[this.curWeapon()];
@@ -576,6 +576,7 @@ export class Game {
     const own = this.ownedNades();
     if (own.length < 2) return;
     this.nadeSel = own[(own.indexOf(this.nadeSel) + 1) % own.length];
+    if (this.fireHeld || this.altHeld) this.fGuard = true;   // (like the sim: the button still held does not pull the next one's pin)
   }
   curWeapon() {
     const me = this.me;
@@ -902,6 +903,17 @@ export class Game {
     return s.bomb.def === me.id || (!s.bomb.def && this.bombDist() < 1.8 && this.body.onGround);   // (a second CT beside the defuser is not locked: the sim only locks the defuser)
   }
 
+  // mirror of the sim's plantFireGuard (sim.js updateWeapon / update): a fire button that is held when a plant / defuse lock ends or is cancelled (carried in, or pressed during the
+  // lock) fires nothing until it is released and pressed again. The server does the real work (no shot / swing / throw event exists, so no sound, muzzle, recoil or counter);
+  // the client only keeps the grenade "primed" pose off meanwhile. fGuard: guarded now; fgLock: the lock was on last frame
+  updateFireGuard(locked) {
+    const held = this.fireHeld || this.altHeld;
+    if (!BOT_TUNING.plantFireGuard) { this.fGuard = false; this.fgLock = locked; return; }
+    if (!locked && this.fgLock && held) this.fGuard = true;
+    if (!held) this.fGuard = false;
+    this.fgLock = locked;
+  }
+
   updateLocal(dt) {
     const me = this.me, s = this.snap, b = this.body;
     const wid = this.curWeapon(), W = WEAPONS[wid];
@@ -914,6 +926,7 @@ export class Game {
     const walk = held('ShiftLeft') || held('ShiftRight');
     this.crouch = crouch; this.walk = walk;
     const defusing = this.useHeld && me.team === 'CT' && s.bomb && s.bomb.st === 'planted' && this.bombDist() < 1.8;
+    this.updateFireGuard(planting || this.defuseLocked());
     const canMove = me.alive && s.phase !== 'freeze' && !planting && !defusing;
     let wx = 0, wz = 0;
     if (canMove && !this.ui) {
@@ -1300,7 +1313,7 @@ export class Game {
       this.vm.setWeapon(weaponModel(wid, settings.knife), me.team, false, settings.skins[wid]);
       if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
       const planting = me.pl >= 0;
-      const primed = W.type === 'grenade' && !!me.pr && me.w === wid;   // (when the sim pulled the pin, not when the button went down: the throw follows one pin animation later)
+      const primed = W.type === 'grenade' && !this.ui && !this.defuseLocked() && (me.pr || ((this.fireHeld || this.altHeld) && !this.fGuard));
       this.vm.update(dt, {
         moveSpeed: Math.hypot(this.body.vx, this.body.vz), mouseDX: this.mouseDX, mouseDY: this.mouseDY,
         reload: me.w === wid ? me.rl : -1, empty: (this.slot === 1 ? me.i1 : this.slot === 2 ? me.i2 : null)?.[1] <= 0, dry: !!me.re, shells: me.rn, planting, crouch: this.low, aspect: cam.aspect, onGround: this.body.onGround, primed, hammer: me.hm,
