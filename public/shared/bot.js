@@ -8791,7 +8791,7 @@ export class Bot {
     }
     if (!T && p.money >= 400 && (armed || Math.random() < 0.3)) get('defuser');
     const ot = otOn(sim);   // overtime: a bot that could not afford a primary still spends what it has (best pistol, then utility), nothing is kept back
-    if (!armed && p.money >= (ot ? 300 : 900) && basicPistol() && (ot || (mode === 'force' ? Math.random() < 0.6 : plan.deagleBy === p.id))) { const got = first(['deagle', T ? 'tec9' : 'fiveseven', 'p250']); if (got === 'deagle') bump('deagle.bought.' + (ot ? 'ot' : mode)); if (got && ot) bump('ot.poorPistol'); }
+    if (!armed && p.money >= (ot ? 300 : 900) && basicPistol() && (ot || (mode === 'force' ? Math.random() < 0.6 : plan.deagleBy === p.id))) { const got = first(!ot && this.wantFive(plan) && Math.random() < 0.5 ? ['fiveseven', 'deagle', 'p250'] : ['deagle', T ? 'tec9' : 'fiveseven', 'p250']); if (got === 'fiveseven') bump('buy2.' + (ot ? 'ot' : mode) + '.fiveseven'); if (got === 'deagle') bump('deagle.bought.' + (ot ? 'ot' : mode)); if (got && ot) bump('ot.poorPistol'); }
     // utility with whatever is left; CTs value smokes and incendiaries for holding chokes
     if (armed || ot) {
       const order = T ? [['smokegrenade', 0.7], ['flashbang', 0.8], ['molotov', 0.55], ['hegrenade', 0.55], ['flashbang', 0.4]]
@@ -8875,6 +8875,8 @@ export class Bot {
 
   // run 4 (econ): in the buy window of the first seconds, a bot with a lot of spare money buys a rifle for a teammate (bot or human) within 10 m who is still without a
   // primary and cannot afford one (the freeze-time gift plan missed him: a failed buy, a swap, a gun lost early); never on an eco, never for an AWPer's money
+  // a CT against probable armour (enemy on a full buy or a force): the Five-SeveN goes through Kevlar and helmet, the Dual Berettas do not
+  wantFive(plan) { return this.p.team === 'CT' && !!plan.sp && (plan.sp.foe.kind === 'full' || plan.sp.foe.kind === 'force'); }
   lateGift() {
     const p = this.p, sim = this.sim, t = sim.time, T = p.team === 'T';
     this.nextLateGift = t + 1.5;
@@ -8882,6 +8884,7 @@ export class Bot {
     if (plan.mode === 'eco' || plan.mode === 'pistol' || plan.mode === 'half' || !sim.canBuy(p)) return;
     const id = T ? 'ak47' : plan.sp ? 'm4a1s' : 'm4a4', W = WEAPONS[id];
     if (p.money < W.price + 2000 || (!p.inv[1] && p.money < W.price + 5200)) return;
+    else if (basic && spare() >= 500 && this.wantFive(plan) && get('fiveseven')) bump('buy2.eco.fiveseven');
     for (const q of sim.players.values()) {
       if (q === p || !q.alive || q.team !== p.team || q.inv[1] || q.money >= W.price + 650 || dist2(q.pos.x, q.pos.z, p.pos.x, p.pos.z) > 10 * MK) continue;
       if (sim.drops.some(d => d.forId === q.id)) continue;
