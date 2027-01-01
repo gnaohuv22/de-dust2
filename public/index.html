@@ -2,6 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<script>
+  // The game's keys, before anything else can listen: "allow right click / copy" browser extensions (J2TEAM Security) stop keydown and keyup of Ctrl + A S C X V U P
+  // for every listener added after theirs, so crouch + left / back did nothing and a key let go under Ctrl stayed down. game.js sets window.keysFirst.
+  for (const ev of ['keydown', 'keyup']) window.addEventListener(ev, (e) => window.keysFirst?.(e), true);
+</script>
 <title>Counter-Strike: Dust 2 (three.js)</title>
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1">

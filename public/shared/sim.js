@@ -484,7 +484,7 @@ export class Sim {
       p.onGround = !!m.g;
     }
     p.yaw = num(m.yaw, p.yaw); p.pitch = Math.max(-1.55, Math.min(1.55, num(m.pitch, p.pitch)));
-    p.crouch = !!m.c || (p.crouch && blockedAt(p.pos.x, p.pos.z, p.pos.y, p.onGround ? 0.035 : PHYS.airStepCrouch, PHYS.radius - 0.01)); p.walk = !!m.w;   // (stays crouched where there is no room to stand; 1 cm of slack: the position arrives rounded)
+    p.crouch = !!m.c || (p.crouch && blockedAt(p.pos.x, p.pos.z, p.pos.y, p.onGround ? PHYS.stepH : PHYS.airStepCrouch, PHYS.radius - 0.01)); p.walk = !!m.w;   // (stays crouched where there is no room to stand; 1 cm of slack: the position arrives rounded)
     if (p.planting && BOT_TUNING.plantCrouch) p.crouch = true;   // (plantCrouch: the planter can not stand up mid-plant)
     const c = p.ctl;
     if (!p.synced) { p.done.fs = num(m.fs); p.done.as = num(m.as); p.done.rs = num(m.rs); p.done.ds = num(m.ds); p.done.us = num(m.us); p.synced = true; }
@@ -1613,10 +1613,10 @@ export class Sim {
         if (tm < 1 && wish.speed > 0) wish = { ...wish, speed: wish.speed * tm };
         // crouched: the same speed cap the client gives a human; a wish that is already slower stays
         if (p.crouch && wish.speed > 0) { const cap = moveSpeed(WEAPONS[this.curWeaponId(p)], p.ctl.scoped) * (p.onGround ? PHYS.crouchMul : PHYS.walkMul) * tm; if (wish.speed > cap) wish = { ...wish, speed: cap }; }
-        const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch, hang: p.hang, slips: p.slips, stuck: p.stuck };
+        const b = { x: p.pos.x, y: p.pos.y, z: p.pos.z, vx: p.vel.x, vy: p.vel.y, vz: p.vel.z, onGround: p.onGround, stam: p.stam || 0, crouch: !!p.crouch, hang: p.hang, slips: p.slips, stuck: p.stuck, wall: p.wall, jam: p.jam, dodge: p.dodge, last: p.last };
         moveBody(b, canMove ? wish : { x: 0, z: 0, speed: 0, jump: false }, dt);
         pushOutOfBodies(b, this.bodiesExcept(p));   // (player collision: no walking through another model)
-        p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam; p.hang = b.hang; p.slips = b.slips; p.stuck = b.stuck;
+        p.pos.x = b.x; p.pos.y = b.y; p.pos.z = b.z; p.vel.x = b.vx; p.vel.y = b.vy; p.vel.z = b.vz; p.onGround = b.onGround; p.stam = b.stam; p.hang = b.hang; p.slips = b.slips; p.stuck = b.stuck; p.wall = b.wall; p.jam = b.jam; p.dodge = b.dodge; p.last = b.last;
       }
       if (p.pos.y < -20) { this.kill(p, null, 'world', false); continue; }
       this.updateProtect(p);

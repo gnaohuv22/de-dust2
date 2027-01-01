@@ -291,7 +291,7 @@ export class Game {
       if (document.pointerLockElement === this.canvas) { if (this.ui === 'pause') this.closeUi(); return; }
       const now = performance.now();
       this.lockLostAt = now;
-      this.fireHeld = false; this.useHeld = false; this.altHeld = false; this.vm.inspectHeld = false; this.keys.clear();
+      this.fireHeld = false; this.useHeld = false; this.altHeld = false; this.vm.inspectHeld = false;
       if (this.ui === 'chat') { this.closeChat(); return; }   // Esc while typing = cancel the chat, not pause
       if (!this.ui && now - this.escAt > ESC_DEBOUNCE) this.openPause();
     });
@@ -314,8 +314,21 @@ export class Game {
       this.cycleSlot(e.deltaY > 0 ? 1 : -1);
     }, { passive: true });
     // Ctrl is crouch: no browser shortcut may fire during a match (Ctrl+S / D / R / W…), nor Ctrl+wheel zoom. Text boxes keep copy and paste.
-    on(window, 'keydown', (e) => { if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || !e.target.matches?.('input[type=number], input[type=text]'))) e.preventDefault(); }, true);
     on(window, 'wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false, capture: true });
+    // this.keys: what the fingers hold down, menu or not (updateLocal asks for no open menu). Windows repeats only the key pressed last, so a held
+    // key that was forgotten (menu opened, pointer lock lost) stayed dead until pressed again: A of Ctrl + A, say. Only a lost window forgets them.
+    const first = (e) => {   // (called by the listener at the top of index.html)
+      const typing = e.target.matches?.('input[type=number], input[type=text]');
+      if (e.type === 'keyup') { this.keys.delete(e.code); if (e.key === 'Meta') this.keys.clear(); }   // (macOS sends no keyup of a letter while Cmd is down)
+      else {
+        if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyW' || !typing)) e.preventDefault();
+        if (!typing) { if (e.code) this.keys.add(e.code); else this.typingTool(e); }
+      }
+      this.syncModifiers(e);
+    };
+    window.keysFirst = first;
+    (this.unbind ||= []).push(() => { if (window.keysFirst === first) window.keysFirst = null; });
+    on(document, 'visibilitychange', () => { if (document.hidden) this.keys.clear(); });
     on(window, 'keydown', (e) => this.keyDown(e));
     on(window, 'keyup', (e) => this.keyUp(e));
     on(window, 'beforeunload', (e) => { if (this.running) { e.preventDefault(); e.returnValue = ''; } });
@@ -364,8 +377,18 @@ export class Game {
     const i = order.indexOf(this.slot);
     this.setSlot(order[(i + dir + order.length) % order.length]);
   }
+  // a Ctrl or Shift whose keyup never came: every key event tells whether one is down. Never ask a mouse event: a click may come without
+  // the Ctrl that is held, and the first shot of a crouched walk stood the player up
+  syncModifiers(e) {
+    if (!e.ctrlKey) { this.keys.delete('ControlLeft'); this.keys.delete('ControlRight'); }
+    if (!e.shiftKey) { this.keys.delete('ShiftLeft'); this.keys.delete('ShiftRight'); }
+  }
+  // letters typed by a program instead of the keyboard: a Vietnamese input tool (UniKey) takes W A S D away and sends these, and its usual switch is Ctrl + Shift
+  typingTool(e) {
+    if (this.toolTold || this.ui || !/^[^\x00-\x7f]$/.test(e.key)) return;
+    this.toolTold = true; this.hud.notice('Vietnamese typing is on and swallows W A S D: switch UniKey to English', this.time);
+  }
   keyUp(e) {
-    this.keys.delete(e.code);
     if (e.code === 'KeyE') this.useHeld = false;
     if (e.code === 'KeyF') this.vm.inspectHeld = false;
     if (e.code === 'Tab') { e.preventDefault(); document.getElementById('scoreboard').classList.add('hidden'); }
@@ -400,13 +423,12 @@ export class Game {
     if (e.target.matches && e.target.matches('input[type=number], input[type=text]')) return;   // typing in a settings box
     if (['Tab', 'Space', 'KeyB', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'KeyQ', 'KeyR', 'KeyG', 'KeyE', 'KeyY', 'KeyM', 'KeyF', 'KeyN', 'F2'].includes(e.code)) e.preventDefault();
     if (e.code === 'Tab') { document.getElementById('scoreboard').classList.remove('hidden'); return; }
-    if (e.code === 'KeyB' && (!this.ui || this.ui === 'buy')) { this.ui === 'buy' ? this.resume() : this.openBuy(); return; }
+    if (e.code === 'KeyB' && (!this.ui || this.ui === 'buy')) { if (!e.repeat) this.ui === 'buy' ? this.resume() : this.openBuy(); return; }
     if (e.code === 'KeyN' && this.inLab() && !this.inspector.on && (!this.ui || this.ui === 'lab')) { if (!e.repeat) this.ui === 'lab' ? this.resume() : this.openLab(); return; }
     if (this.ui === 'lab') { this.lab.keyDown(e); return; }
     if (this.ui === 'buy') { this.buyKey(e); return; }
     if (this.ui) return;
     if (e.repeat) return;
-    this.keys.add(e.code);
     if (e.code === 'F2') { this.inspector.toggle(); return; }
     if (this.inspector.on) { this.inspector.key(e.code); return; }
     switch (e.code) {
@@ -458,7 +480,7 @@ export class Game {
     this.ui = 'lab';
     document.exitPointerLock?.();
     document.getElementById('labMenu').classList.remove('hidden');
-    this.fireHeld = false; this.keys.clear();
+    this.fireHeld = false;
   }
   openBuy() {
     if (!this.me || !this.me.alive) return;
@@ -534,7 +556,7 @@ export class Game {
     this.ui = 'chat';
     const c = document.getElementById('chatInput');
     c.classList.remove('hidden'); c.value = ''; setTimeout(() => c.focus(), 0);
-    this.keys.clear(); this.fireHeld = false;
+    this.fireHeld = false;
   }
   closeChat() {
     const c = document.getElementById('chatInput');
@@ -900,16 +922,17 @@ export class Game {
     // (the plant predicate = the sim's updatePlant start rule: C4 out, fire held, in a site, on the ground, live; plantCrouch: the sim keeps the planter crouched for the whole
     // plant, so the body / eye / hitbox here are crouched too, whatever the keys say; the stance follows the keys again the frame the plant ends)
     const planting = wid === 'c4' && this.fireHeld && this.inSite() && s.phase === 'live' && b.onGround;
-    const crouch = this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight') || (this.crouch && !canStand(b.x, b.z, b.y)) || (planting && BOT_TUNING.plantCrouch);
-    const walk = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const held = (k) => !this.ui && this.keys.has(k);
+    const crouch = held('KeyC') || held('ControlLeft') || held('ControlRight') || (this.crouch && !canStand(b.x, b.z, b.y, b.onGround)) || (planting && BOT_TUNING.plantCrouch);
+    const walk = held('ShiftLeft') || held('ShiftRight');
     this.crouch = crouch; this.walk = walk;
     const defusing = this.useHeld && me.team === 'CT' && s.bomb && s.bomb.st === 'planted' && this.bombDist() < 1.8;
     this.updateFireGuard(planting || this.defuseLocked());
     const canMove = me.alive && s.phase !== 'freeze' && !planting && !defusing;
     let wx = 0, wz = 0;
     if (canMove && !this.ui) {
-      const f = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-      const rt = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+      const f = (held('KeyW') ? 1 : 0) - (held('KeyS') ? 1 : 0);
+      const rt = (held('KeyD') ? 1 : 0) - (held('KeyA') ? 1 : 0);
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
       wx = -sy * f + cy * rt; wz = -cy * f - sy * rt;
       const l = Math.hypot(wx, wz); if (l > 0) { wx /= l; wz /= l; }

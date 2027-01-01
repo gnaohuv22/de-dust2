@@ -40,8 +40,9 @@ export function ceilingAt(x, z, feetY, radius = PHYS.radius) {
   return meshCeiling(x, z, radius, feetY);
 }
 
-export function canStand(x, z, feetY) {
-  return !blockedAt(x, z, feetY, 0.035);
+// Room for the whole height? On the ground what one walks over is no obstacle (the foot of a leaning wall kept a crouched player down)
+export function canStand(x, z, feetY, ground = false) {
+  return !blockedAt(x, z, feetY, ground ? PHYS.stepH : 0.035);
 }
 
 function accelerate(b, wx, wz, wishSpeed, accel, dt, cap = Infinity) {
@@ -56,24 +57,64 @@ function accelerate(b, wx, wz, wishSpeed, accel, dt, cap = Infinity) {
 // CORNER m sideways (a door jamb, the edge of a crate) eases the body sideways around it instead of stopping it dead, so a
 // walk into a narrow doorway (the 1 m Mid Doors gap) a little off its centre line slides in. axis 0 = moving along x (shift
 // in z), 1 = along z (shift in x); to = the blocked coordinate; budget = how far it may shift this substep. Returns true
-// when it handled the move (the velocity along the axis is kept).
+// when it handled the move (the velocity along the axis is kept). (wx, wz): where the player wants to go. A shift against it must win more
+// way than it costs: along a diagonal wall it never does, and the body walked backwards along the wall, as if S were held.
 const CORNER = 0.4;   // = PHYS.radius: hit with less than half the body
-function cornerSlide(b, axis, to, step, budget) {
+function cornerSlide(b, axis, to, step, budget, wx, wz) {
   let best = 0;
-  // never sideways against the body's own motion on that axis when that motion is the main one (sliding back out of a
-  // doorway it is walking into, then in again on the other axis, would trap it in place)
-  const vo = axis ? b.vx : b.vz, va = axis ? b.vz : b.vx;
+  const from = axis ? b.z : b.x, dir = Math.sign(to - from), wo = axis ? wx : wz, wa = (axis ? wz : wx) * dir;
+  const hd = b.crouch ? PHYS.headCrouch : PHYS.headStand;
   for (let d = 0.02; d <= CORNER + 1e-6 && !best; d += 0.02) for (const sg of [1, -1]) {
-    if (sg * vo < -0.2 && Math.abs(vo) > 0.5 * Math.abs(va)) continue;
+    const cost = -sg * wo * d;   // (way lost)
+    if (cost > 1e-9 && Math.abs(wo) > 0.5 * wa) continue;   // (pushing along the wall as well: the other axis would take it back each step, a dead stop)
     const px = axis ? b.x + sg * d : b.x, pz = axis ? b.z : b.z + sg * d;
-    const hd = b.crouch ? PHYS.headCrouch : PHYS.headStand;
     if (blockedAt(px, pz, b.y, step, PHYS.radius, hd) || blockedAt(axis ? px : to, axis ? to : pz, b.y, step, PHYS.radius, hd)) continue;
+    if (cost > 1e-9) { const far = from + dir * Math.max(Math.abs(to - from), 1.1 * cost / wa); if (blockedAt(axis ? px : far, axis ? far : pz, b.y, step, PHYS.radius, hd)) continue; }
     best = sg * d; break;
   }
   if (!best) return false;
   const sh = Math.sign(best) * Math.min(Math.abs(best), budget);
   if (axis) b.x += sh; else b.z += sh;
   if (Math.abs(sh) >= Math.abs(best) - 1e-9) { if (axis) b.z = to; else b.x = to; }
+  return true;
+}
+
+// Stopped by a diagonal wall (or a groove of two): along it instead, the way nearest to the wish, and with the speed that is left in that
+// direction. The wall's line is felt PROBE m ahead: over the millimetres of one step it would come out different each time, and every turn costs
+// speed. (x, z), (vx, vz): before the walls took their share; won: the way towards the wish made already. Never away from the wish.
+const PROBE = 0.05;
+function wallSlide(b, x, z, vx, vz, step, head, wx, wz, dt, won) {
+  const free = (a, l) => !blockedOnFoot(x + l * (wx * Math.cos(a) - wz * Math.sin(a)), z + l * (wz * Math.cos(a) + wx * Math.sin(a)), b.y, step, head);
+  for (let a = 0.18; a < 1.45; a += 0.18) for (const sg of [1, -1]) {
+    if (!free(sg * a, PROBE)) continue;
+    let lo = a - 0.18, hi = a;
+    for (let i = 0; i < 4; i++) { const m = (lo + hi) / 2; if (free(sg * m, PROBE)) hi = m; else lo = m; }
+    const c = Math.cos(hi), s = sg * Math.sin(hi), ux = wx * c - wz * s, uz = wz * c + wx * s, v = vx * ux + vz * uz;
+    if (v <= 0 || v * c * dt <= 0.8 * won || !free(sg * hi, v * dt)) continue;
+    b.x = x + ux * v * dt; b.z = z + uz * v * dt; b.vx = ux * v; b.vz = uz * v; return;
+  }
+}
+
+// Brought to a stand by a small ledge in the wall (both ways on are blocked, yet a step of at most CORNER m to the side leads past it): that step,
+// at walking pace, and on. Only if the way won behind it is more than the way lost. b.dodge: the step under way { axis, sg, left, x, z (the wish) }
+function findDodge(b, wx, wz, step, head) {
+  for (let d = 0.02; d <= CORNER + 1e-6; d += 0.02) for (const axis of Math.abs(wz) > Math.abs(wx) ? [1, 0] : [0, 1]) for (const sg of [1, -1]) {
+    const w = axis ? wz : wx, wa = Math.abs(w);
+    if (wa < 0.3) continue;
+    const far = Math.sign(w) * Math.max(0.15, 1.2 * Math.max(0, -sg * (axis ? wx : wz)) * d / wa), px = axis ? b.x + sg * d : b.x, pz = axis ? b.z : b.z + sg * d;
+    if (!blockedOnFoot(px, pz, b.y, step, head) && !blockedOnFoot(axis ? px : b.x + far, axis ? b.z + far : pz, b.y, step, head) &&
+      !blockedOnFoot(axis ? px : b.x + far / 2, axis ? b.z + far / 2 : pz, b.y, step, head)) return { axis, sg, left: d, x: wx, z: wz };
+  }
+  return null;
+}
+function dodge(b, wish, step, head, dt) {
+  const o = b.dodge, go = Math.min(o.left, 2 * dt), on = 1.5 * dt * Math.sign(o.axis ? wish.z : wish.x);
+  const nx = o.axis ? b.x + o.sg * go : b.x, nz = o.axis ? b.z : b.z + o.sg * go;
+  if (wish.x * o.x + wish.z * o.z < 0.97 || blockedOnFoot(nx, nz, b.y, step, head)) { b.dodge = null; return false; }
+  b.x = nx; b.z = nz; b.vx = b.vz = 0; o.left -= go;
+  if (o.left > 1e-6) return true;
+  b.dodge = null;
+  if (!blockedOnFoot(o.axis ? b.x : b.x + on, o.axis ? b.z + on : b.z, b.y, step, head)) { if (o.axis) { b.z += on; b.vz = on / dt; } else { b.x += on; b.vx = on / dt; } }
   return true;
 }
 
@@ -145,7 +186,7 @@ function climb(b, wish, dt, head) {
   return true;
 }
 
-// b: {x,y,z,vx,vy,vz,onGround, crouch?; hang, slips, stuck: kept here from step to step}; wish: {x,z (normalised or 0), speed, jump}
+// b: {x,y,z,vx,vy,vz,onGround, crouch?; hang, slips, stuck, wall, jam, dodge, last: kept here from step to step}; wish: {x,z (normalised or 0), speed, jump}
 // Roof slabs are ceilings: the head (headStand, or headCrouch when b.crouch) never rises through a slab's underside (a jump
 // that touches it loses its upward speed: b.bonk = true for that step) and the body cannot move sideways into a slab.
 export function moveBody(b, wish, dt) {
@@ -163,7 +204,10 @@ export function moveBody(b, wish, dt) {
       // crouching with a slow weapon, a scope, a tag slow: wish below ~2.7 * MOVE m/s) that floor beat the acceleration (accel * wish) and
       // the body hardly started to move at all (wish 1.77 m/s: 0.08 m/s reached). So the floor follows the wish speed there, keeping
       // at least 30% of the acceleration as net push; at 2.7 * MOVE and above (running, walking with a normal weapon) it is unchanged.
-      const floor = ws > 0 ? Math.min(P.stopSpeed, 0.7 * P.accel / P.friction * ws) : P.stopSpeed;
+      // along: how much of the push goes the way the body moves. Along a wall it is only a part, and the full floor beat it: crouched with the
+      // key more than 46 degrees into the wall (Ctrl + A beside one) nothing moved at all.
+      const along = b.wall ? (b.vx * wish.x + b.vz * wish.z) / sp : 1;
+      const floor = ws > 0 ? Math.min(P.stopSpeed, 0.7 * P.accel / P.friction * ws * (along > 0 ? along : 1)) : P.stopSpeed;
       const drop = Math.max(sp, floor) * P.friction * dt;
       const k = Math.max(sp - drop, 0) / sp; b.vx *= k; b.vz *= k;
     }
@@ -181,11 +225,28 @@ export function moveBody(b, wish, dt) {
   const step = b.onGround ? P.stepH : airStep(b);
   const n = Math.max(1, Math.ceil(Math.hypot(b.vx, b.vz) * dt / 0.2));
   const sdt = dt / n, blocked = b.onGround ? blockedOnFoot : blockedInAir, x0 = b.x, z0 = b.z;
-  for (let s = 0; s < n; s++) {
+  const v = Math.hypot(b.vx, b.vz) || 1, wx = wish.speed > 0 ? wish.x : b.vx / v, wz = wish.speed > 0 ? wish.z : b.vz / v;
+  b.wall = false;   // (pushing against one, or another player, since the last step)
+  if (b.dodge && !(b.onGround && wish.speed > 0)) b.dodge = null;
+  const dodged = b.dodge && dodge(b, wish, step, head, dt);
+  for (let s = dodged ? n : 0; s < n; s++) {
+    const px = b.x, pz = b.z, ux = b.vx, uz = b.vz;
+    let hit = false, eased = false;
     const nx = b.x + b.vx * sdt;
-    if (!blocked(nx, b.z, b.y, step, head)) b.x = nx; else if (!(b.onGround && cornerSlide(b, 0, nx, step, Math.abs(b.vx) * sdt))) b.vx = 0;
+    if (!blocked(nx, b.z, b.y, step, head)) b.x = nx; else if (b.onGround && cornerSlide(b, 0, nx, step, Math.abs(b.vx) * sdt, wx, wz)) eased = true; else { b.vx = 0; hit = true; }
     const nz = b.z + b.vz * sdt;
-    if (!blocked(b.x, nz, b.y, step, head)) b.z = nz; else if (!(b.onGround && cornerSlide(b, 1, nz, step, Math.abs(b.vz) * sdt))) b.vz = 0;
+    if (!blocked(b.x, nz, b.y, step, head)) b.z = nz; else if (b.onGround && cornerSlide(b, 1, nz, step, Math.abs(b.vz) * sdt, wx, wz)) eased = true; else { b.vz = 0; hit = true; }
+    if (hit) b.wall = true;
+    if (hit && !eased && b.onGround && wish.speed > 0) wallSlide(b, px, pz, ux, uz, step, head, wx, wz, sdt, (b.x - px) * wx + (b.z - pz) * wz);
+  }
+  if (!dodged) {
+    if (b.wall && b.onGround && wish.speed > 0 && (b.x - x0) * wx + (b.z - z0) * wz < 0.02 * wish.speed * dt) { if ((b.jam = (b.jam || 0) + dt) > 0.05) {
+      b.jam = 0;
+      // (once at a place: a step aside that won nothing is not tried again with the same keys, the body would only shake)
+      const l = b.last, at = b.x * wx + b.z * wz;
+      if ((!l || l.x * wx + l.z * wz < 0.97 || Math.hypot(b.x - l.px, b.z - l.pz) > 1 || at > l.px * wx + l.pz * wz + 0.1) && (b.dodge = findDodge(b, wx, wz, step, head))) b.last = { x: wx, z: wz, px: b.x, pz: b.z };
+    } }
+    else b.jam = 0;
   }
   // caught inside a wall after all, for a moment already (not just rising past a step): out to the nearest free spot
   if (wish.speed > 0 && b.vy <= 0 && b.x === x0 && b.z === z0 && blockedOnFoot(b.x, b.z, b.y, P.stepH, head)) { if ((b.stuck = (b.stuck || 0) + dt) > 0.1) unstick(b, P.stepH, head); }
@@ -430,6 +491,6 @@ export function pushOutOfBodies(b, others) {
     const step = b.onGround ? P.stepH : airStep(b);
     if (!blockedAt(nx, nz, b.y, step, P.radius, hb)) { b.x = nx; b.z = nz; }
     const into = b.vx * dx + b.vz * dz;
-    if (into < 0) { b.vx -= into * dx; b.vz -= into * dz; }
+    if (into < 0) { b.vx -= into * dx; b.vz -= into * dz; b.wall = true; }
   }
 }
