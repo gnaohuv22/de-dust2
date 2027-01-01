@@ -112,7 +112,7 @@ export class Sim {
     this.events = [];
     this.lost = { T: 0, CT: 0 };   // players lost this round, by the team they died for
     this.untold = null;   // the round_end event of this tick, its fact still open (update)
-    this.time = 0;
+    this.time = 0; this.tickLen = 1 / 60;
     this.nextId = 1;
     this.phase = 'warmup';
     this.phaseEnd = 0;
@@ -147,7 +147,7 @@ export class Sim {
       yaw: 0, pitch: 0, crouch: false, walk: false,
       inv: { 1: null, 2: newWeapon(defaultPistol(team)), 3: newWeapon('knife') }, c4: false, slot: 2,
       nades: {}, nadeSel: null, primed: 0, primeMode: 0, flashUntil: 0,
-      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, reloadIn: 0, reloadN: 0, reloadEmpty: false, cutReload: false, shotInacc: 0, recoilIdx: 0, recoilN: [0, 0], punchP: 0, punchY: 0, lastShot: -9,
+      nextFire: 0, pickupRackUntil: 0, reloadEnd: 0, reloadStart: 0, reloadIn: 0, reloadN: 0, reloadEmpty: false, cutReload: false, early: null, shotInacc: 0, recoilIdx: 0, recoilN: [0, 0], punchP: 0, punchY: 0, lastShot: -9,
       burstLeft: 0, hammerAt: 0, dualSide: 0,
       ctl: { fire: false, alt: false, fs: 0, as: 0, rs: 0, slot: 2, nt: null, scoped: false, use: false, ds: 0, us: 0 },
       done: { fs: 0, as: 0, rs: 0, ds: 0, us: 0 }, synced: false,
@@ -802,6 +802,9 @@ export class Sim {
 
     const newPress = c.fs !== p.done.fs, altPress = c.as !== p.done.as;
     p.done.fs = c.fs; p.done.as = c.as;
+    // a click that came before the gun was ready counts as long as the button stays down (as in CS): the shot leaves the moment it is ready.
+    // (dropped clicks made a quick finger shoot slower than a slow one). Not with another weapon than the one it was meant for
+    if (newPress) p.early = wid; else if (!c.fire || p.early !== wid) p.early = null;
     // fire guard (plantFireGuard, humans): a button held through a plant / a defuse lock (see update() and dlk below; carried in or pressed during it) fires nothing when that ends; over on a fresh press or both buttons up
     if (p.fireGuard && (newPress || (!c.fire && !c.alt))) p.fireGuard = false;
     // RMB on a Glock / FAMAS toggles burst fire (allowed in freeze time and while reloading, like CS)
@@ -814,9 +817,10 @@ export class Sim {
       p.knifeAt = 0; p.burstLeft = 0; p.hammerAt = 0; p.primed = 0; return;   // (no swing in flight, no burst / hammer / pin carried through the defuse)
     }
     if (p.dlk) { if ((c.fire || c.alt) && BOT_TUNING.plantFireGuard && !p.brain) p.fireGuard = true; p.dlk = 0; }   // (the defuse ended / was cancelled with a fire button still down, carried in or pressed during it)
+    if (p.fireGuard) p.early = null;
     if (p.fireGuard && wid !== 'c4') return;   // (guarded: no shot, swing, hammer, pin or throw until the button is released and pressed again; the C4 may still restart a plant)
     if (p.knifeAt && t >= p.knifeAt) { p.knifeAt = 0; if (wid === 'knife') this.knifeHit(p, W, true); }
-    if (this.phase === 'freeze' || this.phase === 'gameover') { p.knifeAt = 0; p.burstLeft = 0; p.hammerAt = 0; return; }
+    if (this.phase === 'freeze' || this.phase === 'gameover') { p.early = null; p.knifeAt = 0; p.burstLeft = 0; p.hammerAt = 0; return; }
     if (W.melee) {
       // held buttons keep swinging, like CS; RMB wins if both are down
       if (t < p.nextFire || p.knifeAt) return;
@@ -843,9 +847,9 @@ export class Sim {
     if (p.reloadEnd && W.shells && newPress) p.cutReload = true;
     if (!W.shells) p.cutReload = false;
     if (p.cutReload && ws.mag > 0) p.reloadEnd = 0;
-    const want = p.cutReload || (W.auto && !burst ? (c.fire || newPress) : newPress);
+    const want = p.cutReload || newPress || (W.auto && !burst ? c.fire : p.early === wid);
     if (!want || t < p.nextFire || p.reloadEnd) return;
-    p.cutReload = false;
+    p.cutReload = false; p.early = null;
     if (ws.mag <= 0) { this.dryFire(p, ws); return; }
     if (burst) p.burstLeft = W.burst.n;
     this.shoot(p, W, ws, burst ? 'burst' : null);
@@ -1078,10 +1082,12 @@ export class Sim {
   shoot(p, W, ws, mode = null) {
     const t = this.time;
     const scoped = !!((W.scope || W.sight) && p.ctl.scoped);
-    p.nextFire = t + (mode === 'fan' ? W.revolver.fanRof : scoped && W.scopedRof ? W.scopedRof : W.rof);
+    // the gun was ready between two ticks: its next shot counts from there, or every gap would be rounded up to whole ticks (MP9 0.083 s, not 0.07)
+    const at = t - p.nextFire < this.tickLen ? Math.min(t, p.nextFire) : t;
+    p.nextFire = at + (mode === 'fan' ? W.revolver.fanRof : scoped && W.scopedRof ? W.scopedRof : W.rof);
     if (mode === 'burst') {
       p.burstLeft = Math.max(0, p.burstLeft - 1);
-      p.nextFire = t + (p.burstLeft > 0 ? W.burst.gap : W.burst.cool);
+      p.nextFire = at + (p.burstLeft > 0 ? W.burst.gap : W.burst.cool);
     }
     ws.mag--;
     const spd = Math.hypot(p.vel.x, p.vel.z);
@@ -1572,7 +1578,7 @@ export class Sim {
 
   // ------------------------------------------------------------- main loop
   update(dt) {
-    this.time += dt;
+    this.time += dt; this.tickLen = dt;
     const t = this.time;
     if (this.phase === 'warmup') {
       if (this.players.size) this.startMatch();
