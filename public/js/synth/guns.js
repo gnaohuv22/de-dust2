@@ -141,9 +141,19 @@ const TAIL = {
   sniper:  [2.5, -4, 900, 5, 1.0, [[0.12, 1.5, 520, 200, 0.03, 0.4], [0.33, 2.0, 360, 160, 0.06, 0.24]]],
   sil:     [0.35, -22, 1300, 3, 0.35],
 };
+// the AWP's own: twice as long, over a deep boom (the last two numbers: its level, and how long the echoes hold) that rolls on between the houses
+const AWP = [4.6, 1, 900, 5, 0.9, [[0.12, 3.4, 520, 220, 0.03, 0.5], [0.33, 5, 380, 180, 0.06, 0.36], [0.62, 6, 300, 150, 0.14, 0.24]], 0.75, 1.9];
+// a boom that sinks from 96 to 42 Hz and two waves of low noise behind it. Part of it runs through a soft bend: the overtones up to 330 Hz let small speakers show it too
+function boom(s, v, len) {
+  const fuzz = s.ctx.createWaveShaper(), g = s.ctx.createGain(); g.gain.value = 0.3; fuzz.curve = Float32Array.from({ length: 257 }, (_, i) => { const x = i / 128 - 1; return Math.tanh(x * 2.6 + 0.35) - Math.tanh(0.35); });
+  fuzz.connect(s.filter('lowpass', 330, 0.5)).connect(g).connect(s.role('low'));
+  for (const to of ['low', fuzz]) s.tone(to, { dur: len * 0.42, f: 96, f2: 42, vol: 0.8 * v, attack: 0.006 });
+  for (const [t, dur, f, f2, attack, vol] of [[0, len * 0.95, 110, 62, 0.012, 1.5], [0.24, len * 1.15, 88, 54, 0.14, 0.9]]) for (const to of ['low', fuzz]) gust(s, to, { t, dur, f, f2, q: 0.9, vol: vol * v, attack, step: 0.09, rough: 3.5 });
+}
 const WALLS = [12, 20, 31, 45, 60];   // metres
-function tail(s, [len, , f, slaps, low, roll = []]) {
-  const k = (x) => s.vary(x, 0.12), near = len < 0.5 ? 0.45 : 1, fade = len * 1.22;   // fade: s to -80 dB
+function tail(s, [len, , f, slaps, low, roll = [], deep = 0, hold = 1.22]) {
+  if (deep) boom(s, deep, len);
+  const k = (x) => s.vary(x, 0.12), near = len < 0.5 ? 0.45 : 1, fade = len * hold;   // fade: s to -80 dB
   // the wash (level 1 = the loudness the slaps are measured against), a brighter part that dies sooner and a duller one that stays
   gust(s, 'tail', { dur: fade, f: f * 1.2, f2: f * 0.4, type: 'lowpass', q: 0.5, vol: 0.36, attack: 0.014, hp: 210, step: 0.03, rough: 2.5 });
   gust(s, 'tail', { t: 0.01, dur: fade * 0.55, f: f * 1.6, f2: f * 0.7, type: 'lowpass', q: 0.5, vol: 0.3, attack: 0.02, hp: 260, step: 0.02, rough: 3 });
@@ -188,4 +198,5 @@ for (const id in G) { const c = { ...C[G[id][4]], ...G[id][5] }; add('gun.' + id
 for (const id in SIL) add('gun.' + id, 0.17, 4, SIL[id][4].loud, { hp: 60, drive: 0.9 }, silent, SIL[id], SIL[id][4].own);
 for (const id in TAIL) add('tail.' + id, TAIL[id][0], 3, TAIL[id][1], { hp: 120 }, tail, TAIL[id]);
 for (const id in FAR) add('far.' + id, FAR[id][0], 3, FAR[id][1], { hp: 85, drive: 1.6 }, far, FAR[id]);
+add('tail.awp', AWP[0], 3, AWP[1], { hp: 32 }, tail, AWP);
 export default D;

@@ -143,7 +143,7 @@ const FEEL_ID = { deagle: { i: 1.5, w: 28 }, revolver: { i: 1.6, w: 26 }, awp: {
 //   bolt: bolt-action cycle (AWP, SSG 08)   slide: pistol slide racked over the top   knob: TEC-9 bolt knob
 //   r8: spun once round the trigger finger (twirl.js)   pump: pump racked   dual: the right one across the middle, then the left, both rolled out into the aim
 //   nade: grenade tossed up and caught (pin stays in)   knife: flip / twirl / reverse-grip turn   c4: raise only
-// Pistols (slide, knob, r8, dual) are drawn without a sound.
+// Pistols sound quietly: the hand as it comes up, then the slide (slide, knob), the grip caught after the spin (r8) or the second gun (dual).
 // The action clock (dk) spans the weapon's deploy time less the holster, so it ends when the gun may fire; a shot,
 // reload, switch, melee, pin pull or plant cuts it short and the pose blends out over DRAW_CUT.
 const DRAW_TPL_OF = { side: 'rack', top: 'rack', rear: 'rear', hk: 'hk', bolt: 'bolt', slide: 'pistol', knob: 'pistol', r8: 'r8', pump: 'pump', dual: 'dual', nade: 'nade', knife: 'knife', c4: 'c4', none: 'c4' };
@@ -152,7 +152,7 @@ const DRAW_LEAN = {
   pump: [0, 0.015, 0, 0.06, 0.04, 0.12],
 };
 // s from the start of a handling sound to its main hit (a slide, then the stop): the cue starts that much before the part gets there
-const CUE_LEAD = { boltback: 0.057, chback: 0.055, boltpull: 0.07, boltpush: 0.068, pumpback: 0.057, pumpfwd: 0.052, magin: 0.044, shell: 0.049, hkslap: 0.014 };
+const CUE_LEAD = { boltback: 0.057, chback: 0.055, boltpull: 0.07, boltpush: 0.068, pumpback: 0.057, pumpfwd: 0.052, magin: 0.044, shell: 0.049, hkslap: 0.014, pistolup: 0.055, pistolback: 0.045 };
 // working the action after a shot: [s after it, sound]
 const BOLT_CYCLE = [[0.35, 'boltlift'], [0.44, 'boltpull'], [0.65, 'boltpush'], [0.86, 'boltlock']], PUMP_CYCLE = [[0.31, 'pumpback'], [0.51, 'pumpfwd']];
 const DRAW_CUT = 0.13;   // s (long enough for the hand to let go of a rear handle ~0.4 m from its home)
@@ -564,11 +564,12 @@ export class ViewModel {
       for (let i = 0; i < 6; i++) D.pos[i] = lean[i] * w;
     }
     if (racks || ds === 'hk' || ds === 'bolt') this.flow(k, 'draw' + this.act, T, D.pos, (this.drawKeys ||= {})[this.act] ||= LIFT[this.act].filter(p => p[0] !== '~b0'), LIFT.home);
+    if (k0 === 'pistol') this.dcross(0.095 * sec, 'pistolup');
     if (racks) {
       D.lhOn = true; const z = this.rackMove(k, T, sec, null, 0, D.lh);
       if (ds === 'slide') D.slide = z; else D.bolt = z;
       D.jolt = 0.35 * knock(T.b2 - 0.01 * sec, 0.14 * sec, k);
-      if (k0 !== 'pistol') { this.dcross(T.b1, 'chback'); this.dcross(T.b2, 'chfwd'); }
+      const pistol = k0 === 'pistol'; this.dcross(T.b1, pistol ? 'pistolback' : 'chback'); this.dcross(T.b2, pistol ? 'pistolfwd' : 'chfwd');
     } else if (ds === 'hk') {
       // HK: back and flicked up into the notch, a beat, then slapped down so it flies forward
       const pull = sq(T._b1, T.b1, k), slap = eo(T._b2, T.b2, k), L = D.lh.copy(B); D.lhOn = true;
@@ -585,6 +586,7 @@ export class ViewModel {
       this.dcross(T.f, 'boltpush'); this.dcross(T.b2, 'boltlock');
     } else if (ds === 'r8') {
       // (the R8 and the Desert Eagle spin round the trigger finger: twirl.js)
+      this.dcross((this.id === 'deagle' ? 0.475 : 0.54) * sec, 'pistolcatch');
     } else if (ds === 'pump') {
       // pump racked hard, the support hand riding it; the gun rocks back with the pull
       D.pump = this.pumpD * (ei(T._b1, T.b1, k) - ei(T._b2, T.b2, k));
@@ -593,7 +595,7 @@ export class ViewModel {
       D.lhOn = true; D.lh.copy(this.foreHome); D.lh.z += D.pump;
       this.dcross(T.b1, 'pumpback'); this.dcross(T.b2, 'pumpfwd');
     } else if (ds === 'dual') {
-      this.twoFlow(k, 'drawR', T, D.two, 0); this.twoFlow(k, 'drawL', T, D.two, 6);
+      this.dcross(0.275 * sec, 'pistolup'); this.twoFlow(k, 'drawR', T, D.two, 0); this.twoFlow(k, 'drawL', T, D.two, 6);
     } else if (ds === 'nade' && !this.view.moves) {
       // a small flick tosses it up out of the palm (one turn so the markings show), it drops back and the fingers
       // close on the spoon (the pin stays in: it is pulled when the grenade is primed)

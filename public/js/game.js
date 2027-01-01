@@ -62,13 +62,16 @@ function soundOcclusion(ear, pos) {
 
 // Reverb send for a sound made at pos: under a roof (the tunnels, Mid Doors, the B building) it rings, out in
 // the open streets only a short tail is left. Cached per half-metre cell and height band.
-const ROOM = new Map();
+// What counts is what a sound meets on its way up: 11 rays, straight up and on two cones, 9 m long. (Not ceilingAt: that is the ceiling for
+// bodies, which Inferno has as an invisible lid over most of its streets, and one beam overhead is no roof either.)
+const ROOM = new Map(), UP = [[0, 1, 0]];
+for (const [el, off] of [[75, 0], [58, 0.5]]) for (let i = 0; i < 5; i++) { const a = (i + off) / 5 * 2 * Math.PI, c = Math.cos(el * DEG); UP.push([Math.cos(a) * c, Math.sin(el * DEG), Math.sin(a) * c]); }
 function roomReverb(pos) {
   const key = Math.floor(pos[0] * 2) + ',' + Math.floor(pos[2] * 2) + ',' + Math.floor(pos[1]);
   let v = ROOM.get(key);
   if (v === undefined) {
-    const roof = ceilingAt(pos[0], pos[2], pos[1], 0.2);
-    v = Number.isFinite(roof) && roof - pos[1] < 8 ? 0.42 : 0.07;
+    let n = 0; for (const d of UP) if (raycast(pos[0], pos[1], pos[2], d[0], d[1], d[2], 9)) n++;
+    v = 0.07 + 0.35 * Math.min(1, Math.max(0, (n / UP.length - 0.45) / 0.45));
     ROOM.set(key, v);
   }
   return v;

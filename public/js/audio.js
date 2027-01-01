@@ -28,7 +28,7 @@ export function loadSounds() {
 }
 
 // the open-air tail and the distant report of a gun, by its class
-const TAIL = { deagle: 'heavy', revolver: 'heavy', usp: 'sil', m4a1s: 'sil', mp5sd: 'sil' }, FAR = { mg: 'rifle' };
+const TAIL = { deagle: 'heavy', revolver: 'heavy', usp: 'sil', m4a1s: 'sil', mp5sd: 'sil', awp: 'awp' }, FAR = { mg: 'rifle' };
 
 export class Sfx {
   constructor(ctx = null) {
@@ -130,12 +130,13 @@ export class Sfx {
   // sound of its own, turned down by the shooter's next shot: automatic fire stays a row of clear reports with one long tail at its end
   gun(w, pos, id = 0) {
     const type = WEAPONS[w]?.type; if (!type) return;
-    const now = this.ctx.currentTime, L = this.listenerPos, at = pos || L, tail = TAIL[w] || FAR[type] || type, quiet = tail === 'sil', o = this.out(pos, 1, !quiet, true);
+    const now = this.ctx.currentTime, L = this.listenerPos, at = pos || L, tail = TAIL[w] || FAR[type] || type, roll = tail === 'awp' ? 0.25 : 0, quiet = tail === 'sil', o = this.out(pos, 1, !quiet, true);
     this.tails.get(id)?.setTargetAtTime(0.28, now, 0.02);
-    const wet = 10 ** ((TUNE['gun.' + w]?.tail || 0) / 20) * (this.roomAt && this.roomAt(at) > 0.25 ? 0.4 : 1), g = this.ctx.createGain(); g.connect(o); this.tails.set(id, g.gain);   // under a roof the reverb takes over
+    const wet = 10 ** ((TUNE['gun.' + w]?.tail || 0) / 20) * (1 - 0.3 * (this.roomAt ? Math.min(1, Math.max(0, (this.roomAt(at) - 0.07) / 0.35)) : 0)), g = this.ctx.createGain(); g.connect(o); this.tails.set(id, g.gain);   // under a roof the reverb takes over a part
     // with distance the crack gives way to the rolling report
     const d = pos ? Math.hypot(pos[0] - L[0], pos[1] - L[1], pos[2] - L[2]) : 0, k = quiet ? 0 : Math.min(1, Math.max(0, (d - 12) / 50)) * Math.PI / 2;
-    if (k < 1.55) { this.play('gun.' + w, null, Math.cos(k), { dest: o, vary: 0.015 }); this.play('tail.' + tail, null, Math.cos(k) * wet, { dest: g, t: 0.035, vary: 0.04 }); }
+    if (k < 1.55) this.play('gun.' + w, null, Math.cos(k), { dest: o, vary: 0.015 });
+    if (k < 1.55 || roll) this.play('tail.' + tail, null, (Math.cos(k) + roll * Math.sin(k)) * wet, { dest: g, t: 0.035, vary: 0.04 });   // (roll: how much of the AWP's long echo still follows its distant report)
     if (k > 0.03) this.play('far.' + (FAR[type] || type), null, Math.sin(k), { dest: g, vary: 0.04 });
   }
   // the last quarter of a magazine (10 rounds at most) warns on my own (or the spectated) shots: a thin tick, firmer and a little higher as

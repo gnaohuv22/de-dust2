@@ -74,7 +74,7 @@ What the user asked for:
 - The draw uses the same handle pull as the end of the reload.
 - The gun returns to the aim in one sweep, without a second lift.
 - An arm never covers the middle of the screen.
-- Pistols make no sound when drawn. Ask before you add any new sound.
+- Pistols have quiet draw cues (pistolup, pistolback, pistolfwd, pistolcatch): keep them in step with the animation. Ask before you add any new sound.
 
 ## 5. Compare with the video
 

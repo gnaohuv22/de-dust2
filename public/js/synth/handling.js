@@ -93,6 +93,11 @@ const stop = (s, v, { p, rate = 1, at, f, f2, slide = 0.3, first = 0.3, voice, k
 add('boltback', -16, 0.27, (s) => stop(s, 1, { p: 'bolt', at: s.rnd(0.052, 0.06), f: 2800, f2: 1900, first: 0.4, voice: [2000, 0.9, 0.07, 0.8], knock: [290, 0.10, 0.75] }));
 add('boltfwd', -14, 0.24, (s) => home(s, 1, { p: 'bolt', rate: 1.05, voice: [3000, 0.8, 0.055, 1], knock: [280, 0.10, 0.85], second: 0.006, twang: 0.08 }));
 add('sliderelease', -14, 0.24, (s) => home(s, 1, { p: 'slide', rate: 0.95, voice: [2500, 0.8, 0.06, 1], knock: [320, 0.10, 0.9], second: 0.008, twang: 0.07, snap: 0.65 }));
+// drawing a pistol: hand and cloth as it comes up, the slide pulled back and let go (quieter than in a reload), or the grip slapping into the palm after a spin
+add('pistolup', -25, 0.2, (s) => { const on = body(s, P.pmag, 0.14, 1.1); rub(s, 'body', { dur: 0.13, f: 900, f2: 1500, q: 0.5, vol: 0.3, up: 0.35, end: 0.05, rough: 0.9, step: 0.004 }); const t = s.rnd(0.05, 0.062); hit(s, t, 0.8, { ms: 0.4, edge: 0.4, snap: 0.1, voice: [800, 0.7, 0.05, 0.8], knock: [260, 0.07, 0.45] }); s.blast(on, { t: t + 0.003, ms: 0.14, vol: 0.7 }); });
+add('pistolback', -22, 0.22, (s) => stop(s, 1, { p: 'slide', rate: 1.02, at: s.rnd(0.042, 0.048), f: 3000, f2: 2000, slide: 0.34, first: 0.28, voice: [2400, 0.9, 0.05, 0.85], knock: [360, 0.08, 0.7] }));
+add('pistolfwd', -20, 0.24, (s) => home(s, 1, { p: 'slide', rate: 0.97, voice: [2500, 0.8, 0.055, 1], knock: [310, 0.1, 0.95], second: 0.007, twang: 0.06, snap: 0.55 }));
+add('pistolcatch', -22, 0.18, (s) => { const on = body(s, P.slide, 0.28, 0.9); hit(s, 0, 1, { ms: 0.4, edge: 0.45, snap: 0.15, voice: [720, 0.7, 0.06, 1], knock: [235, 0.09, 0.6] }); s.blast(on, { t: 0.003, ms: 0.11, vol: 0.8 }); s.blast(on, { t: s.rnd(0.016, 0.022), ms: 0.1, vol: 0.35 }); });
 add('boltrelease', -14, 0.26, (s) => { home(s, 1, { p: 'carrier', ms: 0.12, voice: [1500, 0.8, 0.10, 1.1], knock: [185, 0.15, 0.95], fizz: [0.15, 0.42], second: 0.012, edge: 0.42, snap: 0.42 }); rub(s, 'tail', { t: 0.014, dur: 0.22, f: 1150, f2: 1500, q: 5, vol: 0.4, up: 0.08, end: 0.05, rough: 0.8, step: 0.0045 }); });   // paddle: heavy, then the buffer spring
 add('hkslap', -13.5, 0.24, (s) => {
   const on = body(s, P.bolt, 0.4, 1.16), t = s.rnd(0.013, 0.016); hit(s, 0, 1, { ms: 0.4, edge: 0.7, snap: 0.25, voice: [650, 0.7, 0.06, 1.3], knock: [230, 0.09, 0.6] });
