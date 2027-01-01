@@ -93,7 +93,8 @@ export function pbr(color, surf) {
     const n = detail && detailTex(detail);
     if (n) { o.normalMap = n; o.normalScale = new THREE.Vector2(ns, ns); }
     if (surf === 'wood') { const c = detailTex('grain', true); if (c) o.map = c; }
-    pbrCache.set(key, new THREE.MeshStandardMaterial(o));
+    const m = new THREE.MeshStandardMaterial(o); m.userData.surf = SURF[surf] ? surf : 'polymer';   // (skins.js: which parts take a finish)
+    pbrCache.set(key, m);
   }
   return pbrCache.get(key);
 }

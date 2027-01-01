@@ -63,7 +63,7 @@ const SMOOTH = new Map();
 function smooth(hq, color, roughness, metalness) {
   if (!hq) return mat(color);
   const key = color + roughness + metalness;
-  if (!SMOOTH.has(key)) SMOOTH.set(key, new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+  if (!SMOOTH.has(key)) SMOOTH.set(key, Object.assign(new THREE.MeshStandardMaterial({ color, roughness, metalness }), { userData: { surf: roughness > 0.8 ? 'inset' : 'paint' } }));   // (surf: skins.js, which parts take a finish)
   return SMOOTH.get(key);
 }
 // an upright grip: rounded rectangular sections [y, zFront, zRear, width] from the top down, joined smoothly, with a cap at

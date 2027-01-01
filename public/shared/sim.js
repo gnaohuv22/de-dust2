@@ -3,6 +3,7 @@
 import { SIZE, SPAWNS, SPAWN_LOOK, siteAt, inBuyZone, heightAt, standHeight, raycast, DECK, SPOTS, TACTICS, WALK } from './map.js';
 import { DM_PHASES, dmAllowed } from './weapons.js';
 import { knifeOf } from './knives.js';
+import { skinsOf } from './skins.js';
 import { WEAPONS, EQUIPMENT, GRENADES, MAX_GRENADES, NADE, recoilAt, recoilNoise, boltTime, damageAt, shotEase, punchRecoverAfter, HIT_PUNCH, HIT_PUNCH_BOT, computeSpread, moveSpeed, throwVelocity, heDamage, HE_TEAM_DAMAGE, wallPen, penDamageMul, PEN_MAX_SURFACES, BOT_WALLBANG_DAMAGE, reloaded } from './weapons.js';
 import { wrapAngle, PHYS, TAG, tagMul, moveBody, eyeHeight, dirFromAngles, hitPlayer, stepNade, nadeFloor, fallSpeed, fallDamage, penetrate, pushOutOfBodies, smokeSegBlocks, smokeSolid, smokeDepthAt, SMOKE_HOLE, smokeHoleRadius, SMOKE, blockedAt, groundAt } from './physics.js';
 import { RUN_SPEED, BODY } from './body.js';
@@ -134,12 +135,13 @@ export class Sim {
   drainEvents() { const e = this.events; this.events = []; return e; }
 
   // ------------------------------------------------------------- players
-  addPlayer({ name, team, kn, bot = false, lab = null }) {
+  addPlayer({ name, team, kn, sk, bot = false, lab = null }) {
     const id = this.nextId++;
     if (team !== 'T' && team !== 'CT') team = this.autoTeam();
     const p = {
       id, name: String(name || 'Player').slice(0, 16), team, bot,
       kn: knifeOf(kn),   // which knife the others see (looks only: shared/knives.js)
+      sk: skinsOf(sk),   // the finish of each gun in his hands (looks only: shared/skins.js)
       alive: false, hp: 0, armor: 0, helmet: false, defuser: false, money: this.cfg.startMoney,
       pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, onGround: true,
       yaw: 0, pitch: 0, crouch: false, walk: false,
@@ -470,7 +472,6 @@ export class Sim {
       case 'sell': this.sell(p, m.item); break;
       case 'chat': this.emit({ type: 'chat', id, name: p.name, team: p.team, text: String(m.text || '').slice(0, 120) }); break;
       case 'dropreq': this.requestDrop(p, m.w); break;
-      case 'knife': p.kn = knifeOf(m.k); break;
       case 'cmd': this.command(p, m); break;
     }
   }
@@ -1370,7 +1371,7 @@ export class Sim {
     } else {
       const ws = p.inv[slot];
       if (!ws) return;
-      p.inv[slot] = null; d = { id: this.nextDropId++, kind: 'gun', w: ws.id, ws, x, y, z };
+      p.inv[slot] = null; d = { id: this.nextDropId++, kind: 'gun', w: ws.id, ws, x, y, z, sk: p.sk[ws.id] };   // (it keeps his finish on the floor; whoever takes it sees his own)
     }
     d.noPick = p.id; d.noPickUntil = this.time + 1.0;
     if (throwDist > 0 && slot === 1 && !p.bot) { d.own = true; p.lastThrow = d.id; }   // (a primary a human threw down himself, see ownGun)
@@ -1664,7 +1665,7 @@ export class Sim {
         ...(this.dm() && p.alive ? { bl: r2(Math.max(0, (p.spawnT || 0) + this.cfg.dmBuyTime - t)) } : {}),   // (Deathmatch: own buy time left after the spawn)
         ...(this.dm() ? { im: p.alive && this.immune(p) ? r2(p.prot.until - t) : 0, ie: p.prot && p.prot.ends ? 1 : 0 } : {}),   // (spawn protection: seconds left; ie = running out, the player has acted. Always sent: a delta snapshot cannot take a field away)
         x: r2(p.pos.x), y: r2(p.pos.y), z: r2(p.pos.z), vx: r2(p.vel.x), vz: r2(p.vel.z),
-        yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p), kn: p.kn,
+        yaw: r3(p.yaw), pitch: r3(p.pitch), crouch: p.crouch, slot: p.slot, w: this.curWeaponId(p), kn: p.kn, sk: p.sk[this.curWeaponId(p)] || '',
         mag: ws ? ws.mag : 0, res: ws ? ws.reserve : 0,
         // [id, mag, reserve, burst mode 0/1]
         i1: p.inv[1] ? [p.inv[1].id, p.inv[1].mag, p.inv[1].reserve, p.inv[1].burst ? 1 : 0] : null,
@@ -1688,7 +1689,7 @@ export class Sim {
       t: 'snap', time: r2(t), phase: this.phase, left: r2(Math.max(0, this.phaseEnd - t)), round: this.roundNum,
       score: this.score, players, bomb, maxRounds: this.cfg.maxRounds, ot: this.ot, otLen: this.cfg.otRounds,
       buyLeft: this.phase === 'freeze' ? r2(this.cfg.buyTime + this.phaseEnd - t) : this.lab() ? 999 : this.phase === 'live' ? r2(Math.max(0, this.liveStart + this.cfg.buyTime - t)) : 0,
-      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null), ...(t < d.land ? { fx: r2(d.fx), fy: r2(d.fy), fz: r2(d.fz), t0: r2(d.t0), ft: r2(d.land - d.t0) } : null) })),
+      drops: this.drops.map(d => ({ id: d.id, kind: d.kind, w: d.w, x: r2(d.x), y: r2(d.y), z: r2(d.z), ...(d.ws ? { mag: d.ws.mag, res: d.ws.reserve } : null), ...(d.sk ? { sk: d.sk } : null), ...(d.forId && t < d.forUntil ? { f: d.forId } : null), ...(t < d.land ? { fx: r2(d.fx), fy: r2(d.fy), fz: r2(d.fz), t0: r2(d.t0), ft: r2(d.land - d.t0) } : null) })),
       loss: { T: this.lossPay('T'), CT: this.lossPay('CT') },   // what losing this round pays
       nades: this.nades.map(g => ({ id: g.id, w: g.w, x: r2(g.x), y: r2(g.y), z: r2(g.z), vx: r2(g.vx), vy: r2(g.vy), vz: r2(g.vz) })),
       smokes: this.smokes.map(s => ({ id: s.id, x: r2(s.x), y: r2(s.y), z: r2(s.z), dr: s.dr, age: r2(t - s.born), left: r2(s.until - t), holes: s.holes ? s.holes.map(h => [r2(h[0]), r2(h[1]), r2(h[2]), r2(h[3])]) : undefined })),

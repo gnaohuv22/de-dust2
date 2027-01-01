@@ -14,6 +14,7 @@ import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 import { WEAPONS } from '../shared/weapons.js';
 import { MOVE } from '../shared/body.js';
 import { gunView } from './guns/index.js';
+import { paintGun, disposeSkins } from './skins.js';
 import { SPIN, spinTime, spinStep, spinPose, spinDrop, drawSpin, spunDraw, drawCues } from './twirl.js';
 import { swing, swingPose, restView, restElbow } from './knifeswing.js';
 import { movePose, pickMove, attack, restAt, THROWN } from './knifemoves.js';
@@ -192,7 +193,7 @@ function track(frames, u) {
 }
 
 // soft warm "desert sky" environment so metal parts get believable reflections
-function makeEnv(renderer) {
+export function makeEnv(renderer) {
   const s = new THREE.Scene();
   const geo = new THREE.SphereGeometry(10, 32, 16);
   const cols = [], pos = geo.attributes.position;
@@ -355,7 +356,7 @@ export class ViewModel {
   // frees the GPU memory of everything this renderer drew in first person (the shared models, their textures and the arms): the next match
   // has a renderer of its own and uploads them again
   dispose() {
-    freeArms(this); this.flash.dispose(); this.flash2.dispose(); this.envTarget?.dispose(); for (const g of Object.values(LOADS)) g.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+    disposeSkins(); freeArms(this); this.flash.dispose(); this.flash2.dispose(); this.envTarget?.dispose(); for (const g of Object.values(LOADS)) g.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
     for (const id of [...Object.keys(WEAPONS), ...KNIFE_MODELS]) for (const hq of [true, false]) if (hasGunTemplate(id, hq)) warmGun(id, hq).traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { for (const n in m) if (m[n] && m[n].isTexture) m[n].dispose(); m.dispose(); } } });
   }
 
@@ -369,7 +370,8 @@ export class ViewModel {
 
   // Weapon switch: the gun in hand drops out of view first (HOLSTER s), then the new one is built and
   // drawn (it comes up from below with a roll over the weapon's deploy time). Called every frame.
-  setWeapon(id, team, pickup = false) {
+  paint(finish) { this.finish = finish; paintGun(this.gun, finish); if (this.gun2) paintGun(this.gun2, finish); }
+  setWeapon(id, team, pickup = false, finish = '') {   // finish: shared/skins.js
     if (!pickup && this.id && this.view?.moves?.throw && this.id !== id && this.throwT < 0.5) {
       if (this.throwT < THROWN) return;   // the arm is still on its way through the picture
       this.holsterT = HOLSTER;            // the hand is empty: nothing to put away
@@ -377,6 +379,7 @@ export class ViewModel {
     if (!pickup && this.id === id && this.team === team) {
       // switched back before the holster finished: come back up from where the gun got to
       // (the sim restarts the deploy, so the action is worked again from where the raise got to)
+      if (finish !== this.finish) this.paint(finish);
       if (this.pending) {
         this.drawT = Math.min(this.drawT, 1 - eo(0, HOLSTER, this.holsterT)); this.pending = null; this.holsterT = -1;
         if (this.drawFull) this.dk = this.lastDk = this.DT.r * this.drawT;
@@ -442,6 +445,7 @@ export class ViewModel {
       this.shell = null;   // what the loading hand holds (armHolds: between thumb and index finger): a shell, the speed loader's rounds
       if (this.lh.userData.arm && (gun.userData.crane || (k === 'shotgun' && !gun.userData.mag))) { this.shell = loadIn(gun.userData.crane ? gun.userData.chambers || 0.0145 : 0); this.shell.visible = false; this.lh.add(this.shell); }
     }
+    this.paint(finish);
     gun.add(this.flash);
     this.flash.position.copy(gun.userData.muzzle.position);
     if (this.gun2) { this.gun2.add(this.flash2); this.flash2.position.copy(this.gun2.userData.muzzle.position); }

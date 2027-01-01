@@ -85,14 +85,45 @@
   .knCard { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 4px 6px; border: 1px solid #4a4438; border-radius: 3px; background: #262930; color: #d6cfc0; font-size: 12px; letter-spacing: 0 !important; }
   .knCard canvas { width: 100%; height: auto; max-width: 132px; display: block; }
   .knCard:hover { background: #353a43; } .knCard[aria-pressed="true"] { border-color: #f0b24a; background: #3d3322; color: #ffd98a; }
+  /* gun skins: a tile for every gun in the skin it wears; a click opens that gun with a tile for every skin */
+  .skBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 10px; } .skBar .skInfo { margin-left: auto; font-size: 13px; color: #b3a98f; }
+  .skBar button[aria-pressed="true"] { background: #c8902c; color: #111; }
+  .skGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; align-content: start; }
+  .skTile { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 4px 8px 7px; text-align: left; letter-spacing: 0 !important; border: 1px solid #4a4438; border-radius: 3px; background: linear-gradient(#3b3f47, #24272d 78%); color: #efe6d2; font-size: 13px; }
+  .skTile[hidden] { display: none; }
+  .skTile:hover { background: linear-gradient(#4b5059, #2e323a 78%); } .skTile[aria-pressed="true"] { border-color: #f0b24a; box-shadow: inset 0 0 0 1px #f0b24a; }
+  .skTile canvas { display: block; width: 100%; aspect-ratio: 2 / 1; } .skTile small { font-size: 12px; font-weight: 600; color: #9d9788; } .skTile.worn small, .skTile[aria-pressed="true"] small { color: #ffd98a; }
+  .skOne { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 44%); gap: 14px; } .skOne .skGrid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; max-height: min(62vh, 560px); overflow-y: auto; scrollbar-width: thin; }
+  .skStage { aspect-ratio: 16 / 10; background: radial-gradient(ellipse at 50% 42%, #7d7b76, #34332f 88%); } .skStage canvas { cursor: grab; touch-action: none; }
+  @media (max-width: 760px) { .skOne { grid-template-columns: minmax(0, 1fr); } .skOne .skGrid { max-height: none; } .skGrid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); } }
   @media (max-width: 700px) { .knWrap { grid-template-columns: minmax(0, 1fr); } .knGrid { grid-template-columns: repeat(4, 1fr); } }
-  .xhWrap { display: flex; gap: 18px; align-items: flex-start; }
-  #xhPreview { width: 200px; height: 200px; border-radius: 4px; border: 1px solid #4a3d28; flex: none;
-    background: linear-gradient(180deg, #8fb7e6 0%, #e7d6b1 48%, #c49a63 52%, #a37b4d 100%); }
-  .swatches { display: flex; gap: 5px; }
-  .swatches span { width: 22px; height: 22px; border-radius: 3px; border: 2px solid #222; cursor: pointer; }
-  .swatches span.on { border-color: #fff; }
-  .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+  /* crosshair editor (xhpanel.js) */
+  .panel:has(#tabXh.on) { width: min(1120px, 96vw); max-width: none; }
+  .xhWrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 36%); gap: 20px; margin-top: 12px; }
+  .xhWrap [hidden] { display: none !important; }
+  .xhStage { position: relative; aspect-ratio: 16 / 9; border: 1px solid #4a3d28; border-radius: 4px; overflow: hidden; background: #6b6455; }
+  .xhStage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; touch-action: none; }
+  .xhStage canvas:focus-visible { outline: 2px solid #ffd98a; outline-offset: -2px; }
+  .xhHint { position: absolute; left: 10px; bottom: 8px; padding: 2px 8px; font-size: 12px; color: #f3ead8; background: rgba(10,8,5,0.6); border-radius: 3px; pointer-events: none; }
+  .xhTools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .xhSeg { display: flex; border: 1px solid #4a4438; border-radius: 3px; overflow: hidden; }
+  .xhSeg button { padding: 6px 11px; font-size: 12px; letter-spacing: 0 !important; border-radius: 0; background: #262930; color: #cfc7b6; } .xhSeg button + button { border-left: 1px solid #4a4438; }
+  .xhSeg button:hover { background: #353a43; } .xhSeg button[aria-pressed="true"] { background: var(--accent, #c8902c); color: #111; } .xhSeg button:focus-visible { outline-offset: -2px !important; }
+  .xhWrap .xhHead { margin: 16px 0 7px; padding-bottom: 4px; font-size: 13px; letter-spacing: .04em; text-transform: none; color: #d9b36c; border-bottom: 1px solid #4a3d28; } .xhRight > .xhHead:first-child { margin-top: 0; }
+  .xhTiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .xhTile { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; min-height: 62px; padding: 4px 4px 6px; font-size: 12px; letter-spacing: 0 !important; color: #d6cfc0; background: linear-gradient(#4a4e55, #2b2e34); border: 1px solid #4a4438; border-radius: 3px; }
+  .xhTile canvas { width: 84px; height: 52px; display: block; } .xhTile:hover { background: linear-gradient(#5a5f67, #383c43); } .xhTile[aria-pressed="true"] { border-color: #f0b24a; box-shadow: inset 0 0 0 1px #f0b24a; color: #ffd98a; }
+  .xhAdd { background: none; border-style: dashed; color: #b3a98f; } .xhAdd:hover { background: rgba(255,255,255,0.07); color: #fff; }
+  .xhMine { position: relative; } .xhDel { position: absolute; right: 3px; top: 3px; width: 20px; height: 20px; padding: 0; font-size: 10px; letter-spacing: 0 !important; line-height: 1; background: rgba(10,8,5,0.6); color: #e9dcc0; } .xhDel:hover { background: #a33a2c; color: #fff; }
+  .xhRow { display: grid; grid-template-columns: 92px minmax(0, 1fr) 36px; gap: 10px; align-items: center; min-height: 30px; font-size: 14px; color: #ccc; } .xhRow > :nth-child(2):last-child { grid-column: 2 / -1; justify-self: start; }
+  .xhRow input[type=range] { width: 100%; margin: 0; accent-color: var(--accent, #c8902c); } .xhRow .val { text-align: right; font-size: 13px; color: #f0c674; font-variant-numeric: tabular-nums; }
+  .xhCheck { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #a79f8e; cursor: pointer; } .xhCheck input { flex: none; margin: 0; accent-color: var(--accent, #c8902c); }
+  .xhSwatches { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; } .xhSwatches button { width: 24px; height: 24px; padding: 0; border: 2px solid #17150f; border-radius: 3px; } .xhSwatches button[aria-pressed="true"], .xhSwatches input.on { border-color: #fff; box-shadow: 0 0 0 1px #000; }
+  .xhSwatches input { width: 34px; height: 24px; border-width: 2px; border-radius: 3px; }
+  .xhNote { margin: 2px 0 6px; font-size: 12px; line-height: 1.7; color: #e0b060; } .xhNote button { padding: 2px 8px; }
+  .xhCode { display: flex; gap: 6px; } .xhCode input[type=text] { flex: 1; width: auto !important; min-width: 0; font-size: 13px !important; } .xhCode button { white-space: nowrap; } .xhSay { min-height: 18px; margin-top: 4px; font-size: 12px; color: #9fd08c; } .xhSay.bad { color: #ff8a70; }
+  .xhFoot { display: flex; gap: 6px; margin-top: 8px; }
+  @media (max-width: 820px) { .xhWrap { grid-template-columns: minmax(0, 1fr); } }
   /* ---------- HUD */
   #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; text-shadow: 1px 1px 2px #000; }
   .hudbox { position: absolute; background: linear-gradient(90deg, rgba(0,0,0,0.55), rgba(0,0,0,0.25)); border-radius: 4px; padding: 6px 12px; }
@@ -216,7 +247,8 @@
   #chatLog { position: absolute; left: 16px; bottom: 100px; font-size: 14px; max-width: 480px; }
   #chatLog div { background: rgba(0,0,0,0.35); padding: 1px 6px; margin-top: 2px; }
   #chatInput { position: absolute; left: 16px; bottom: 72px; width: 420px; pointer-events: auto; }
-  #spec { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); font-size: 16px; background: rgba(0,0,0,0.45); padding: 4px 14px; }
+  #spec { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); font-size: 16px; text-align: center; white-space: nowrap; background: rgba(0,0,0,0.55); padding: 5px 16px; border-bottom: 2px solid #777; }
+  #spec.T { border-color: #f0c060; } #spec.CT { border-color: #7fb8ff; } #spec small { display: block; font-size: 12px; color: #c4beb0; margin-top: 2px; }
   #fps { position: absolute; right: 6px; bottom: 2px; font-size: 11px; color: #aaa; }
   /* ---------- practice range: a narrow menu at the right, the view stays in sight */
   #labMenu { position: fixed; right: 18px; top: 50%; transform: translateY(-50%); z-index: 20; width: 250px; padding: 14px 16px 16px; color: #e9dcc0; background: rgba(14,16,20,0.9); border-left: 3px solid #f0c674; }
@@ -483,7 +515,7 @@
   /* sheets (LAN / settings / controls) */
   .mm-sheetWrap { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: rgba(6,4,2,0.62); padding: 16px; animation: mmFade .18s ease; }
   .mm-sheet { width: min(760px, 100%); max-height: 100%; overflow-y: auto; background: rgba(20,17,13,0.97); border: 1px solid var(--edge); border-top: 3px solid var(--accent); border-radius: 3px; padding: 18px 24px 20px; box-shadow: 0 20px 60px #000c; animation: mmRise .22s ease; scrollbar-width: thin; }
-  #sheetKnife .mm-sheet { width: min(980px, 100%); }
+  #sheetKnife .mm-sheet { width: min(980px, 100%); } #sheetSkins .mm-sheet { width: min(1180px, 100%); } #sheetXh .mm-sheet { width: min(1120px, 100%); }
   .mm-sheet h2 { margin: 0 0 4px; border: 0; padding: 0; font-size: 22px; letter-spacing: .14em; color: var(--ink); }
   .mm-sheet h4 { margin: 18px 0 6px; font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent2); border-bottom: 1px solid rgba(255,235,200,0.12); padding-bottom: 4px; }
   .mm-sheet .sub { margin-bottom: 10px; color: var(--mute); }
@@ -492,7 +524,6 @@
   .mm-sheet .row input[type=text] { width: auto; }
   .mm-sheet .row input[type=number] { width: 76px; }
   .mm-sheet .row input[type=range] { width: 200px; }
-  #sheetXh .row input[type=range] { width: 170px; } #sheetXh #xhDotSize { width: 90px; } #sheetXh .row select { width: auto; }
   .mm-sheet .keys { columns: 2; }
   .mm-sheet .keys b { color: var(--accent2); }
   .mm-sheet .mm-close { float: right; padding: 6px 12px; font-size: 12px; background: rgba(255,255,255,0.08); color: var(--ink); }
@@ -633,6 +664,10 @@
           <svg viewBox="0 0 24 24"><path d="M10.5 13.5L20 4c1 4-.5 8-6.5 12.5z"/><path d="M9 12l4 4M10 14.5L4.5 20"/></svg>
           <span>Knife</span>
         </button>
+        <button id="openSkins" class="mm-btn" type="button" data-sheet="sheetSkins">
+          <svg viewBox="0 0 24 24"><path d="M3 8h18v4h-8l-1.5 3H9l-2 5H3.5L5 12H3z"/><path d="M8 8l-2 4M13 8l-2 4"/></svg>
+          <span>Gun skins</span>
+        </button>
         <button id="openXh" class="mm-btn" type="button" data-sheet="sheetXh">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>
           <span>Crosshair</span>
@@ -716,7 +751,15 @@
     <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="knTitle">
       <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
       <h2 id="knTitle">KNIFE</h2>
-      <div id="knMenuHost"></div>
+      <div id="knMenuHost" class="knWrap"></div>
+    </div>
+  </div>
+
+  <div id="sheetSkins" class="mm-sheetWrap hidden" data-sheet-root>
+    <div class="mm-sheet" role="dialog" aria-modal="true" aria-labelledby="skTitle">
+      <button type="button" class="mm-close" data-close>CLOSE (Esc)</button>
+      <h2 id="skTitle">GUN SKINS</h2>
+      <div id="skMenuHost"></div>
     </div>
   </div>
 
@@ -737,7 +780,7 @@
         <div><b>R</b>reload</div><div><b>Space</b>jump</div><div><b>C / Ctrl</b>crouch</div><div><b>Shift</b>walk (quiet)</div>
         <div><b>1 2 3 5</b>weapon slots</div><div><b>4</b>grenades (again = next)</div><div><b>Q / Wheel</b>switch weapon</div><div><b>B</b>buy menu (R in it = rebuy last)</div><div><b>J</b>ask the team for a drop</div>
         <div><b>E</b>defuse / pick up what you aim at</div><div><b>G</b>drop weapon</div><div><b>Tab</b>scoreboard</div><div><b>Y</b>chat</div>
-        <div><b>Grenade</b>release LMB throw · RMB lob · both medium</div><div><b>Spectating</b>LMB / RMB next player · V view</div><div><b>Knife</b>LMB slash · RMB heavy stab</div>
+        <div><b>Grenade</b>release LMB throw · RMB lob · both medium</div><div><b>Spectating</b>LMB / RMB next player · Space / V view</div><div><b>Knife</b>LMB slash · RMB heavy stab</div>
         <div><b>M</b>map overview</div><div><b>F</b>inspect weapon</div>
         <div><b>F2</b>map inspector (offline)</div><div><b>Esc</b>pause / settings (again: resume; hold: leave full screen)</div>
       </div>
@@ -750,7 +793,7 @@
   <div class="panel">
     <h1 style="font-size:28px">PAUSED</h1>
     <div class="row"><button id="resumeBtn">RESUME</button><button id="teamT" class="secondary">Join T</button><button id="teamCT" class="secondary">Join CT</button></div>
-    <div class="tabs"><button data-tab="tabMatch" class="on">Match</button><button data-tab="tabKnife">Knife</button><button data-tab="tabXh">Crosshair</button><button data-tab="tabSet">Settings</button></div>
+    <div class="tabs"><button data-tab="tabMatch" class="on">Match</button><button data-tab="tabXh">Crosshair</button><button data-tab="tabSet">Settings</button></div>
 
     <div class="tab on" id="tabMatch">
       <div class="row"><label>Bots per team</label><button id="botMinus" class="secondary">&minus;</button><span id="quotaVal">5</span><button id="botPlus" class="secondary">+</button></div>
@@ -759,32 +802,8 @@
       <div class="row" style="margin-top:14px"><button id="leaveBtn" class="secondary">Leave to main menu</button></div>
     </div>
 
-    <div class="tab" id="tabKnife"><div class="knWrap"></div></div>
-
     <div class="tab" id="tabXh">
-      <div class="xhWrap">
-        <canvas id="xhPreview" width="200" height="200"></canvas>
-        <div style="flex:1">
-          <div class="row"><label>Presets</label><div class="presets">
-            <button class="secondary small" data-preset="dot">Dot only</button>
-            <button class="secondary small" data-preset="classicdot">Classic + dot</button>
-            <button class="secondary small" data-preset="static">Small static</button>
-            <button class="secondary small" data-preset="circle">Circle + dot</button>
-          </div></div>
-          <div class="row"><label>Style</label><select id="xhStyle">
-            <option value="classic">Classic (dynamic)</option><option value="static">Classic (static)</option>
-            <option value="dot">Dot only</option><option value="circle">Circle</option></select></div>
-          <div class="row"><label>Center dot</label><input id="xhDot" type="checkbox"><label style="min-width:auto">Size</label><input id="xhDotSize" type="range" min="1" max="8" step="1" style="width:100px"><span class="val" id="xhDotSizeV"></span></div>
-          <div class="row"><label>Color</label><div class="swatches" id="xhSwatches"></div><input id="xhColor" type="color"></div>
-          <div class="row"><label>Length</label><input id="xhSize" type="range" min="0" max="20" step="1"><span class="val" id="xhSizeV"></span></div>
-          <div class="row"><label>Thickness</label><input id="xhThick" type="range" min="1" max="6" step="1"><span class="val" id="xhThickV"></span></div>
-          <div class="row"><label>Gap</label><input id="xhGap" type="range" min="-2" max="16" step="1"><span class="val" id="xhGapV"></span></div>
-          <div class="row"><label>Opacity</label><input id="xhAlpha" type="range" min="0.2" max="1" step="0.05"><span class="val" id="xhAlphaV"></span></div>
-          <div class="row"><label>Outline</label><input id="xhOutline" type="checkbox"><label style="min-width:auto">T-style</label><input id="xhT" type="checkbox"></div>
-          <div class="row"><label>Follow recoil</label><input id="xhRecoil" type="checkbox"></div>
-          <div class="row"><button id="xhReset" class="secondary small">Reset to default</button></div>
-        </div>
-      </div>
+      <div class="xhWrap"></div>
     </div>
 
     <div class="tab" id="tabSet">

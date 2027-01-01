@@ -220,7 +220,7 @@ server.on('upgrade', (req, socket) => {
     if (m.t === 'join' && !clients.has(ws)) {
       if (!ws.open) return;
       if (clients.size === 0) { sim = newSim({ ...SIM_OPTS, quota: sim.cfg.quota, difficulty: sim.cfg.difficulty }); lastSnap = null; nextAt = performance.now(); sampledAt.clear(); }
-      const p = sim.addPlayer({ name: m.name, team: m.team, kn: m.kn });
+      const p = sim.addPlayer({ name: m.name, team: m.team, kn: m.kn, sk: m.sk });
       clients.set(ws, p.id);
       ws.delta = m.v >= 2;   // the browser client understands delta snapshots; older / simple clients get full ones
       sim.fillBots();

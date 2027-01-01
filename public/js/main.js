@@ -2,12 +2,14 @@
 import { Game, settings, saveSettings, QUALITY, WARM_GUNS, hipVFov, viewAspect } from './game.js';
 import { warmGun, hasGunTemplate, setPlayerContrast } from './models.js';
 import { Sfx, loadSounds } from './audio.js';
-import { drawCrosshair, XH_DEFAULT } from './hud.js';
 import { openLocal, WsConnection } from './net.js';
 import { interpreted, SLOW_JS, SLOW_JS_FIX } from './jit.js';
 import { createMenuBackground } from './menubg.js';
 import { createKnifePanel } from './knifepanel.js';
+import { createSkinPanel } from './skinpanel.js';
+import { createXhPanel } from './xhpanel.js';
 import { knifeModel } from '../shared/knives.js';
+import { skinsOf } from '../shared/skins.js';
 import { MAP_ID, MAPS } from '../shared/map-id.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,7 +49,7 @@ const getTeam = () => $('teamSel').value === 'auto' ? undefined : $('teamSel').v
 function startGame(conn) {
   if (game) { conn.close && conn.close(); return false; }
   cancelJoin();   // a match is already starting (double Enter / click)
-  placeXh(false); placeKnives(false);
+  placeXh(false);
   hideMenu();
   game = new Game(conn, { onExit: () => { game = null; showMenu(); syncSettingsUi(); } });
   syncSettingsUi();
@@ -60,7 +62,7 @@ let opening = false;
 async function playLocal(opts) {
   if (game || opening) return false;
   opening = true;
-  try { return startGame(await openLocal({ name: getName(), team: getTeam(), kn: settings.knife, ...opts })); }
+  try { return startGame(await openLocal({ name: getName(), team: getTeam(), kn: settings.knife, sk: settings.skins, ...opts })); }
   finally { opening = false; }
 }
 $('playOffline').onclick = () => playLocal({
@@ -88,7 +90,7 @@ $('joinLan').onclick = async () => {
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + host.replace(/^\w+:\/\//, '').replace(/\/$/, '') + '/ws';
   $('lanStatus').style.color = '#9c9';
   $('lanStatus').textContent = 'Connecting to ' + url + ' …';
-  const conn = new WsConnection(url, { name: getName(), team: getTeam(), kn: settings.knife });
+  const conn = new WsConnection(url, { name: getName(), team: getTeam(), kn: settings.knife, sk: settings.skins });
   const token = ++joinToken; joinConn = conn; joining = true; $('joinLan').disabled = true;
   try {
     await conn.ready;
@@ -107,11 +109,11 @@ $('joinLan').onclick = async () => {
 };
 
 // ------------------------------------------------------------- the map
-// A map is loaded with the page, so another one means loading the page again; the match setup is kept. join: the LAN server to join then.
+// A map is loaded with the page, so another one means loading the page again; the match setup is kept (between visits too). join: the LAN server to join then.
 const KEEP = ['teamSel', 'modeSel', 'quotaSel', 'diffSel', 'roundsSel'], url = new URLSearchParams(location.search);
+function keepSetup() { try { localStorage.setItem('csd2setup', JSON.stringify(Object.fromEntries(KEEP.map(k => [k, $(k).value])))); } catch { /* storage off */ } }
 function loadMap(id, join) {
   try {
-    sessionStorage.setItem('csd2setup', JSON.stringify(Object.fromEntries(KEEP.map(k => [k, $(k).value]))));
     if (!join) localStorage.setItem('csd2map', id);
   } catch { /* storage off: the address names the map */ }
   url.set('map', id); url.delete('autostart');
@@ -119,9 +121,9 @@ function loadMap(id, join) {
   location.search = url;
 }
 try {
-  for (const [k, v] of Object.entries(JSON.parse(sessionStorage.getItem('csd2setup')) || {})) if (KEEP.includes(k) && [...$(k).options].some(o => o.value === v)) $(k).value = v;
-  sessionStorage.removeItem('csd2setup');
+  for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem('csd2setup')) || {})) if (KEEP.includes(k) && [...$(k).options].some(o => o.value === v)) $(k).value = v;
 } catch { /* nothing kept */ }
+for (const k of KEEP) $(k).addEventListener('change', keepSetup);
 $('mapSel').value = MAP_ID;
 $('mapSel').onchange = () => loadMap($('mapSel').value);
 if (MAP_ID !== 'dust2') document.querySelector('.mm-wordmark b').textContent = MAPS[MAP_ID].name.toUpperCase();
@@ -210,73 +212,32 @@ for (const b of document.querySelectorAll('.tabs button')) {
   b.onclick = () => {
     for (const o of document.querySelectorAll('.tabs button')) o.classList.toggle('on', o === b);
     for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.id === b.dataset.tab);
-    if (b.dataset.tab === 'tabXh') drawXhPreview();
+    if (b.dataset.tab === 'tabXh') xhPanel.sync();
   };
 }
 
 // ------------------------------------------------------------- crosshair editor
-const XH_COLORS = ['#4cff4c', '#ffffff', '#00ffff', '#ff3bd4', '#ffff40', '#ff4040', '#ffa020'];
-const XH_PRESETS = {
-  dot: { style: 'dot', dot: true, dotSize: 4, outline: true },
-  classicdot: { style: 'classic', dot: true, dotSize: 2, size: 6, thick: 2, gap: 3, tstyle: false },
-  static: { style: 'static', dot: true, dotSize: 2, size: 4, thick: 1, gap: 2, tstyle: false },
-  circle: { style: 'circle', dot: true, dotSize: 3, size: 3, thick: 1, gap: 6 },
-};
-const xhInputs = { xhSize: 'size', xhThick: 'thick', xhGap: 'gap', xhAlpha: 'alpha', xhDotSize: 'dotSize' };
-const xhChecks = { xhDot: 'dot', xhOutline: 'outline', xhT: 'tstyle', xhRecoil: 'recoil' };
-function applyXh() {
-  saveSettings();
-  if (game) game.hud.setCrosshair(settings.xh);
-  syncXhUi(); drawXhPreview();
-}
-function syncXhUi() {
-  const xh = settings.xh;
-  $('xhStyle').value = xh.style;
-  $('xhColor').value = xh.color;
-  for (const [id, k] of Object.entries(xhInputs)) { $(id).value = xh[k]; $(id + 'V').textContent = k === 'alpha' ? xh[k].toFixed(2) : xh[k]; }
-  for (const [id, k] of Object.entries(xhChecks)) $(id).checked = !!xh[k];
-  for (const sw of $('xhSwatches').children) sw.classList.toggle('on', sw.dataset.c.toLowerCase() === xh.color.toLowerCase());
-}
-function drawXhPreview() {
-  const c = $('xhPreview'), dpr = window.devicePixelRatio || 1;
-  if (c.width !== 200 * dpr) { c.width = c.height = 200 * dpr; }
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  // show the dynamic style slightly opened up so the movement spread is visible
-  drawCrosshair(g, c.width / 2, c.height / 2, settings.xh, settings.xh.style === 'classic' ? 6 : 0, dpr * 1.5);
-}
 // there is one editor: it sits in the pause menu and visits the main menu's sheet while no match is running
 const xhWrap = document.querySelector('#tabXh .xhWrap');
-function placeXh(inMenu) { $(inMenu ? 'xhMenuHost' : 'tabXh').append(xhWrap); if (inMenu) { syncXhUi(); drawXhPreview(); } }
-for (const el of xhWrap.querySelectorAll('.row input, .row select')) {   // (accessible names: the label before each control)
-  let l = el.previousElementSibling;
-  while (l && l.tagName !== 'LABEL') l = l.previousElementSibling;
-  if (l) el.setAttribute('aria-label', el.id === 'xhDotSize' ? 'Center dot size' : l.textContent.trim());
-}
-for (const col of XH_COLORS) {
-  const sw = document.createElement('span');
-  sw.style.background = col; sw.dataset.c = col;
-  sw.onclick = () => { settings.xh.color = col; applyXh(); };
-  $('xhSwatches').appendChild(sw);
-}
-$('xhStyle').onchange = () => { settings.xh.style = $('xhStyle').value; applyXh(); };
-$('xhColor').oninput = () => { settings.xh.color = $('xhColor').value; applyXh(); };
-for (const [id, k] of Object.entries(xhInputs)) $(id).oninput = () => { settings.xh[k] = +$(id).value; applyXh(); };
-for (const [id, k] of Object.entries(xhChecks)) $(id).onchange = () => { settings.xh[k] = $(id).checked; applyXh(); };
-for (const b of document.querySelectorAll('[data-preset]')) b.onclick = () => { Object.assign(settings.xh, XH_PRESETS[b.dataset.preset]); applyXh(); };
-$('xhReset').onclick = () => { settings.xh = { ...XH_DEFAULT, color: settings.xh.color }; applyXh(); };
-syncXhUi();
-
-// ------------------------------------------------------------- knives (one panel, like the crosshair editor)
-const knWrap = document.querySelector('#tabKnife .knWrap');
-let menuSfx = null;
-const knPanel = createKnifePanel(knWrap, {
-  get: () => settings.knife,
-  pick: (k) => { settings.knife = k; saveSettings(); if (game) game.setKnife(k); },
-  team: () => game ? game.myTeam || 'CT' : getTeam() || 'CT',
-  sound: (name, id) => { const s = game ? game.sfx : (menuSfx ||= new Sfx()); if (!game) { s.setVolume(settings.vol); s.resume(); } s.reloadPart(name, null, 0, id); },
+const xhPanel = createXhPanel(xhWrap, {
+  get: () => settings.xh,
+  set: (xh) => { settings.xh = xh; saveSettings(); if (game) game.hud.setCrosshair(xh); },
+  saved: () => settings.xhSaved,
+  setSaved: (list) => { settings.xhSaved = list; saveSettings(); },
 });
-function placeKnives(inMenu) { $(inMenu ? 'knMenuHost' : 'tabKnife').append(knWrap); knPanel.sync(); }
+function placeXh(inMenu) { $(inMenu ? 'xhMenuHost' : 'tabXh').append(xhWrap); if (inMenu) xhPanel.sync(); }
+
+// ------------------------------------------------------------- knife and gun skins: chosen in the main menu only, a match keeps what it began with
+let menuSfx = null;
+const knPanel = createKnifePanel($('knMenuHost'), {
+  get: () => settings.knife,
+  pick: (k) => { settings.knife = k; saveSettings(); },
+  team: () => getTeam() || 'CT',
+  sound: (name, id) => { const s = menuSfx ||= new Sfx(); s.setVolume(settings.vol); s.resume(); s.reloadPart(name, null, 0, id); },
+});
+const skPanel = createSkinPanel($('skMenuHost'), { get: () => settings.skins, set: (s) => { settings.skins = s; saveSettings(); } });
+// back from the model viewer without a reload: it may have changed the skins
+window.addEventListener('pageshow', (e) => { if (e.persisted) { try { settings.skins = skinsOf(JSON.parse(localStorage.getItem('csd2settings')).skins); } catch { /* keep */ } skPanel.sync(); } });
 
 // ------------------------------------------------------------- main menu: living background, player card, tips, sheets
 const html = document.documentElement;
@@ -339,7 +300,7 @@ function syncTeam() {
   for (const b of document.querySelectorAll('#mmTeamSeg button')) b.setAttribute('aria-pressed', String(b.dataset.v === v));
   drawAvatar();
 }
-for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () => { $('teamSel').value = b.dataset.v; syncTeam(); };
+for (const b of document.querySelectorAll('#mmTeamSeg button')) b.onclick = () => { $('teamSel').value = b.dataset.v; syncTeam(); keepSetup(); };
 $('teamSel').addEventListener('change', syncTeam);
 
 const DM_MIN = { 6: 5, 16: 10, 24: 12, 30: 15 };   // Deathmatch: the match length select picks minutes instead of rounds
@@ -357,7 +318,8 @@ const shell = mm.querySelector('.mm-shell');
 function openSheet(id) {
   closeSheet(true);
   if (id === 'sheetXh') placeXh(true);
-  if (id === 'sheetKnife') placeKnives(true);
+  if (id === 'sheetKnife') knPanel.sync();
+  if (id === 'sheetSkins') skPanel.open();
   sheet = $(id); sheetFrom = document.activeElement;
   sheet.classList.remove('hidden'); shell.inert = true;
   (sheet.querySelector('input, select') || sheet.querySelector('button')).focus({ preventScroll: true });

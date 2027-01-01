@@ -86,33 +86,35 @@ const KC_MAX = 5, KC_STEP = 12;   // cards side by side at most, degrees between
 const NADE_SHORT = { hegrenade: 'HE', flashbang: 'Flash', smokegrenade: 'Smoke', molotov: 'Molotov', incgrenade: 'Incendiary' };
 const NADE_COLOR = { hegrenade: '#9fbf4a', flashbang: '#e8ecf0', smokegrenade: '#b9bfb0', molotov: '#ff8c3a', incgrenade: '#ff6a4a' };
 
-export const XH_DEFAULT = { style: 'classic', color: '#4cff4c', size: 6, thick: 2, gap: 3, dot: true, dotSize: 3, outline: true, alpha: 1, tstyle: false, recoil: false };
+export const XH_DEFAULT = { style: 'classic', color: '#4cff4c', size: 6, thick: 2, gap: 3, dot: true, dotSize: 2, outline: true, outlineW: 1, alpha: 1, tstyle: false, recoil: false };
 
 // Draws a crosshair centred on (cx, cy) in canvas pixels. gap = extra dynamic spread in px.
 export function drawCrosshair(g, cx, cy, xh, spread = 0, scale = 1) {
-  const col = xh.color, a = xh.alpha;
+  const col = xh.color, a = xh.alpha, ring = xh.style === 'circle' || xh.style === 'dcircle', o = Math.max(1, Math.round((xh.outlineW || 1) * scale));
   const th = Math.max(1, Math.round(xh.thick * scale)), len = Math.round(xh.size * scale);
-  const gap = Math.round((xh.gap + (xh.style === 'classic' ? spread : 0)) * scale);
+  const gap = Math.round((xh.gap + (xh.style === 'classic' || xh.style === 'dcircle' ? spread : 0)) * scale);
   const ox = Math.round(cx - th / 2), oy = Math.round(cy - th / 2);
-  const rects = [];
-  if (xh.style !== 'dot' && xh.style !== 'circle' && len > 0) {
+  const rects = []; let dot = null;
+  if (xh.style !== 'dot' && !ring && len > 0) {
     if (!xh.tstyle) rects.push([ox, oy - gap - len, th, len]);
     rects.push([ox, oy + th + gap, th, len], [ox - gap - len, oy, len, th], [ox + th + gap, oy, len, th]);
   }
   if (xh.dot || xh.style === 'dot') {
     const d = Math.max(1, Math.round(xh.dotSize * scale));
-    rects.push([Math.round(cx - d / 2), Math.round(cy - d / 2), d, d]);
+    dot = [Math.round(cx - d / 2) + d / 2, Math.round(cy - d / 2) + d / 2, d / 2];   // (on whole pixels, like the lines)
   }
+  const disc = (r) => { g.beginPath(); g.arc(dot[0], dot[1], r, 0, 7); g.fill(); };
   g.globalAlpha = a;
-  if (xh.style === 'circle') {
-    const r = gap + len + th;
+  if (ring) {
+    const r = Math.max(0, gap + len) + th, d = xh.dot && Math.max(1, Math.round(xh.dotSize * scale)) & 1 ? 0.5 : 0; cx += d; cy += d;   // (round an odd dot, which has no whole pixel in the middle)
     g.lineWidth = th;
-    if (xh.outline) { g.strokeStyle = '#000'; g.lineWidth = th + 2 * scale; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke(); g.lineWidth = th; }
+    if (xh.outline) { g.strokeStyle = '#000'; g.lineWidth = th + 2 * o; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke(); g.lineWidth = th; }
     g.strokeStyle = col; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke();
   }
-  if (xh.outline) { g.fillStyle = '#000'; const o = Math.max(1, Math.round(scale)); for (const [x, y, w, h] of rects) g.fillRect(x - o, y - o, w + 2 * o, h + 2 * o); }
+  if (xh.outline) { g.fillStyle = '#000'; for (const [x, y, w, h] of rects) g.fillRect(x - o, y - o, w + 2 * o, h + 2 * o); if (dot) disc(dot[2] + o); }
   g.fillStyle = col;
   for (const [x, y, w, h] of rects) g.fillRect(x, y, w, h);
+  if (dot) { const [x, y, r] = dot; if (r > 1) disc(r); else g.fillRect(x - r, y - r, 2 * r, 2 * r); }   // (one or two pixels can not be round: a circle there is only a blur)
   g.globalAlpha = 1;
 }
 
@@ -434,7 +436,13 @@ export class Hud {
     setTimeout(() => d.remove(), 10000);
   }
   chatMsg(e) { this.chat(`<span style="color:${e.team === 'T' ? '#f0c060' : '#7fb8ff'}">${esc(e.name)}</span>: ${esc(e.text)}`); }
-  spectate(text) { if (this._spec === (text || null)) return; this._spec = text || null; const s = $('spec'); s.classList.toggle('hidden', !text); s.textContent = text || ''; }
+  // the line at the bottom while dead; team: whose player it is about, hint: the keys (small, under it)
+  spectate(text, team = '', hint = '') {
+    const key = text ? text + '|' + team + '|' + hint : null;
+    if (this._spec === key) return;
+    this._spec = key; const s = $('spec'); s.className = text ? team : 'hidden';
+    s.textContent = text || ''; if (text && hint) { const h = document.createElement('small'); h.textContent = hint; s.append(h); }
+  }
   fps(v) { $('fps').textContent = v + ' fps'; }
 
   // ------------------------------------------------------------------ C4 icons (radar + map overview)

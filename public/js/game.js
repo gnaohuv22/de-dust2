@@ -14,9 +14,12 @@ import { NameTags } from './nametags.js';
 import { showStats } from './netstats.js';
 import { Inspector } from './inspector.js';
 import { knifeOf, knifeModel, weaponModel } from '../shared/knives.js';
+import { skinsOf } from '../shared/skins.js';
+import { paintGun, loadSkin } from './skins.js';
 import { WEAPONS, GRENADES, HIT_PUNCH, computeSpread, moveSpeed, fireModeNotice, punchRecoverAfter, boltTime, viewJolt, joltFirst } from '../shared/weapons.js';
 import { PHYS, TAG, tagMul, moveBody, pushOutOfBodies, canStand, tucked, eyeHeight, wrapAngle, smokeSegBlocks, smokeSolid, ceilingAt, groundAt } from '../shared/physics.js';
 import { Lab } from './lab.js';
+import { cleanXh } from './xhcode.js';
 import { raycast, siteAt, inBuyZone, floorSurfaceAt, wallSurface, SPAWNS } from '../shared/map.js';
 import { LEGACY_GROW, BREAKS, setBroken } from '../shared/map-mesh.js';
 import { BODY, MOVE } from '../shared/body.js';
@@ -28,10 +31,10 @@ const BASE_VFOV = 73.74;   // CS's own (106 degrees across on a 16:9 screen): wh
 // one physical Esc can arrive both as pointer-lock loss and as a keydown (Firefox): ignore the second
 const ESC_DEBOUNCE = 350;
 const STRIDE = 1.92 * BODY;   // metres between two footstep sounds
-// dead: the view stays on my own body, looking where the shot came from. After DEATH_LOCK s a click moves on to a teammate (it
-// happens by itself after DEATH_AUTO s); an enemy is never watched, and Deathmatch has no spectating at all. A Terrorist with no
+// dead: the view stays on my own body for DEATH_HOLD s, looking where the shot came from, and goes on to a teammate by itself. A watched
+// teammate who dies is shown the same way (a click moves on at once); an enemy is never watched, and Deathmatch has no spectating at all. A Terrorist with no
 // teammate left alive gets an overview of the bombsite instead, once the C4 is planted (a CT without one: the round is over)
-const DEATH_LOCK = 2, DEATH_AUTO = 6;
+const DEATH_HOLD = 1.8;
 const DM_PANEL = 4;   // Deathmatch: seconds the damage panel stays up after the respawn (which comes quickly)
 const VIEW_PUNCH = 0.5;   // share of the recoil the view shows; the rest is up to the player (Follow recoil and the AUG / SG 553 dot show where the shots go)
 const JOLT_W = 30, JOLT_Z = 0.6;   // the jolt of a shot: a damped spring at its peak after 0.04 s, still after 0.2 s
@@ -75,9 +78,11 @@ export const settings = Object.assign({ sens: 2.0, zoomSens: 1.0, dpi: 800, fov:
   quality: 'medium', renderScale: 1, dynRes: true, clearTracers: true, playerContrast: true, fpsCap: '60', fullscreen: true },
   JSON.parse(localStorage.getItem('csd2settings') || '{}'));
 settings.knife = knifeOf(settings.knife);   // (the panel: knifepanel.js)
+settings.skins = skinsOf(settings.skins);   // (the panel: skinpanel.js)
 delete settings.shadows;   // replaced by the graphics quality presets
 // crosshair settings (older saves only stored a colour in `ch`)
-settings.xh = { ...XH_DEFAULT, ...(settings.ch ? { color: settings.ch } : {}), ...(settings.xh || {}) };
+settings.xh = cleanXh({ ...(settings.ch ? { color: settings.ch } : {}), ...(settings.xh || {}) }, XH_DEFAULT);
+settings.xhSaved = (Array.isArray(settings.xhSaved) ? settings.xhSaved : []).map(x => cleanXh(x || {}, XH_DEFAULT));   // the player's own (the panel: xhpanel.js)
 delete settings.ch;
 // the keys the page takes from the browser in full screen (not Tab nor the Windows key: Alt+Tab keeps working)
 const HELD_KEYS = ['Escape', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(c => 'Key' + c), ...'0123456789'.split('').map(c => 'Digit' + c)];
@@ -160,13 +165,12 @@ export class Game {
     this.pendingPickup = null;
     this.ss = -1; this.snap = null; this.me = null; this.players = new Map();
     this.ui = null; // null | 'pause' | 'buy' | 'chat'
-    this.myKnife = settings.knife;
     this.lockLostAt = -1e9; this.escAt = -1e9;   // performance.now() of the last pointer-lock loss / handled Esc
     this.mouseDX = 0; this.mouseDY = 0; this.stepAcc = 0; this.deathT = -99;   // (long ago: who joins while dead spectates at once)
      this.specId = 0; this.rv = { p: null, x: 0, z: 0, yaw: 0 }; this.rvT = null; this.rvX = 0; this.rvZ = 0; this.rvYaw = 0;
     // death view / spectating: what killed me (deathInfo) and the view I died with, first-person (false) or chase (true) view of a
     // teammate, which model is hidden because the camera sits in its head, smoothed view state
-    this.deathInfo = null; this.hitDir = new Map(); this.specPicked = false; this.panelUntil = 0; this.panelDirty = false;
+    this.deathInfo = null; this.hitDir = new Map(); this.mateDeath = null; this.panelUntil = 0; this.panelDirty = false;
     this.specChase = false; this.specViewId = 0; this.specJoin = false; this.specShot = null; this.specPitch = 0; this.specEye = PHYS.eyeStand;
     this.specYawPrev = 0; this.specPitchPrev = 0; this.specVM = false; this.specScope = null;
     this.visibleEnemies = new Set(); this.nextVis = 0; this.lastBombBeep = Infinity; this.lastSend = 0;
@@ -196,8 +200,9 @@ export class Game {
   async warmUp() {
     const r = this.renderer, sets = [];
     const vmGuns = new THREE.Group(), tp = new THREE.Group();
+    await Promise.all([...new Set(Object.values(settings.skins))].map(loadSkin));   // (my guns' finishes: painted and uploaded below, behind the loading screen)
     // every gun, first- and third-person (~0.4 s on a desktop): building them later, mid-round, is what made the first rounds stutter
-    for (const id of new Set([...WARM_NOW, knifeModel(settings.knife), ...WARM_IDLE])) { try { vmGuns.add(gunInstance(id, true)); tp.add(gunInstance(id)); } catch (e) { console.warn('warm', id, e); } }
+    for (const id of new Set([...WARM_NOW, knifeModel(settings.knife), ...WARM_IDLE])) { try { vmGuns.add(paintGun(gunInstance(id, true), settings.skins[id])); tp.add(paintGun(gunInstance(id), settings.skins[id])); } catch (e) { console.warn('warm', id, e); } }
     const pms = ['T', 'CT'].map((team) => { const pm = new PlayerModel(team, ''); pm.setWeapon('ak47'); tp.add(pm.root); return pm; });   // the characters
     try { sets.push(r.compile(this.scene, this.camera)); } catch (e) { console.warn(e); }
     try { sets.push(r.compile(tp, this.camera, this.scene)); } catch (e) { console.warn(e); }
@@ -269,8 +274,6 @@ export class Game {
       alive: () => this.running,
     });
   }
-  // another knife from the panel: the others see it at once, my own hand draws it when the menu is closed (myKnife, in the view model's part of frame)
-  setKnife(k) { this.conn.send({ t: 'knife', k }); this.prewarm(knifeModel(k)); }
   prewarm(id) {
     if (!id || hasGunTemplate(id, true) || !WEAPONS[id]) return;
     try {
@@ -435,7 +438,7 @@ export class Game {
       case 'KeyM': this.mapOpen = !this.mapOpen; break;
       case 'KeyV': if (this.me && !this.me.alive) this.specChase = !this.specChase; break;   // spectating: first-person <-> chase view
       case 'KeyF': this.vm.inspectHeld = true; if (!this.scopeLevel) this.vm.inspect(); break;   // (held: a finger spin goes on)
-      case 'Space': this.jumpQueued = true; break;
+      case 'Space': if (this.me && !this.me.alive) { if (this.rvT) this.specChase = !this.specChase; } else this.jumpQueued = true; break;   // (not while I still look at my own body: a late jump)
       case 'Digit1': this.setSlot(1); break;
       case 'Digit2': this.setSlot(2); break;
       case 'Digit3': this.setSlot(3); break;
@@ -614,10 +617,10 @@ export class Game {
     return this.snap.players.filter(p => p.alive && p.id !== this.myId && p.team === this.me.team);
   }
   cycleSpec(dir) {
-    if (!this.snap || !this.me || this.time - this.deathT < DEATH_LOCK) return;
+    if (!this.snap || !this.me || this.time - this.deathT < DEATH_HOLD) return;   // (a shot fired too late must not skip my own death)
     const alive = this.specCandidates();
-    if (!alive.length) { if (this.siteBomb()) this.specPicked = true; return; }
-    if (!this.specPicked && this.time - this.deathT < DEATH_AUTO) { this.specPicked = true; this.specId = 0; return; }   // the first click: the nearest teammate
+    if (!alive.length) return;
+    if (this.mateDeath) { this.specId = this.nearestSpec().id; this.mateDeath = null; return; }   // enough of this body: the nearest teammate
     const i = alive.findIndex(p => p.id === this.specId);
     const n = alive.length;
     this.specId = alive[i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n].id;
@@ -645,7 +648,7 @@ export class Game {
     cam.position.set(v.x, v.y, v.z); cam.lookAt(b.x, b.y + 0.5, b.z);
   }
   nearestSpec() {
-    const me = this.me;
+    const me = this.players.get(this.mateDeath?.id) || this.me;   // (nearest to the body on the screen)
     let best = null, bd = Infinity;
     for (const p of this.specCandidates()) {
       const d = (p.x - me.x) * (p.x - me.x) + (p.z - me.z) * (p.z - me.z);
@@ -846,7 +849,7 @@ export class Game {
       this.panelUntil = 0; this.hud.deathPanel(null);
       if (this.inLab()) { this.dmgGiven.clear(); this.dmgTaken.clear(); }   // (one endless round: per life as well)
     }
-    this.deathInfo = null; this.panelDirty = false; this.specPicked = false;
+    this.deathInfo = null; this.mateDeath = null; this.panelDirty = false;
   }
 
   // What is broken on the map (a bit per thing): the walls of the prediction and the picture. burst: the thing that breaks right now
@@ -889,7 +892,7 @@ export class Game {
       const activeSlot = pickup.id === this.myId ? this.slot : p?.slot;
       if (p?.alive && p.ss === pickup.ss && activeSlot === pickup.slot &&
           p['i' + activeSlot]?.[0] === pickup.w && (p.id === this.myId || p.id === this.specViewId)) {
-        this.vm.setWeapon(pickup.w, p.team, true);
+        this.vm.setWeapon(pickup.w, p.team, true, p.id === this.myId ? settings.skins[pickup.w] : p.sk);
       }
     }
   }
@@ -1062,7 +1065,7 @@ export class Game {
       // when the hitbox switches: the visible head is off the hittable one for ~15 ms (one frame) instead of ~70 ms
       const ca = iv ? this.conn.view.crouchAt(p.id, 0.008) : null;
       if (ca != null) m.cr += ((ca ? 1 : 0) - m.cr) * Math.min(1, dt * 30);
-      m.setWeapon(weaponModel(p.w, p.kn)); m.setSafe(p.alive && p.im > 0);
+      m.setWeapon(weaponModel(p.w, p.kn), p.sk); m.setSafe(p.alive && p.im > 0);
       m.update(dt, { speed, crouch: ca != null ? ca : p.crouch, pitch: iv ? iv.pitch : p.pitch, alive: p.alive, c4: p.c4, y: iv ? iv.y : p.y, reload: p.rl, empty: p.mag <= 0, dry: !!p.re, shells: p.rn, primed: p.pr, hp: p.hp });
       if (!isMe && p.alive && speed > 3.4 * MOVE && !p.crouch) {
         m.stepAcc += speed * dt;
@@ -1077,7 +1080,7 @@ export class Game {
       dseen.add(d.id);
       let mesh = this.dropMeshes.get(d.id);
       if (!mesh) {
-        mesh = gunInstance(d.w);
+        mesh = paintGun(gunInstance(d.w), d.sk);
         if (d.kind === 'nade') mesh.scale.setScalar(1.3);   // (as big as in flight: easier to spot)
         const b = this.dropBox(d.w);
         mesh.userData.mid = (b.min.z + b.max.z) / 2 * mesh.scale.z;   // its middle lies on (x, z), where the sim aims E
@@ -1222,9 +1225,9 @@ export class Game {
     const me = this.me, cam = this.camera;
     const wid = this.curWeapon(), W = WEAPONS[wid];
     let fov = hipVFov();
+    let body = null;   // the death on the screen (deathInfo / mateDeath)
     let fp = null;   // player whose first-person view we are showing
     this.rvT = null;   // player the radar follows while dead
-    let onSite = false;
     if (me.alive) {
       cam.position.set(this.body.x, this.viewY + this.eye - this.landDip, this.body.z);
       cam.rotation.set(this.pitch + (this.recP + this.hitP + this.jolt[0]) * DEG, this.yaw - (this.recY + this.hitY + this.jolt[1]) * DEG, this.jolt[2] * DEG);   // half the recoil, the whole hit flinch, the jolt
@@ -1233,12 +1236,14 @@ export class Game {
     } else {
       const since = this.time - this.deathT;
       let target = null;
-      const moveOn = since >= DEATH_LOCK && (this.specPicked || since >= DEATH_AUTO);
-      if (moveOn && !this.dm() && !this.inLab()) {
+      // the body on the screen: a watched teammate who has just died, else my own. With nobody left to watch it stays there
+      const moveOn = since >= DEATH_HOLD, mate = this.mateDeath && this.players.get(this.mateDeath.id);
+      const hold = mate && (this.time - this.mateDeath.t < DEATH_HOLD || !this.specCandidates().length && !this.siteBomb());
+      if (moveOn && !hold && !this.dm() && !this.inLab()) {
         target = this.players.get(this.specId);
         if (!target || !target.alive || target.id === this.myId || target.team !== me.team) {
           target = this.nearestSpec();
-          this.specId = target ? target.id : 0;
+          this.specId = target ? target.id : 0; this.mateDeath = null;
         }
       }
       if (target) {
@@ -1267,19 +1272,23 @@ export class Game {
           else cam.position.set(target.x, target.y + this.specEye, target.z);
           cam.rotation.set(this.specPitch + this.jolt[0] * DEG, yaw - this.jolt[1] * DEG, this.jolt[2] * DEG);
         }
-        this.hud.spectate(`Spectating ${target.name}  ·  ${target.hp} HP  ·  ${tname}`);
+        this.hud.spectate(`Spectating ${target.name}  ·  ${target.hp} HP  ·  ${tname}`, target.team, `${this.specCandidates().length > 1 ? 'LMB / RMB  next player  ·  ' : ''}Space  ${this.specChase ? 'first person' : 'third person'}`);
+      } else if (hold) {
+        this.rvT = mate; this.rvX = mate.x; this.rvZ = mate.z; this.rvYaw = 0;
+        this.deathCamera(cam, this.time - this.mateDeath.t, mate, this.mateDeath); body = this.mateDeath;
+        this.hud.spectate(this.mateDeath.text, mate.team);
       } else if (moveOn && this.siteBomb()) {
-        this.siteCamera(cam, this.snap.bomb); onSite = true;
+        this.siteCamera(cam, this.snap.bomb);
         this.hud.spectate(`Bombsite ${this.snap.bomb.site}${this.snap.bomb.st === 'planted' ? '  ·  C4 planted' : ''}`);
       } else {
-        this.deathCamera(cam, since);
-        this.hud.spectate(this.dm() || this.inLab() ? 'Respawning…' : since < DEATH_LOCK || !this.snap.round ? null : this.specCandidates().length || this.siteBomb() ? null : 'No one to spectate');
+        this.deathCamera(cam, since); body = this.deathInfo;
+        this.hud.spectate(this.dm() || this.inLab() ? 'Respawning…' : since < DEATH_HOLD || !this.snap.round ? null : this.specCandidates().length || this.siteBomb() ? null : 'No one to spectate');
       }
     }
-    // the line from my body towards the shooter, while the camera is on the body
-    const onBody = !me.alive && !this.rvT && !onSite && !!this.deathInfo?.from;
-    if (this.deathRay) this.deathRay.visible = onBody;
-    this.hud.deathArrow(onBody ? wrapAngle(Math.atan2(-this.deathInfo.from[0], -this.deathInfo.from[1]) - cam.rotation.y) : null);
+    // the line from the body towards the shooter, while the camera is on the body
+    const from = body?.from;
+    if (this.deathRay) this.deathRay.visible = !!from;
+    this.hud.deathArrow(from ? wrapAngle(Math.atan2(-from[0], -from[1]) - cam.rotation.y) : null);
     // hide the model the camera sits in (and show the previous one again)
     const fid = fp ? fp.id : 0;
     if (this.specViewId !== fid) {
@@ -1304,9 +1313,8 @@ export class Game {
     this.sfx.setListener(cam.position, fwd);
     this.lab.update(cam);
     // view model
-    if (this.ui !== 'pause') this.myKnife = settings.knife;
     if (me.alive) {
-      this.vm.setWeapon(weaponModel(wid, this.myKnife), me.team);
+      this.vm.setWeapon(weaponModel(wid, settings.knife), me.team, false, settings.skins[wid]);
       if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
       const planting = me.pl >= 0;
       const primed = W.type === 'grenade' && !this.ui && !this.defuseLocked() && (me.pr || ((this.fireHeld || this.altHeld) && !this.fGuard));
@@ -1319,7 +1327,7 @@ export class Game {
       // the spectated player's weapon as a first-person view model (mouse sway from their view turning)
       // (a snapshot older than the latest shot must not swap the gun back)
       const ss = this.specShot, fw = ss && ss.id === fp.id && this.time - ss.t < 0.1 ? ss.w : fp.w;
-      if (this.vm.throwT >= 0.45 || !this.vm.id) this.vm.setWeapon(weaponModel(fw, fp.kn), fp.team);   // let a throw play out before the next weapon comes up
+      if (this.vm.throwT >= 0.45 || !this.vm.id) this.vm.setWeapon(weaponModel(fw, fp.kn), fp.team, false, fw === fp.w ? fp.sk : '');   // let a throw play out before the next weapon comes up
       if (this.specJoin) { this.specJoin = false; if (fp.rl >= 0) this.vm.joinRk = true; }   // joining a reload in progress: do not replay the stages already passed
       if (this.vm.camera.fov !== settings.vmFov) this.vm.camera.fov = settings.vmFov;
       const yaw = cam.rotation.y, kk = 2 * 0.022 * DEG;
@@ -1336,10 +1344,9 @@ export class Game {
     this.smokeK = this.fx.overlayFull ? 1 : sd * 0.97;
   }
 
-  // dead, not spectating: behind and above my body, looking the way the shot came from (a slow orbit if nothing shot me)
-  deathCamera(cam, since) {
-    let me = this.me;
-    const info = this.deathInfo, from = info?.from;
+  // dead, not spectating: behind and above the body (mine, or the teammate's I was watching), looking the way the shot came from (a slow orbit if nothing shot me)
+  deathCamera(cam, since, me = this.me, info = this.deathInfo) {
+    const from = info?.from;
     if (!me.ss) { const [x, z] = SPAWNS[me.team][0]; me = { x, y: groundAt(x, z), z }; }   // never spawned (joined mid-round): look at my team's spawn
     const px = me.x, py = me.y + 1.3, pz = me.z;
     let ux, uz;
@@ -1359,13 +1366,13 @@ export class Game {
     }
   }
   // the red line in the world from where I fell towards where the shot came from (a few metres: the direction, not the spot)
-  showDeathRay(dir, len) {
+  showDeathRay(me, dir, len) {
     if (!this.deathRay) {
       const g = new THREE.BoxGeometry(0.03, 0.03, 1); g.translate(0, 0, 0.5);
       this.deathRay = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#ff3326', transparent: true, opacity: 0.75, depthWrite: false, fog: false }));
       this.scene.add(this.deathRay);
     }
-    const r = this.deathRay, me = this.me;
+    const r = this.deathRay;
     r.position.set(me.x, me.y + 1.1, me.z);
     r.lookAt(me.x + dir[0], me.y + 1.1 + dir[1], me.z + dir[2]);
     r.scale.z = len;
@@ -1391,7 +1398,7 @@ export class Game {
     if (!me.alive) { if (this.panelDirty) { this.panelDirty = false; hud.deathPanel(this.deathPanel()); } }
     else if (this.panelUntil && t >= this.panelUntil) { this.panelUntil = 0; hud.deathPanel(null); }
     // dead: the HUD shows the watched player (spectating): their health, armour, weapons and ammo; the money stays mine
-    const sp = !me.alive && this.rvT && this.rvT.alive ? this.rvT : null;
+    const sp = !me.alive && this.rvT ? this.rvT : null;
     if (sp) hud.vitals(sp.team === me.team ? sp : { ...sp, money: me.money }, s, t, { slot: sp.slot, wid: sp.w, nade: sp.ng, burst: !!sp.fm }, true, this.myId);
     else hud.vitals(me, s, t, { slot: this.slot, wid, nade: this.nadeSel, burst });
     const scoped = this.scopeLevel > 0;
@@ -1439,7 +1446,7 @@ export class Game {
     else if (s.bomb && s.bomb.def === this.myId) hud.progress('Defusing…', s.bomb.dp);
     else hud.progress('', null);
     // radar / map follow the local player, or the player being watched while dead (own corpse, north up, if nobody)
-    const rv = this.rv, vt = !me.alive && this.rvT && this.rvT.alive ? this.rvT : null;
+    const rv = this.rv, vt = !me.alive && this.rvT ? this.rvT : null;
     if (me.alive) { rv.p = me; rv.x = this.body.x; rv.y = this.body.y; rv.z = this.body.z; rv.yaw = this.yaw; }
     else if (vt) { rv.p = vt; rv.x = this.rvX; rv.y = vt.y; rv.z = this.rvZ; rv.yaw = this.rvYaw; }
     else { rv.p = me; rv.x = me.x; rv.y = me.y; rv.z = me.z; rv.yaw = 0; }
@@ -1594,6 +1601,14 @@ export class Game {
           else vm.deathInfo(0, 0, e.hs);
         }
         if (dir && vp) this.blood([vp.x, vp.y + (e.hs ? 1.6 : 1.1), vp.z], dir, true);
+        const rayLen = (by, at) => by ? Math.min(7, Math.max(1, Math.hypot(by.x - at.x, by.z - at.z) - 0.5)) : 7;
+        // the teammate I am watching: the camera leaves his eyes and holds on his body, as it does on mine
+        if (vp && me && !me.alive && e.v === this.specId && this.rvT?.id === e.v && !this.mateDeath) {
+          const by = e.k && e.k !== e.v ? kp : null, h = flat ? Math.hypot(dir[0], dir[2]) : 1;
+          this.mateDeath = { id: e.v, t, from: flat ? [-dir[0] / h, -dir[2] / h] : null, pos: this.camera.position.clone(), quat: this.camera.quaternion.clone(),
+            text: by ? `${vp.name} was killed by ${by.name}  ·  ${WEAPONS[e.w]?.name || e.w}${e.hs ? '  ·  headshot' : ''}` : `${vp.name} died` };
+          if (flat) this.showDeathRay(vp, [-dir[0], -dir[1], -dir[2]], rayLen(by, vp));
+        }
         if (e.v === this.myId) {
           const by = e.k && e.k !== e.v ? kp : null;
           const text = by ? `Killed by <span class="${by.team}">${escapeHtml(by.name)}</span> · ${WEAPONS[e.w]?.name || e.w}${e.ns ? ' · no scope' : ''}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}` : e.w === 'fall' ? 'You fell to your death' : 'You died';
@@ -1602,12 +1617,12 @@ export class Game {
           if (flat) {
             const h = Math.hypot(dir[0], dir[2]);
             info.from = [-dir[0] / h, -dir[2] / h];
-            this.showDeathRay([-dir[0], -dir[1], -dir[2]], by ? Math.min(7, Math.max(1, Math.hypot(by.x - me.x, by.z - me.z) - 0.5)) : 7);
+            this.showDeathRay(me, [-dir[0], -dir[1], -dir[2]], rayLen(by, me));
           }
-          this.panelDirty = true; this.panelUntil = 0; this.specPicked = false;
+          this.panelDirty = true; this.panelUntil = 0; this.mateDeath = null;
           this.deathT = t; this.specId = 0; this.specChase = false; this.fireHeld = false; this.altHeld = false; this.scopeLevel = 0; this.flashDur = 0;
           const k = this.players.get(e.k);
-          hud.center(k && e.k !== e.v ? `Killed by <span style="color:${k.team === 'T' ? '#f0c060' : '#7fb8ff'}">${escapeHtml(k.name)}</span><small>${WEAPONS[e.w]?.name || e.w}${e.ns ? ' · no scope' : ''}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}</small>` : e.w === 'fall' ? 'You fell to your death' : 'You died', 3, t);
+          hud.center(k && e.k !== e.v ? `Killed by <span style="color:${k.team === 'T' ? '#f0c060' : '#7fb8ff'}">${escapeHtml(k.name)}</span><small>${WEAPONS[e.w]?.name || e.w}${e.ns ? ' · no scope' : ''}${e.hs ? ' · headshot' : ''}${e.wb ? ' · through a wall' : ''}${e.sm ? ' · through smoke' : ''}</small>` : e.w === 'fall' ? 'You fell to your death' : 'You died', DEATH_HOLD, t);
         }
         break;
       }

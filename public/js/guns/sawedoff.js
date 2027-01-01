@@ -142,6 +142,7 @@ function walnut(P) {
   } catch { map = null; }   // no DOM
   walnutMat = new THREE.MeshStandardMaterial({ color: map ? '#ffffff' : '#543020', map, roughness: 0.36, metalness: 0 });
   grooveMat = new THREE.MeshStandardMaterial({ color: map ? '#a48f84' : '#2c170e', map, roughness: 0.7, metalness: 0 });   // the bottoms of the fore-end's grooves
+  walnutMat.userData.surf = grooveMat.userData.surf = 'wood';   // (skins.js: which parts take a finish)
   return walnutMat;
 }
 
@@ -175,7 +176,7 @@ function gunSteel(P, color, metalness, roughness) {
     } catch { wear = null; }   // no DOM
   }
   const m = new THREE.MeshStandardMaterial({ color, map: wear, roughness, metalness });
-  steels.set(key, m);
+  m.userData.surf = 'metal'; steels.set(key, m);
   return m;
 }
 

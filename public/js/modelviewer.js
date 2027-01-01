@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import { WEAPONS, BUY_MENU, spareAmmo, accurateRange } from '../shared/weapons.js';
 import { SHELL } from '../shared/reload.js';
 import { KNIVES, KNIFE_MODELS } from '../shared/knives.js';
+import { SKINS, canPaint, skinsOf } from '../shared/skins.js';
+import { paintGun, freeSkin, loadSkin, skinReady } from './skins.js';
 
 const $ = (id) => document.getElementById(id);
 const stage = $('stage'), canvas = $('view');
@@ -40,6 +42,23 @@ $('find').addEventListener('input', () => {
 });
 // one row takes the Tab key: the chosen one, or the first of a search that hides it
 function tabStop() { const at = shownIds.includes(cur) ? cur : shownIds[0]; for (const id of IDS) row[id].tabIndex = id === at ? 0 : -1; }
+
+// ------------------------------------------------------------------ skins: the player's own choice, the same as in the main menu (game.js: settings)
+const SAVE = 'csd2settings', saved = () => { try { return JSON.parse(localStorage.getItem(SAVE)) || {}; } catch { return {}; } };
+let worn = skinsOf(saved().skins);
+const skinOf = (id) => worn[id] || '', cards = {};
+for (const f of ['', ...Object.keys(SKINS)]) {
+  const b = cards[f] = document.createElement('button'), c = document.createElement('canvas'), s = document.createElement('span');
+  c.width = TW; c.height = TH; s.textContent = SKINS[f] || 'Default'; b.type = 'button'; b.append(c, s); $('skins').append(b);
+  b.onclick = () => {
+    const old = skinOf(cur); if (old === f) return;
+    worn = skinsOf({ ...worn, [cur]: f });
+    try { localStorage.setItem(SAVE, JSON.stringify({ ...saved(), skins: worn })); } catch { /* storage off: for this visit only */ }
+    pressed(); if (now) { dress(now, now.skin = f); draw(); if (old) freeSkin(old); ask(cur); }
+  };
+}
+const pressed = () => { for (const f in cards) cards[f].setAttribute('aria-pressed', String(f === skinOf(cur))); };
+function dress(m, f) { if (!skinReady(f)) loadSkin(f).then(() => { if (m === now) draw(); }); for (const g of m.guns) paintGun(g, f); }
 
 // ------------------------------------------------------------------ figures, as weapons.js has them
 function figures(id) {
@@ -111,14 +130,14 @@ const built = {};
 function model(id) {
   if (built[id]) return built[id];
   const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
-  const gun = gunInstance(id, true); body.add(gun);
+  const gun = gunInstance(id, true), guns = [gun]; body.add(gun);
   if (KNIFE_MODELS.includes(id)) gun.rotation.x = gunView(id)?.moves ? -Math.PI / 2 : 1.15;   // (they stand in their own space: laid flat, point to the left)
   if (WEAPONS[id].dual) {   // the pair, the left one ahead so that both show from the side
-    const two = gunInstance(id, true); two.position.set(-0.07, 0.09, -0.17); body.add(two);
+    const two = gunInstance(id, true); two.position.set(-0.07, 0.09, -0.17); body.add(two); guns.push(two);
   }
   const box = new THREE.Box3().setFromObject(body, true), c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
   body.position.sub(c);
-  return built[id] = { g, r: Math.hypot(s.x, s.z) / 2, h: s.y / 2 };
+  return built[id] = { g, guns, r: Math.hypot(s.x, s.z) / 2, h: s.y / 2 };
 }
 // the distance from which the model fits into the picture however far it is turned at this pitch (its box, 24 steps round)
 const COS = [], SIN = []; for (let i = 0; i < 24; i++) { COS.push(Math.cos(i * Math.PI / 12)); SIN.push(Math.sin(i * Math.PI / 12)); }
@@ -180,6 +199,7 @@ function select(id, keepHash) {
   const focus = $('groups').contains(document.activeElement);
   tabStop(); if (focus) row[id].focus({ preventScroll: true });
   row[id].scrollIntoView({ block: first ? 'center' : 'nearest' });
+  $('skinSide').hidden = !canPaint(id); pressed(); $('skins').scrollTop = 0;
   describe(id); document.title = `${WEAPONS[id].name} · Model viewer · Dust 2`;
   if (!keepHash) history.replaceState(null, '', '#' + id);   // (no history entry per model: Back leaves the page)
   if (gunInstance) show();
@@ -187,7 +207,9 @@ function select(id, keepHash) {
 function show() {
   try {
     if (now) pivot.remove(now.g);
-    now = null; now = model(cur); pivot.add(now.g);
+    const old = now && now.skin; now = null; now = model(cur); pivot.add(now.g);
+    now.skin = canPaint(cur) ? skinOf(cur) : ''; dress(now, now.skin); if (old && old !== now.skin) freeSkin(old);
+    if (canPaint(cur)) for (const f in cards) { cards[f].firstChild.getContext('2d').clearRect(0, 0, TW, TH); ask(cur, f); }
     $('msg').hidden = true; reset(true); draw();
     stage.dataset.shown = cur;
   } catch (e) { now = null; renderer.clear(); console.error(cur, e); say(`${WEAPONS[cur].name} could not be built.`); }
@@ -246,27 +268,33 @@ for (const b of document.querySelectorAll('.bgs button')) b.onclick = () => setB
 // ------------------------------------------------------------------ thumbnails
 // Rows in sight get theirs one at a time when the page is idle: drawn into a corner of the same canvas, copied out, and the
 // chosen model drawn over it before the browser shows anything.
+// A skin's card asks for 'gun|skin'; what is left of a gun no longer on show is dropped.
 const want = new Set(); let queued = false;
+function ask(id, f) { want.add(f === undefined ? id : id + '|' + f); if (!queued) { queued = true; idle(pump); } }
 const idle = typeof requestIdleCallback === 'function' ? (f) => requestIdleCallback(f, { timeout: 500 }) : (f) => setTimeout(f, 60);
-function drawThumb(id) {
-  const m = model(id), pr = renderer.getPixelRatio(), [yaw, pitch] = rest(id), [w, h] = [TW / pr, TH / pr], g = thumb[id].getContext('2d');
+function drawThumb(id, f = canPaint(id) ? skinOf(id) : '', to = thumb[id]) {
+  const m = model(id), pr = renderer.getPixelRatio(), [yaw, pitch] = rest(id), [w, h] = [TW / pr, TH / pr], g = to.getContext('2d');
   if (now) pivot.remove(now.g);
   try {
-    pivot.add(m.g); pivot.position.set(0, 0, 0); pivot.rotation.set(pitch, yaw, 0);
+    dress(m, f); pivot.add(m.g); pivot.position.set(0, 0, 0); pivot.rotation.set(pitch, yaw, 0);
     camera.aspect = TW / TH; camera.zoom = m.r > 2.5 * m.h ? 1.2 : 1.1; camera.position.z = fit(m, pitch, camera.aspect); camera.updateProjectionMatrix();
     renderer.setViewport(0, 0, w, h); renderer.render(scene, camera);
     g.clearRect(0, 0, TW, TH); g.drawImage(canvas, 0, canvas.height - TH, TW, TH, 0, 0, TW, TH);
   } finally {
     pivot.remove(m.g); renderer.setViewport(0, 0, W, H); camera.aspect = W / H;
+    if (m === now) dress(m, skinOf(cur)); if (f && !(now && skinOf(cur) === f)) freeSkin(f);   // (large textures: only those of the gun on show stay)
     if (now) { pivot.add(now.g); draw(); } else renderer.clear();
   }
 }
 function pump() {
   queued = false;
   if (ptr.size) { queued = true; setTimeout(pump, 300); return; }   // not under a drag
-  const [id] = want; if (!id) return;
+  for (const w of want) if (w.includes('|') && !w.startsWith(cur + '|')) want.delete(w);
+  const id = [...want].find(w => w.includes('|')) || [...want][0]; if (!id) return;
+  const [gun, f] = id.split('|'), skin = f ?? (canPaint(gun) ? skinOf(gun) : '');
+  if (!skinReady(skin)) { queued = true; loadSkin(skin).then(pump); return; }
   want.delete(id);
-  try { drawThumb(id); } catch (e) { console.warn('thumbnail', id, e); }
+  try { f === undefined ? drawThumb(gun) : drawThumb(gun, f, cards[f].firstChild); } catch (e) { console.warn('thumbnail', id, e); }
   if (want.size) { queued = true; idle(pump); }
 }
 function watchRows() {

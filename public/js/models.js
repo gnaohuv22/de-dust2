@@ -6,6 +6,7 @@ import { reloadTable, scheduleReload, SHELL_IN } from '../shared/reload.js';
 // cheap Lambert (`mat`) and PBR (`pbr`) materials live in guns/materials.js (shared with the per-gun modules)
 import { mat, pbr } from './guns/materials.js';
 import { GUN_MODULES, gunView } from './guns/index.js';
+import { noteGunSpace, paintGun } from './skins.js';
 import { BODY, CROUCH_BODY, MOVE, RIG, STAND_HIP, BULK, kneeBend, hipBack, armJoints } from '../shared/body.js';
 export { mat, pbr };
 
@@ -1117,6 +1118,7 @@ function gunTemplate(id, hq) {
     t = buildGun(id, hq, true);
     t.updateMatrixWorld(true);
     t.traverse(o => { if (o.isMesh) o.geometry.userData.cached = true; });   // shared by every clone: never disposed by a user
+    noteGunSpace(t);
     gunTemplates.set(key, t);
   }
   return t;
@@ -1461,8 +1463,9 @@ export class PlayerModel {
     if (l > 1e-3) this.push = { x: dx / l, z: dz / l };
     this.pushHs = !!headshot;
   }
-  setWeapon(id) {
-    if (this.weapon === id) return;
+  paint(finish) { this.finish = finish; paintGun(this.gun, finish); if (this.gun2) paintGun(this.gun2, finish); }
+  setWeapon(id, finish = '') {
+    if (this.weapon === id) { if (finish !== this.finish) this.paint(finish); return; }
     const first = this.weapon === null;
     this.weapon = id;
     if (this.gun) this.gunMount.remove(this.gun);
@@ -1481,6 +1484,7 @@ export class PlayerModel {
     const ud = this.gun.userData;
     this.hold = HOLD[this.gun2 ? 'dual' : this.wtype] || HOLD.rifle;
     this.twoHand = !this.gun2 && TWO_HAND.has(this.wtype);
+    this.paint(finish);
     this.gripY = ud.grip ? ud.grip.y : -0.05; this.gripZ = ud.grip ? ud.grip.z : 0.03;
     this.fore = ud.fore || null; this.magP = ud.mag ? ud.mag.position : null;
     // animated parts and how a reload closes the action: slide release, bolt-action cycle, pump, charging handle
