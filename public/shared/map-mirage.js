@@ -121,7 +121,7 @@ export const TACTICS = {
     B: { spots: cells([28, 62], [59, 44]), flash: [32, 44], fallback: cells([33, 62], [41, 64]), watch: [[25.5, 57]], zones: ['bsite', 'btun'] },
   },
   routes: {
-    A: [{ name: 'ramp', via: cells([112, 74], [101, 84], [92, 88]), w: 0.5 }, { name: 'palace', via: cells([118, 76], [108, 90], [97, 105], [85, 101]), w: 0.32 }, { name: 'connector', via: cells([94, 62], [76, 65], [67.5, 72], [67.5, 82]), w: 0.18 }],
+    A: [{ name: 'ramp', via: cells([112, 74], [101, 84], [92, 88]), w: 0.5 }, { name: 'palace', via: cells([118, 76], [108, 90], [97, 105], [86.5, 105]), w: 0.32 }, { name: 'connector', via: cells([94, 62], [76, 65], [67.5, 72], [67.5, 82]), w: 0.18 }],
     B: [{ name: 'apps', via: cells([99, 34], [90, 27], [66, 33.5], [50, 29], [38, 29]), w: 0.5 }, { name: 'catwalk', via: cells([92, 50], [82, 58], [64, 54], [54, 43]), w: 0.32 },
       { name: 'underpass', via: cells([92, 50], [80, 64], [58.8, 56], [68, 38.6], [50, 29], [38, 29]), w: 0.18 }],
   },
@@ -203,7 +203,7 @@ export const TACTICS = {
     T: [
       { name: 'B rush', kind: 'rush', site: 'B', w: 3, routes: [cells([99, 34], [90, 27], [66, 33.5], [50, 29], [38, 29])] },
       { name: 'Ramp rush', kind: 'rush', site: 'A', w: 2.4, routes: [cells([112, 74], [101, 84], [92, 88])] },
-      { name: 'Palace rush', kind: 'rush', site: 'A', w: 1.6, routes: [cells([118, 76], [108, 90], [97, 105], [85, 101])] },
+      { name: 'Palace rush', kind: 'rush', site: 'A', w: 1.6, routes: [cells([118, 76], [108, 90], [97, 105], [86.5, 105])] },
       { name: 'Mid fight', kind: 'mid', site: null, w: 2.5, routes: [cells([94, 62], [76, 65], [67.5, 72], [67.5, 82]), cells([92, 60], [80, 58], [64, 54], [54, 43])] },
     ],
   },

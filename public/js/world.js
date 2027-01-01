@@ -87,23 +87,27 @@ export function buildWorld(scene, renderer) {
   // sky dome: a photographed desert noon (square-root coded, down to 3 degrees under the horizon), turned so that its sun stands where
   // the light comes from, a little richer in blue, with the pale dust of the fog over the horizon and a sharp sun disc. (photo 0: a plain
   // gradient of top / mid / hor, for the menu's other times of day)
+  // The photo's sun stands 49.9 degrees up; where a map's stands higher, the sky around it is pulled up too (lift), or there are two.
   const skyMap = new THREE.Texture(skyImage()); skyMap.wrapS = THREE.RepeatWrapping; skyMap.generateMipmaps = false; skyMap.minFilter = THREE.LinearFilter; skyMap.needsUpdate = true;
   const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { map: { value: skyMap }, turn: { value: 0.5996 - Math.atan2(SUN_DIR.z, SUN_DIR.x) / (2 * Math.PI) }, photo: { value: 1 },
+    uniforms: { map: { value: skyMap }, turn: { value: 0.5996 - Math.atan2(SUN_DIR.z, SUN_DIR.x) / (2 * Math.PI) }, photo: { value: 1 }, lift: { value: Math.asin(SUN_DIR.y) - 49.9 * Math.PI / 180 },
       top: { value: new THREE.Color('#5089d2') }, mid: { value: new THREE.Color('#a2c4e8') }, hor: { value: new THREE.Color('#e9e0cd') }, sunCol: { value: new THREE.Color('#fff0d0') }, sunDir: { value: SUN_DIR } },
     vertexShader: 'varying vec3 vDir;\nvoid main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `uniform sampler2D map;
 uniform vec3 top, mid, hor, sunCol, sunDir;
-uniform float turn, photo;
+uniform float turn, photo, lift;
 varying vec3 vDir;
 void main() {
   vec3 d = normalize(vDir);
   float y = max(d.y, 0.0);
-  vec3 c = texture2D(map, vec2(atan(d.z, d.x) / 6.2831853 + turn, 1.0 - (0.5 - asin(max(d.y, -0.04)) / 3.14159265) * 512.0 / 272.0)).rgb;
+  float s = max(dot(d, sunDir), 0.0);
+  vec3 k = normalize(vec3(-sunDir.z, 0.0, sunDir.x));
+  float a = -lift * smoothstep(0.7, 0.96, s);
+  vec3 p = d * cos(a) + cross(k, d) * sin(a) + k * dot(k, d) * (1.0 - cos(a));   // where in the photo this direction looks
+  vec3 c = texture2D(map, vec2(atan(p.z, p.x) / 6.2831853 + turn, 1.0 - (0.5 - asin(clamp(p.y, -0.04, 1.0)) / 3.14159265) * 512.0 / 272.0)).rgb;
   c *= c * 1.5 * 2.6;
   c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.22), 0.0);
-  float s = max(dot(d, sunDir), 0.0);
   c = mix(mix(mid, top, smoothstep(0.0, 0.75, pow(y, 0.7))) + sunCol * (0.18 * pow(s, 6.0) + 0.5 * pow(s, 60.0)), c, photo);
   c = mix(c, hor, 0.85 * exp(-y * 9.0));
   c += sunCol * 6.0 * smoothstep(0.9993, 0.9997, s);

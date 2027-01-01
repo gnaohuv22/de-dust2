@@ -35,9 +35,10 @@ const holdsOf = (site) => [...(HOLDS[site] || []).map(h => [h.pos, h.watch[0], 1
 const jobs = [];
 // the lane of TACTICS.lanes that is the route itself
 const INFERNO = MAP_ID === 'inferno';
-const SELF = DUST2 ? { short: 'short', mid: 'doors' } : INFERNO ? { short: 'short', truck: 'truck', apps: 'apps', banana: 'banana' } : { ramp: 'ramp', palace: 'palace', connector: 'short', apps: 'tunnel', catwalk: 'arch' };
+const SELF = DUST2 ? { short: 'short', mid: 'doors' } : INFERNO ? { short: 'short', truck: 'truck', apps: 'apps', banana: 'banana' } : { ramp: 'ramp', connector: 'short', apps: 'tunnel', catwalk: 'arch' };
+// (Mirage's Palace has no setup on purpose: a group that gathers before the Balcony drops down one by one and wins about 12 points less than one that runs straight in)
 for (const [site, lane, reach, D] of INFERNO ? [['A', 'short', 38, [104, 87, 128, 121]], ['A', 'truck', 36, [104, 87, 128, 121]], ['A', 'apps', 36, [104, 87, 128, 121]], ['B', 'banana', 42, [58, 17, 94, 46]]]
-  : !DUST2 ? [['A', 'ramp', 40, [62, 85, 84, 113]], ['A', 'palace', 34, [62, 85, 84, 113]], ['A', 'connector', 36, [62, 85, 84, 113]], ['B', 'apps', 40, [16, 32, 53, 54]], ['B', 'catwalk', 36, [16, 32, 53, 54]]]
+  : !DUST2 ? [['A', 'ramp', 40, [62, 85, 84, 113]], ['A', 'connector', 36, [62, 85, 84, 113]], ['B', 'apps', 40, [16, 32, 53, 54]], ['B', 'catwalk', 36, [16, 32, 53, 54]]]
   : [['A', 'long', 44, [95, 16, 126, 62]], ['A', 'short', 34, [84, 14, 126, 44]], ['B', 'tunnels', 50, [20, 18, 50, 56]], ['B', 'mid', 30, [20, 18, 43, 52]]]) {
   const via = viaOf(site, lane), last = via[via.length - 1], S = SITES[site], c = S.mid || [(S.x0 + S.x1) / 2, (S.z0 + S.z1) / 2], foe = holdsOf(site);
   // the stage: up to five hidden cells before the exposed stretch, nearest to the last point of the route

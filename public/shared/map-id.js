@@ -1,7 +1,7 @@
 // Which map this page, worker or server plays. It is chosen once, when the code loads: every module that belongs to a map reads it.
 // Browser and worker: ?map=mirage in the address, else the map picked last. Node: --map mirage, or the variable MAP.
 export const MAPS = { dust2: { name: 'Dust II', file: 'de_dust2' }, mirage: { name: 'Mirage', file: 'de_mirage' },
-  inferno: { name: 'Inferno', file: 'de_inferno', trial: true } };   // (trial: only offline, no LAN server)
+  inferno: { name: 'Inferno', file: 'de_inferno', trial: true, floor: true } };   // (trial: only offline, no LAN server; floor: has a floor.bin, see map-mesh.js)
 const node = typeof process !== 'undefined' && !!process.versions?.node && typeof document === 'undefined';
 function pick() {
   if (globalThis.MAP_ID) return globalThis.MAP_ID;

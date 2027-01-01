@@ -1,6 +1,6 @@
 // Shared gameplay metadata for the supplied OBJ. Physics uses the source triangles;
 // the metre grid is a view of the walkable surfaces for radar and bot queries.
-import { KINDS, SIZE, STEP_HEIGHT, MAP_SCALE, LEGACY_GROW, fromLegacy, scaleMapPoint, floorLevels, meshGround, meshRayBlocked, meshRaycast } from './map-mesh.js';
+import { KINDS, SIZE, STEP_HEIGHT, MAP_SCALE, LEGACY_GROW, fromLegacy, scaleMapPoint, floorLevels, floorKindAt, meshGround, meshRayBlocked, meshRaycast } from './map-mesh.js';
 import { MOVE } from './body.js';
 import { navNodes, nearestNode } from './map-nav.js';
 import { LINEUPS as DUST2_LINEUPS } from './lineups.js';
@@ -66,6 +66,8 @@ const SAND_MATS = new Set(DUST2 ? [6, 22, 42] : [KINDS.indexOf('sand')]);
 export const wallSurface = (material) => METAL_MATS.has(material) ? 'metal' : WOOD_MATS.has(material) ? 'wood' : SAND_MATS.has(material) ? 'sand' : 'stone';
 export function floorSurfaceAt(x, z, y) {
   if (!inBounds(x, z)) return 'sand';
+  const drawn = floorKindAt(x, z, y);
+  if (drawn >= 0) return KINDS[drawn] === 'stone' ? 'tile' : KINDS[drawn];
   let best = null, gap = 0.8;
   for (const level of floorLevels(x, z)) { const d = Math.abs(level.y - y); if (d < gap) { gap = d; best = level; } }
   if (!best) return 'sand';

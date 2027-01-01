@@ -1,5 +1,5 @@
 import { SIZE, PLAYER_RADIUS, STEP_HEIGHT, STAND_HEIGHT, floorLevels, meshGround, meshBlocked, scaleMapPoint, fromLegacy, LEGACY_GROW, MAP_INFO, KINDS, NAV_BAKED, BREAKS, isBroken, setBroken } from './map-mesh.js';
-import { DUST2 } from './map-id.js';
+import { DUST2, MAP_ID } from './map-id.js';
 
 const CELL = 0.5;
 const STRIDE = SIZE / CELL;
@@ -9,6 +9,12 @@ const coordinate = i => (i + 0.5) * CELL;
 const cellIndex = (x, z) => z * STRIDE + x;
 const FLOOR_MATERIALS = DUST2 ? new Set([0, 1, 5, 6, 10, 11, 15, 22, 25]) : { has: m => m !== KINDS.indexOf('roof') };
 const TOP = DUST2 ? Infinity : 12;   // (no street or room lies higher)
+
+// Tops a body can walk along but no path may use, [x0, z0, x1, z1, from which height]. Mirage: the kerb and the railing between T Ramp and the way to Palace, hardly wider than a body:
+// bots slid off it down to T Ramp and had to go all the way round again.
+// And the two spots at the foot of the north wall by the van at B, which the wall nobody sees there keeps bodies out of (CLIPS in map-mesh.js).
+const KEEP_OFF = { mirage: [[115.5, 58.8, 116.8, 70.2, 5.12], [29.5, 26.5, 30.5, 27, 6.2]] }[MAP_ID] || [];
+const keptOff = (x, z, y) => KEEP_OFF.some(r => x > r[0] && z > r[1] && x < r[2] && z < r[3] && y > r[4]);
 
 let flat = false;   // the last walkSegment stayed at its start height the whole way
 // Try the same-sized standing body at intervals short enough to cross a stair or doorway.
@@ -20,6 +26,7 @@ function walkSegment(x, y, z, tx, tz, targetY = null, clearance = 0) {
     const px = x + (tx - x) * i / count, pz = z + (tz - z) * i / count;
     const floor = meshGround(px, pz, radius, y + STEP_HEIGHT);
     if (floor < y - STEP_HEIGHT || meshBlocked(px, pz, y, STEP_HEIGHT, radius, STAND_HEIGHT, floor)) return false;
+    if (KEEP_OFF.length && keptOff(px, pz, floor)) return false;
     if (floor !== y) flat = false;
     y = floor;
   }
@@ -34,6 +41,7 @@ if (NAV_BAKED) {
     nodes.push(node); cells[cellIndex(Math.floor(node.x / CELL), Math.floor(node.z / CELL))].push(node);
   }
   for (let i = 0, k = 0; i < x.length; i++) for (let n = count[i]; n > 0; n--) nodes[i].links.push(nodes[link[k++]]);
+  if (KEEP_OFF.length) for (const n of nodes) if (n.links.some(l => keptOff(l.x, l.z, l.y))) n.links = n.links.filter(l => !keptOff(l.x, l.z, l.y));
 }
 for (let z = NAV_BAKED ? STRIDE : 1; z < STRIDE - 1; z++) {
   for (let x = 1; x < STRIDE - 1; x++) {

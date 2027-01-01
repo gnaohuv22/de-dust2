@@ -1,6 +1,6 @@
 // The same transformed OBJ triangles feed Three.js and the dedicated server's collision queries.
 import { BODY } from './body.js';
-import { DUST2, MAP_ID } from './map-id.js';
+import { DUST2, MAP_ID, MAPS } from './map-id.js';
 import { bWindowFaces } from './map-window.js';
 import { PROPS, PROP_MATERIAL, propFaces } from './props.js';
 import { GRID, FLATS, RISERS } from './roofs.js';
@@ -31,7 +31,7 @@ async function readAsset(name, binary = false) {
   globalThis.boot?.add();
   const response = await fetch(url, { cache: DUST2 ? 'default' : 'no-cache' });   // (another map may have been packed anew)
   // (this copy of the game does not have the map picked last: back to Dust II instead of a page that never loads)
-  if (response.status === 404 && !DUST2 && name !== 'nav.bin' && typeof document !== 'undefined') { try { localStorage.removeItem('csd2map'); } catch { /* storage off */ } location.search = '?map=dust2'; }
+  if (response.status === 404 && !DUST2 && name !== 'nav.bin' && name !== 'floor.bin' && typeof document !== 'undefined') { try { localStorage.removeItem('csd2map'); } catch { /* storage off */ } location.search = '?map=dust2'; }
   if (!response.ok) throw new Error(`Map asset ${name}: HTTP ${response.status}`);
   const text = await (binary ? response.arrayBuffer() : response.text());
   globalThis.boot?.done('the map');
@@ -47,6 +47,26 @@ function stamp() { const w = new Uint32Array(raw, 0, raw.byteLength >> 2); let s
 export const NAV_STAMP = raw && stamp();
 export const NAV_BAKED = grid && grid.stamp === NAV_STAMP ? grid : null;
 export const MAP_INFO = places;
+// floor.bin: what the floors sound like, by their pictures (tools/bake-floor.mjs). One number per FLOOR_CELL of floor, sorted: the cell, the height
+// (2 cm steps from FLOOR_LOW) and the kind. Without it the kinds of the collision triangles count.
+export const FLOOR_CELL = 0.25;
+const FLOOR_LOW = -3, FLOOR_COLS = SIZE / FLOOR_CELL;
+export const packFloor = (col, row, y, kind) => (row * FLOOR_COLS + col) * 8192 + Math.max(0, Math.min(1023, Math.round((y - FLOOR_LOW) * 50))) * 8 + kind;
+const FLOOR = MAPS[MAP_ID].floor ? await readAsset('floor.bin', true).then(b => unpack(b).floor).catch(() => null) : null;
+// the kind (KINDS) of the floor closest to height y at (x, z), or -1
+export function floorKindAt(x, z, y, reach = 0.8) {
+  if (!FLOOR) return -1;
+  const col = Math.floor(x / FLOOR_CELL), row = Math.floor(z / FLOOR_CELL); let kind = -1, best = Infinity;
+  for (let r = row - 1; r <= row + 1; r++) for (let c = col - 1; c <= col + 1; c++) {
+    if (r < 0 || c < 0 || r >= FLOOR_COLS || c >= FLOOR_COLS) continue;
+    const key = (r * FLOOR_COLS + c) * 8192, aside = r === row && c === col ? 0 : 0.3 + Math.hypot(r - row, c - col) * 0.1;   // (a neighbour only where the cell itself has no floor at this height)
+    let lo = 0, hi = FLOOR.length; while (lo < hi) { const m = (lo + hi) >> 1; if (FLOOR[m] < key) lo = m + 1; else hi = m; }
+    for (; lo < FLOOR.length && FLOOR[lo] < key + 8192; lo++) {
+      const d = Math.abs((FLOOR[lo] % 8192 >> 3) / 50 + FLOOR_LOW - y); if (d < reach && d + aside < best) { best = d + aside; kind = FLOOR[lo] & 7; }
+    }
+  }
+  return kind;
+}
 // a file of arrays: the length of its header, the header (JSON: name -> [type, place, count]), the arrays
 export function unpack(buffer) {
   const long = new DataView(buffer).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, long)));
@@ -260,8 +280,12 @@ function addPolygon(corners, doubleSided, solid = 0) {
 // The other maps' triangles. material: the kind of surface (KINDS), through: it stops bodies only (a grille, a wall nobody sees)
 export const KINDS = ['stone', 'tile', 'wood', 'metal', 'sand', 'glass', 'cloth', 'roof'];
 const DENSITY = [1.2, 1.2, 0.85, 1, 1.2, 0.1, 0.1, 1.2];
+// Walls nobody sees, added to a baked map where a jump leads out of it: [x0, z0, x1, z1, y0, y1], upright, stopping bodies only.
+// Mirage: north and west of the van at B, from its roof one got over the walls into the yard behind.
+const CLIPS = { mirage: [[23.3, 26.65, 31.2, 26.65, 6.5, 20], [23.3, 26.65, 23.3, 33.6, 6.5, 20]] }[MAP_ID] || [];
 if (solid) {
-  const V = solid.tri;
+  const clips = CLIPS.flatMap(([x0, z0, x1, z1, y0, y1]) => [x0, y0, z0, x1, y0, z1, x1, y1, z1, x0, y0, z0, x1, y1, z1, x0, y1, z0]), baked = solid.tri.length / 9;
+  const V = clips.length ? [...solid.tri, ...clips] : solid.tri;
   for (let i = 0; i < V.length; i += 9) {
     const a = [V[i], V[i + 1], V[i + 2]], b = [V[i + 3], V[i + 4], V[i + 5]], c = [V[i + 6], V[i + 7], V[i + 8]];
     const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -269,8 +293,8 @@ if (solid) {
     const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
     const x0 = Math.min(a[0], b[0], c[0]), x1 = Math.max(a[0], b[0], c[0]), y0 = Math.min(a[1], b[1], c[1]), y1 = Math.max(a[1], b[1], c[1]), z0 = Math.min(a[2], b[2], c[2]), z1 = Math.max(a[2], b[2], c[2]);
     if (x1 < 0 || x0 > SIZE || z1 < 0 || z0 > SIZE) continue;
-    const kind = solid.kind[i / 9], material = kind & 127;
-    const at = triangles.push({ a, b, c, e, f, nx, ny, nz, x0, x1, y0, y1, z0, z1, material, density: DENSITY[material] / LEGACY_GROW, steepBank: false, through: kind > 127, part: solid.part ? solid.part[i / 9] : 0 }) - 1;
+    const kind = i / 9 < baked ? solid.kind[i / 9] : KINDS.indexOf('roof') | 128, material = kind & 127;
+    const at = triangles.push({ a, b, c, e, f, nx, ny, nz, x0, x1, y0, y1, z0, z1, material, density: DENSITY[material] / LEGACY_GROW, steepBank: false, through: kind > 127, part: solid.part && i / 9 < baked ? solid.part[i / 9] : 0 }) - 1;
     for (let z = Math.max(0, Math.floor(z0 - 1e-7)); z <= Math.min(SIZE - 1, Math.floor(z1)); z++) for (let x = Math.max(0, Math.floor(x0 - 1e-7)); x <= Math.min(SIZE - 1, Math.floor(x1)); x++) collisionCells[z * SIZE + x].push(at);
     for (let k = 0; k < 3; k++) { const p = [a, b, c][k]; for (let q = 0; q < 3; q++) { bounds.min[q] = Math.min(bounds.min[q], p[q]); bounds.max[q] = Math.max(bounds.max[q], p[q]); } }
   }
