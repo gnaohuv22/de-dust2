@@ -5304,7 +5304,7 @@ export class Bot {
     this.pf = null; this.nextPred = 0; this.nextPre = 0; this.pfTried = new Map(); this.preAt = new Map(); this.preMiss = new Set(); this.pfWatch = null;
     this.movedAt = -9; this.lookNow = null; this.dmgBy = 0; this.bold = Math.random();
     // lane holding (CT micro-adjusts / angle checks) and post-plant spots (T)
-    this.nextRefund = 0; this.refundFor = null; this.gearGun = null;   // buy-time refunds for a better gun on the floor
+    this.nextRefund = 0; this.refundFor = null; this.gearGun = null; this.wayO = null;   // buy-time refunds for a better gun on the floor
     this.leakFix = null; this.leakAt = 0; this.thrAt = 0; this.nudges = new Map(); this.ppFor = null; this.plantBad = null; this.plantChk = false; this.plantRepicks = 0; this.plantGateAt = 0; this.chk = null; this.nextChk = 0; this.micro = null; this.microAt = 0; this.ppSpot = null; this.ppAt = 0; this.ppRepo = 0; this.ppFarBan = 0; this.ppBan = new Set(); this.crouchHold = false; this.ppMoves = 0; this.ppKill = -9; this.ppSpray = null; this.ppContest = 0;
     this.rushFlash = false; this.grpWait = null; this.grpWaitAt = 0; this.ecoKey = null; this.ecoAt = 0; this.ecoDone = null;   // eco / pistol group plays
     this.xw = null; this.fbDelay = rnd(PC.fb[0], PC.fb[1]);   // CT: the Mid crossing decision (midCross); how long a defender stays on a lost site
@@ -10045,7 +10045,9 @@ export class Bot {
     const sim = this.sim, t = sim.time, p = this.p, b = sim.bomb && !sim.bomb.done ? sim.bomb : null;
     if (this.bsAt === t) return this.bs;
     this.bsAt = t; this.bs = null;
-    if (!b || p.team !== 'T' || !BOT_TUNING.ecoSave || !BOT_TUNING.retreatFight || sim.phase !== 'live') return null;
+    if (!b || p.team !== 'T' || !BOT_TUNING.ecoSave || !BOT_TUNING.retreatFight) return null;
+    // (the round can be over - last CT dead - with the C4 still ticking: it still kills, unless the next round starts first)
+    if (sim.phase !== 'live' && b.explodeAt >= sim.phaseEnd) return null;
     // (in a fight it plans for the hit it may still take: 20 HP more than the usual 6 HP margin)
     const hot = (this.enemy && this.visible) || t - this.lastSeen < 2.5 || t - this.lastDamaged < 2.5;
     const hp = Math.max(1, p.hp - (hot ? 26 : 6)), k = p.armor > 0 ? 0.6 : 1;
@@ -10086,7 +10088,31 @@ export class Bot {
         return bd + X.len;
       }
     }
-    return (rs - dB) * 1.4 + 1;
+    const line = (rs - dB) * 1.4 + 1;
+    return b.explodeAt - this.sim.time < RETREAT_T + 6 ? Math.max(line, this.wayOut(b, rs) + 4) : line;
+  }
+  // metres to the nearest floor outside the radius, on the coarse grid: known while still on the post-plant spot, before there is an escape path. The straight-line guess is far too short where
+  // the way out runs round a wall or past the bomb (Inferno's Pit): the bot would leave seconds too late. (Kept per cell and radius; no path search: those cost up to half a second without a JIT)
+  wayOut(b, rs) {
+    const p = this.p, G = coarse(), i = G.at(p.pos.x, p.pos.z, p.pos.y), W = this.wayO, R = Math.ceil(rs);
+    if (i < 0) return 0;
+    if (W && W.b === b && W.i === i && W.R === R) return W.len;
+    const D = G.dist(i);
+    let len = Infinity;
+    for (let j = 0; j < G.N; j++) if (D[j] < len && dist2(G.C[j].x, G.C[j].z, b.x, b.z) >= R) len = D[j];
+    if (!(len < Infinity)) len = 0;
+    this.wayO = { b, i, R, len };
+    return len;
+  }
+  // the spot to run to: hideSpot's exit, unless the way there leaves the radius more than 8 m later than the shortest way
+  // out does (an exit across the site, a nook behind the bomb): then the nearest floor outside the radius
+  escSpot(b, rs) {
+    const p = this.p, S = this.hideSpot(b, rs), c = this.startCell(), P = S ? findPath(c[0], c[1], S[0], S[1]) : null;
+    const X = P && polyOut([[c[0], c[1]], ...P], 0, c[0], c[1], b, rs + 3), len = X && X.pt ? X.len : Infinity;
+    const G = coarse(), i = G.at(p.pos.x, p.pos.z, p.pos.y), D = i >= 0 ? G.dist(i) : null;
+    let n = -1;
+    if (D) for (let j = 0; j < G.N; j++) if (D[j] < (n < 0 ? len - 8 : D[n]) && dist2(G.C[j].x, G.C[j].z, b.x, b.z) >= rs + 3) n = j;
+    return n < 0 ? S : [G.C[n].x, G.C[n].z];
   }
   // the way out: a T exit (TACTICS.ppExits, else a save spot) beyond the radius out of the enemies' sight (hideSpot) gives
   // the direction, the A* path to it (re-planned at most once a second when we are off it) the route. The bot falls back
@@ -10096,7 +10122,8 @@ export class Bot {
     const t = this.sim.time;
     if (!this.saving || this.saveKind !== 'post') { this.saving = true; this.saveKind = 'post'; this.saveSpot = null; BOT_STATS.saves = (BOT_STATS.saves || 0) + 1; stat('ret_start'); }
     if (this.saveSpot && dist2(this.saveSpot[0], this.saveSpot[1], b.x, b.z) < rs + 2 && t > this.saveSpotAt + 1) { this.saveSpot = null; this.saveSpotAt = t; }   // (hurt: the radius outgrew it)
-    if (!this.saveSpot) this.saveSpot = this.hideSpot(b, rs);
+    if (this.saveSpot && this.esc && this.esc.b === b && this.esc.off && t > this.esc.at + 1) this.saveSpot = null;   // (off the planned way: from here another way out may be the short one)
+    if (!this.saveSpot) this.saveSpot = this.escSpot(b, rs);
     const S = this.saveSpot;
     let E = this.esc;
     if (!S) return null;
@@ -10486,6 +10513,7 @@ export class Bot {
     if (!BOT_TUNING.lootPost || this.sk.tac < 1) return null;
     const p = this.p, sim = this.sim, team = this.team, d = team.postPlan().get(p.id);
     if (!d || !sim.drops.includes(d)) return null;
+    { const BS = this.blastState(); if (BS && (BS.dB < BS.rs || dist2(d.x, d.z, BS.b.x, BS.b.z) < BS.rs)) return null; }   // (the C4 still ticks: out of the blast first, no gun from inside it)
     if (this.wantDrop !== d.id) { this.clearPick(); this.wantDrop = d.id; team.claims.set(d.id, p.id); this.pickUntil = sim.phaseEnd; bump('loot.post.go'); }
     return { goal: [d.x, d.z], gy: d.y, mode: 'move', tol: 0.4, run: true };
   }
