@@ -251,7 +251,7 @@ export const BOT_TUNING = { kitPlan: true, kitFetch: true, rushPlays: true, fall
   // buying (Normal / Hard): buyPistol = a team plan for the pistol round (what each role carries: PISTOL_KITS; TeamBrain.pistolPlan), the front slots of the
   // pistol Mid go to the front roles; pistolFlash / pistolHE = the bought flashes and HEs are used in the Mid fight (Bot.pistolNades), pistolOpen = and on pistol rounds without the Mid fight at fresh contacts; pistolSpam = the Dualies / Tec-9 are fired at their real rate, on the move and closing in
   buyPistol: true, pistolFlash: true, pistolHE: true, pistolOpen: true, pistolSpam: true, pistolClose: true, buySmart: true,
-  ffAware: true, bodyAvoid: true, goalSpread: true, throwLand: true, throwRecheck: true, execSmokeWalk: true,   // throwLand: landUseful; throwRecheck: throwCheck (nade audit: off = 16 of 347 T exec smokes off the map again; on cost ~2.6 pp of head-to-head round wins, ~2 sigma)
+  ffAware: true, fireBack: true, bodyAvoid: true, goalSpread: true, throwLand: true, throwRecheck: true, execSmokeWalk: true,   // throwLand: landUseful; throwRecheck: throwCheck (nade audit: off = 16 of 347 T exec smokes off the map again; on cost ~2.6 pp of head-to-head round wins, ~2 sigma)
     // goalSpread: a hold spot a teammate already stands on / is nearer to is taken: hold a free cell beside it (spreadGoal)
     // bodyAvoid: player collision - pass a teammate's body on its free side, a standing teammate steps aside (bodySteer)
     // grenade friendly fire (sim.cfg.nadeFriendlyFire): teammates' HE / fire count as hazards, and no HE / molotov onto a teammate (ffVeto)
@@ -1154,9 +1154,9 @@ const NOOK_WARM = new WeakMap();
 function warmNooks(sim) {
   if (!BOT_TUNING.nookWarm || !BOT_TUNING.saveSmart || sim.phase === 'live') return;
   const k = NOOK_WARM.get(sim) || 0;
-  if (k >= 4) return;
+  if (k >= (BOT_TUNING.fireBack ? 6 : 4)) return;
   NOOK_WARM.set(sim, k + 1);
-  if (k === 0) spawnDist('T'); else if (k === 1) spawnDist('CT'); else if (k === 2) saveNooks(); else coarse();
+  if (k === 0) spawnDist('T'); else if (k === 1) spawnDist('CT'); else if (k === 2) saveNooks(); else if (k === 3) coarse(); else siteDist(k === 4 ? 'A' : 'B');
 }
 function warmBots(sim, frozen) {
   warmNooks(sim);
@@ -3395,6 +3395,21 @@ class TeamBrain {
     }
     return null;
   }
+  // fireBack: the mate (the human included, not the thrower) whose way back a fire on these cells would shut: to our spawn or, for a CT, to the nearer site. Not with the C4 down or grenade friendly fire off, nor when an enemy
+  // known in the last 3 s is already level with him or past him, at that very spot (his way back is lost anyway, and the fire burns that one). null = nobody
+  backCut(cells, selfId) {
+    if (!BOT_TUNING.fireBack || !nadeFF(this.sim) || this.sim.bomb || !cells || !cells.length) return null;
+    const [cx, cz] = cells[0];
+    let set = null;
+    for (const q of this.members(false)) {
+      if (q.id === selfId || dist2(q.pos.x, q.pos.z, cx, cz) > 22 || Math.abs(q.pos.y - heightAt(cx + 0.5, cz + 0.5)) > 4) continue;
+      const { x, z } = q.pos, k = Math.floor(z) * SIZE + Math.floor(x), H = spawnDist(this.team);
+      if ([...this.recentEnemies(3)].some(c => dist2(c.x, c.z, cx, cz) < 5 && H[Math.floor(c.z) * SIZE + Math.floor(c.x)] < H[k] + 2)) continue;
+      if (!set) set = new Set(cells.map(c => c[1] * SIZE + c[0]));
+      if (fireCuts(H, x, z, set) || (this.team === 'CT' && fireCuts(siteDist('A')[k] < siteDist('B')[k] ? siteDist('A') : siteDist('B'), x, z, set))) return q;
+    }
+    return null;
+  }
   // counters: every CT molotov that really burns (sim.fires, once each) - fire.ct, and fire.pit / fire.path when its pool reached the vetoed cells (must stay 0 with noPitFire)
   scanFires() {
     const sim = this.sim, NF = (TACTICS.ctPlan.long || {}).noFire;
@@ -4869,6 +4884,31 @@ const WSW = { rSee: 30 * MK, vE: 6.35 * MOVE, rk: 30 * MK, rBomb: 26 * MK, win: 
 const SPAWN_D = {};
 function spawnDist(team) {   // path metres from a team's spawn over the nav graph (map.js distField: ground + deck layers, the same rules as findPath), built once per team
   return SPAWN_D[team] || (SPAWN_D[team] = distField(SPAWNS[team] || []));
+}
+const SITE_D = {};
+const siteDist = (s) => SITE_D[s] || (SITE_D[s] = distField([center(SITES[s])]));   // the same from the middle of a site
+// fireBack: do these flames (set = cell keys) shut the way home of somebody at (x, z)? D = the path metres from home (distField). He is cut off when they lie nearer to home than he does
+// (by 22 m of way at most: later they are out) and a flood over the floor cells round them, a cell clear of the flames, finds no way past within a few metres of detour
+function fireCuts(D, x, z, set) {
+  const ix = Math.floor(x), iz = Math.floor(z), s = iz * SIZE + ix;
+  let d0 = Infinity, goal = Infinity;
+  for (const o of [0, 1, -1, SIZE, -SIZE]) d0 = Math.min(d0, D[s + o]);
+  for (const k of set) goal = Math.min(goal, D[k]);
+  if (!(d0 < Infinity) || !(goal < Infinity) || d0 - goal < 1 || d0 - goal > 22) return false;
+  const lim = (d0 - goal) * 1.3 + 7, best = new Map([[s, 0]]), hot = (k) => set.has(k) || set.has(k + 1) || set.has(k - 1) || set.has(k + SIZE) || set.has(k - SIZE);
+  for (let L = [s]; L.length;) {
+    const N = [];
+    for (const k of L) {
+      if (D[k] <= goal - 1) return false;
+      for (const o of [1, -1, SIZE, -SIZE, SIZE + 1, SIZE - 1, 1 - SIZE, -1 - SIZE]) {
+        const n = k + o, c = best.get(k) + (o * o === 1 || o * o === SIZE * SIZE ? 1 : 1.41);
+        if (c > lim || !(D[n] < Infinity) || hot(n) || (D[k] < Infinity && Math.abs(D[n] - D[k]) > 2.2) || (best.get(n) ?? Infinity) <= c) continue;
+        best.set(n, c); N.push(n);
+      }
+    }
+    L = N;
+  }
+  return true;
 }
 const legCache = new Map();
 function legPts(a, b) {   // the nav path between two route goals (static map data, cached): [[x, z, metres from a]]
@@ -7904,6 +7944,11 @@ export class Bot {
     const kind = WEAPONS[id].nade;
     const key = e.name + ':' + kind;
     const target = { x: pt[0], y: heightAt(pt[0], pt[1]), z: pt[1] };
+    if (kind === 'fire' && BOT_TUNING.fireBack && p.team === 'CT' && !this.sim.bomb && team.backCut(this.sim.fireCells(pt[0], target.y, pt[1]), p.id)) {   // (burn the known Ts in front of the mate instead)
+      for (const c of team.recentEnemies(3)) if (dist2(c.x, c.z, p.pos.x, p.pos.z) > 7 && !team.members(false).some(q => dist2(q.pos.x, q.pos.z, c.x, c.z) < 5)
+        && this.startThrow(id, { x: c.x, y: heightAt(c.x, c.z), z: c.z }, 'CT support fire')) { team.markUtil(key); bump('fire.back.ahead'); return true; }
+      this.nadeCd = this.sim.time + 1; bump('fire.back.entry'); return false;
+    }
     if (kind === 'fire' && this.fireTargetVeto(pt)) { this.nadeCd = this.sim.time + 4; return false; }   // (noPitFire: that entry's pool would burn the Pit / the holders' way back: no walk to a lineup either; fireDedupe: a teammate's fire already denies it)
     if (kind === 'smoke' && this.smokeTargetVeto(pt)) { this.nadeCd = this.sim.time + 4; return false; }   // (fireDedupe: that way in is already smoked)
     if (this.startThrow(id, target, why)) { team.markUtil(key); return true; }
@@ -7955,6 +8000,7 @@ export class Bot {
       if (d) { this.dupBump(d, u.kind, 'early'); return endOne('dup'); }
     }
     if (team.members(false).some(q => q !== p && dist2(q.pos.x, q.pos.z, tg[0], tg[1]) < 4)) return endOne('friend');
+    if (u.kind === 'fire' && team.backCut(sim.fireCells(tg[0], heightAt(tg[0], tg[1]), tg[1]), p.id)) return endOne('back');
     if (!u.cell) {
       if (u.prev && u.prev.cell) u.cell = u.prev.cell;
       else {
@@ -8001,6 +8047,7 @@ export class Bot {
       if (!(end.burst || end.rest)) return false;   // (still in the air at the fuse: it fizzles)
       cells = this.sim.fireCells(end.x, standHeight(end.x, end.z, end.y - NADE.radius), end.z);
       if (BOT_TUNING.noPitFire) { const v = this.team.fireVeto(cells); if (v) { bump('fire.veto.' + v); return true; } }
+      if (this.team.backCut(cells, p.id)) { bump('fire.back.throw'); return true; }
     }
     if (dd) { const d = this.team.dupVeto(W.nade, end.x, end.z, cells, p.id); if (d) { this.dupBump(d, W.nade, 'throw'); return true; } }
     return false;
@@ -8009,6 +8056,7 @@ export class Bot {
     if (this.p.team !== 'CT' || !(BOT_TUNING.noPitFire || BOT_TUNING.fireDedupe)) return false;
     const cells = this.sim.fireCells(pt[0], heightAt(pt[0], pt[1]), pt[1]);
     if (BOT_TUNING.noPitFire) { const v = this.team.fireVeto(cells); if (v) { if (!quiet) bump('fire.veto.target.' + v); return true; } }
+    if (this.team.backCut(cells, this.p.id)) { if (!quiet) bump('fire.back.target'); return true; }
     if (BOT_TUNING.fireDedupe) { const d = this.team.dupVeto('fire', pt[0], pt[1], cells, this.p.id); if (d) { if (!quiet) this.dupBump(d, 'fire', 'target'); return true; } }
     return false;
   }
@@ -8500,6 +8548,7 @@ export class Bot {
         for (const [ox, oz] of [[0, 0], [0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9]]) if (set.has(Math.floor(q.pos.z + oz) * SIZE + Math.floor(q.pos.x + ox))) { hit = q; break; }
         if (hit) break;
       }
+      if (!hit && (hit = this.team.backCut(cells, p.id))) bump('fire.back.pin');
     } else {
       for (const q of sim.players.values()) if (q.alive && q.team === p.team && q !== p && Math.hypot(q.pos.x - end.x, q.pos.y + 1 * BK - end.y, q.pos.z - end.z) < W.radius * 0.7) { hit = q; break; }
     }
